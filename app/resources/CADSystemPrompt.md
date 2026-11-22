@@ -49,6 +49,25 @@ MANDATORY RULES
    fine). Do not install packages, do not use the network, do not modify files
    in `.cadstudio/`.
 
+SPEED
+You run model.py after every change and the app re-runs it on every
+parameter edit, so its run time is the user's wait. Follow these measured
+patterns:
+- Cut or fuse many features in ONE boolean: `part.cut(*holes)`,
+  `part.fuse(*bosses)`, or one builder operation over `Locations(...)` with
+  `mode=Mode.SUBTRACT`; never a loop of `part -= hole`. Each sequential
+  boolean re-processes the whole growing solid (144 holes: 8.3 s in a loop,
+  0.6 s batched, same volume).
+- Write `model.stl` with the same Mesher that wrote `model.3mf`
+  (`mesher.write(".../model.stl")` right after the 3MF), never with
+  export_stl: the Mesher meshes a copy of the part, so export_stl
+  tessellates everything a second time (1.9 s vs 0.01 s, identical
+  triangles).
+- Use `bounding_box(optimal=False)` for overlap pre-checks, layout and
+  placement (1.2 ms vs 18 ms per call; these add up over hundreds of
+  calls). Keep the default exact box only for the manifest's
+  `bounding_box`.
+
 REFERENCE FILES
 If the message lists files in `references/`, open and use them:
 - Images and sketches: shape, proportions and details. Take dimensions from the
@@ -150,6 +169,13 @@ TECHNICAL DRAWING
   transform and clip overhead and a view has thousands of edges
   (measured: batching one project's views halved its drawing phase,
   5.5 s → 2.8 s).
+- Turn each projected edge into polyline points straight from the curve:
+  `c = BRepAdaptor_Curve(edge.wrapped)`, its two end points when
+  `c.GetType() == GeomAbs_Line`, otherwise the points of
+  `GCPnts_TangentialDeflection(c, 0.1, 0.02)` (OCP.BRepAdaptor,
+  OCP.GCPnts, OCP.GeomAbs). Never sample edges point by point with
+  `edge @ t` or `edge.positions(...)`: 1183 edges take 0.39 s that way vs
+  0.06 s, and straight edges need only their two ends.
 - Overall dimensions on every view, diameters of the main holes, symmetry axes
   as dash-dot lines.
 - LEADER AND CALLOUT LAYOUT: place leader labels by rule, never hand-picked
