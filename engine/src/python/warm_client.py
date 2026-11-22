@@ -5,9 +5,14 @@ falling back to a normal interpreter run when it is not — so the agent's
 validation runs skip the build123d/matplotlib import tax (seconds per
 run) whenever the app is up, and behave identically when it is not.
 
-Usage: from the project root, `python <CAD_STUDIO_WARM_DIR>/cad_warm_model.py`.
-Streams the run's stdout/stderr as they arrive and exits with its code.
+Usage, from the project root:
+  python <CAD_STUDIO_WARM_DIR>/cad_warm_model.py                runs model.py
+  python <CAD_STUDIO_WARM_DIR>/cad_warm_model.py check.py a b   runs check.py a b
+  python <CAD_STUDIO_WARM_DIR>/cad_warm_model.py - <<'EOF'      runs stdin
+Each form behaves like the same `python ...` command. Streams the run's
+stdout/stderr as they arrive and exits with its code.
 """
+import json
 import os
 import socket
 import sys
@@ -15,10 +20,23 @@ import sys
 SOCKET = os.path.join(os.environ.get("CAD_STUDIO_WARM_DIR", ""), "warm.sock")
 
 
-def cold():
+ARGV = sys.argv[1:] or ["model.py"]
+
+
+def cold(source=None):
     # plain interpreter run: os.execv replaces this process, so the exit
-    # code and output are exactly a direct `python model.py`
-    os.execv(sys.executable, [sys.executable, "model.py"])
+    # code and output are exactly the direct `python ...` command. A stdin
+    # script already read off fd 0 is handed back through a pipe.
+    if source is not None:
+        read_end, write_end = os.pipe()
+        if os.fork() == 0:
+            os.close(read_end)
+            with os.fdopen(write_end, "w") as pipe:
+                pipe.write(source)
+            os._exit(0)
+        os.close(write_end)
+        os.dup2(read_end, 0)
+    os.execv(sys.executable, [sys.executable, *ARGV])
 
 
 if not os.environ.get("CAD_STUDIO_WARM_DIR") or not os.path.exists(SOCKET):
@@ -27,9 +45,16 @@ if not os.environ.get("CAD_STUDIO_WARM_DIR") or not os.path.exists(SOCKET):
 try:
     conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     conn.connect(SOCKET)
-    conn.sendall(f"RUN {os.getcwd()}\n".encode())
 except OSError:
     cold()
+
+request = {"root": os.getcwd(), "argv": ARGV}
+if ARGV[0] == "-":
+    request["source"] = sys.stdin.read()
+try:
+    conn.sendall(f"EXEC {json.dumps(request)}\n".encode())
+except OSError:
+    cold(request.get("source"))
 
 pending = {"O": b"", "E": b""}
 exit_code = None

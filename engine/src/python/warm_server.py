@@ -5,7 +5,10 @@ child inherits the warmed modules copy-on-write and model.py starts paying
 only geometry, not imports.
 
 Protocol (all records newline-terminated text on one stream socket):
-  app  -> "RUN <project_root>\n"
+  app  -> "RUN <project_root>\n"   run model.py, or
+  app  -> "EXEC <json>\n"          {"root", "argv", "source"?}: run argv as
+                                   `python <argv...>` would, reading the
+                                   script from "source" when argv[0] is "-"
   srv  -> "P <child pid>\n"
   srv  -> "O <line>\n"  for every model.py stdout line
   srv  -> "E <line>\n"  for every model.py stderr line
@@ -15,6 +18,7 @@ argv: warm_server.py <socket path> [module ...] — the app passes build123d
 and matplotlib; tests pass nothing (a bare interpreter still speaks the
 protocol, so the fork/pipe machinery is testable without the venv).
 """
+import json
 import os
 import runpy
 import signal
@@ -79,15 +83,22 @@ while True:
                 request = None
                 break
             request += chunk
-        if not request or not request.startswith(b"RUN "):
+        if request and request.startswith(b"RUN "):
+            root, argv, source = request[4:].strip().decode(), ["model.py"], None
+        elif request and request.startswith(b"EXEC "):
+            try:
+                job = json.loads(request[5:])
+                root, argv, source = job["root"], list(job["argv"]), job.get("source")
+            except (ValueError, KeyError, TypeError):
+                continue
+        else:
             continue
-        root = request[4:].strip().decode()
 
         out_read, out_write = os.pipe()
         err_read, err_write = os.pipe()
         pid = os.fork()
         if pid == 0:
-            # child: run model.py fresh, writing to the pipes the parent
+            # child: run the script fresh, writing to the pipes the parent
             # pumps. Never returns to the accept loop.
             os.close(out_read)
             os.close(err_read)
@@ -102,8 +113,13 @@ while True:
             code = 1
             try:
                 os.chdir(root)
-                sys.argv = ["model.py"]
-                runpy.run_path("model.py", run_name="__main__")
+                sys.argv = argv
+                if source is not None:
+                    sys.path[0] = ""
+                    exec(compile(source, "<stdin>", "exec"), {"__name__": "__main__"})
+                else:
+                    sys.path[0] = os.path.dirname(os.path.abspath(argv[0]))
+                    runpy.run_path(argv[0], run_name="__main__")
                 code = 0
             except SystemExit as exit_exc:
                 code = exit_exc.code if isinstance(exit_exc.code, int) else 0

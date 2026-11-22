@@ -200,3 +200,83 @@ async fn the_client_runs_warm_and_falls_back_cold() {
     assert_eq!(output.status.code(), Some(3), "the child's exit code travels");
     drop(builder);
 }
+
+/// Run the client from `root` with `args` and optional stdin; returns the
+/// output and the client's pid (a cold run execs in place, so a script
+/// whose parent is the test ran cold; a warm one is the server's child).
+fn run_client(
+    client: &std::path::Path,
+    root: &std::path::Path,
+    warm_dir: &std::path::Path,
+    args: &[&str],
+    stdin: Option<&str>,
+) -> (std::process::Output, u32) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("python3")
+        .arg(client)
+        .args(args)
+        .current_dir(root)
+        .env("CAD_STUDIO_WARM_DIR", warm_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(stdin.unwrap_or("").as_bytes()).unwrap();
+    drop(input);
+    (child.wait_with_output().unwrap(), pid)
+}
+
+/// Check scripts ride the warm path too: a script file with arguments, or
+/// a script on stdin (`-`), runs as `python <script> <args>` would — same
+/// argv, the script's directory (or '' for stdin) first on sys.path so
+/// `import model` works — and falls back cold the same way.
+#[tokio::test]
+async fn the_client_runs_check_scripts_and_stdin_warm_and_cold() {
+    let _lock = ENV_LOCK.lock().await;
+    let (builder, dir) = server("scripts").await;
+    let client = dir.join("cad_warm_model.py");
+    let project = tmp_project("scripts", "VALUE = 41\nif __name__ == '__main__':\n    print('model ran')\n");
+    let report = "import os, sys, model\n\
+                  print('argv', sys.argv)\n\
+                  print('path0', repr(sys.path[0]))\n\
+                  print('value', model.VALUE + 1)\n\
+                  print('parent', os.getppid())\n";
+    std::fs::write(project.join("check.py"), report).unwrap();
+    let path0 = format!("path0 {:?}", project.canonicalize().unwrap().display().to_string())
+        .replace('"', "'");
+
+    for (warm_dir, warm) in [(dir.clone(), true), (dir.join("nowhere"), false)] {
+        let (output, pid) = run_client(&client, &project, &warm_dir, &["check.py", "a", "b c"], None);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "script run exits 0 (warm={warm}): {stdout}");
+        assert!(stdout.contains("argv ['check.py', 'a', 'b c']"), "argv (warm={warm}): {stdout}");
+        assert!(stdout.contains(&path0), "script dir on sys.path (warm={warm}): {stdout}");
+        assert!(stdout.contains("value 42"), "import model works (warm={warm}): {stdout}");
+        assert!(!stdout.contains("model ran"), "model's main block stays off (warm={warm})");
+        let parent = format!("parent {}", std::process::id());
+        assert_eq!(!stdout.contains(&parent), warm, "warm={warm} ran where expected: {stdout} (client {pid})");
+
+        let (output, _) = run_client(&client, &project, &warm_dir, &["-", "x"], Some(report));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "stdin run exits 0 (warm={warm}): {stdout}");
+        assert!(stdout.contains("argv ['-', 'x']"), "stdin argv (warm={warm}): {stdout}");
+        assert!(stdout.contains("path0 ''"), "stdin puts '' on sys.path (warm={warm}): {stdout}");
+        assert!(stdout.contains("value 42"), "stdin imports model (warm={warm}): {stdout}");
+        assert_eq!(!stdout.contains(&parent), warm, "stdin warm={warm}: {stdout}");
+
+        let (output, _) = run_client(&client, &project, &warm_dir, &["-"], Some("raise ValueError('boom')\n"));
+        assert_eq!(output.status.code(), Some(1), "a raising stdin script exits 1 (warm={warm})");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("ValueError: boom"), "traceback on stderr (warm={warm})");
+    }
+
+    // the bare form still runs model.py, with the project first on sys.path
+    std::fs::write(project.join("model.py"), "import sys\nprint('path0', repr(sys.path[0]))\n").unwrap();
+    let (output, _) = run_client(&client, &project, &dir, &[], None);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains(&path0), "model.py sees its own dir first: {stdout}");
+    drop(builder);
+}
