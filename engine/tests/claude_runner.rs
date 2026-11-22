@@ -90,6 +90,8 @@ fn argv_default_full_vector() {
             "acceptEdits",
             "--allowedTools",
             "Read,Write,Edit,Glob,Grep,Bash",
+            "--tools",
+            "Read,Write,Edit,Glob,Grep,Bash",
             "--strict-mcp-config",
             "--setting-sources",
             "project,local",

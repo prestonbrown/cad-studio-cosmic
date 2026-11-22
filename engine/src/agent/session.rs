@@ -103,6 +103,9 @@ pub const TEST_CLAUDE_ENV: &str = "CAD_TEST_CLAUDE";
 /// threads exist — the name only needs uniqueness and sortability. Appending
 /// on a same-second name collision keeps both turns' lines, where upstream's
 /// create-then-open clobbers from offset 0.
+/// The agent's Bash timeout: 10 min, Claude Code's maximum.
+const AGENT_BASH_TIMEOUT_MS: &str = "600000";
+
 const LOG_TIMESTAMP: &[time::format_description::FormatItem] =
     format_description!("[year]-[month]-[day]T[hour]-[minute]-[second]");
 
@@ -602,7 +605,13 @@ async fn run_attempt(ctx: &mut TurnCtx, resume_sid: Option<&str>) -> Attempt {
     }
     // the agent runs under the same tool environment as a model.py build
     // (ClaudeRunner.swift:23), snapshotted per turn
-    let env = tool_environment();
+    let mut env = tool_environment();
+    // Claude Code moves a Bash call past its 2 min default timeout to the
+    // background, and the agent then burns turns polling for it; a slow
+    // model.py run has to finish in the foreground instead
+    for var in ["BASH_DEFAULT_TIMEOUT_MS", "BASH_MAX_TIMEOUT_MS"] {
+        env.push((var.to_string(), AGENT_BASH_TIMEOUT_MS.to_string()));
+    }
 
     let mut proc = match spawn_streaming(&argv, &ctx.root, &env) {
         Ok(proc) => proc,

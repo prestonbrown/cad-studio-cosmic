@@ -6,7 +6,7 @@ Env: CAD_FAKE_SCENARIO = scenario .jsonl file, OR a directory (directory mode:
      counter back — starts at 1 on the first invocation).
      CAD_FAKE_ARGV_OUT = path where one JSON line {"argv": [...], "cwd": "...",
      "env": {...}} is APPENDED per invocation (never overwritten; spawn counts
-     read line counts; env carries MPLBACKEND/PYTHONUNBUFFERED as received).
+     read line counts; env carries MPLBACKEND/PYTHONUNBUFFERED and the Bash timeouts as received).
      CAD_FAKE_STDERR = optional file copied to stderr after the scenario.
      CAD_FAKE_COPY_FROM = source dir for the #copy-outputs directive.
 Scenario directives (lines starting with '#'):  #sleep <ms>   pause before next line
@@ -24,7 +24,7 @@ from pathlib import Path
 argv_out = os.environ.get("CAD_FAKE_ARGV_OUT")
 if argv_out:
     # env: selected variables as the child actually received them
-    env = {k: os.environ.get(k) for k in ("MPLBACKEND", "PYTHONUNBUFFERED")}
+    env = {k: os.environ.get(k) for k in ("MPLBACKEND", "PYTHONUNBUFFERED", "BASH_DEFAULT_TIMEOUT_MS", "BASH_MAX_TIMEOUT_MS")}
     with open(argv_out, "a") as f:
         f.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "env": env}) + "\n")
 

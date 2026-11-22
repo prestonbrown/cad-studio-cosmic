@@ -83,6 +83,11 @@ pub fn build_args(
     args.extend(["--permission-mode", "acceptEdits"].map(String::from));
     args.push("--allowedTools".to_string());
     args.extend(allowed_tools(s.restricted_bash, venv_python));
+    // --allowedTools only pre-approves; --tools is what the agent can see.
+    // Every other built-in tool (subagents, web, background-task control,
+    // workflows) is a detour for a CAD turn and ~12k tokens of tool
+    // definitions re-sent with every API call.
+    args.extend(["--tools", CAD_TOOLS].map(String::from));
     if s.isolates_claude {
         args.push("--strict-mcp-config".to_string());
         args.extend(["--setting-sources", "project,local"].map(String::from));
@@ -99,13 +104,16 @@ pub fn build_args(
     args
 }
 
+/// The built-in tools a CAD turn uses, as one comma-joined argument.
+const CAD_TOOLS: &str = "Read,Write,Edit,Glob,Grep,Bash";
+
 /// The `--allowedTools` values: normally one comma-joined argument; with
 /// restricted bash the allowlist as 15 separate entries, the interpreter
 /// first and then the read-only commands in upstream order
 /// (ClaudeRunner.swift:57-65).
 fn allowed_tools(restricted_bash: bool, venv_python: &Path) -> Vec<String> {
     if !restricted_bash {
-        return vec!["Read,Write,Edit,Glob,Grep,Bash".to_string()];
+        return vec![CAD_TOOLS.to_string()];
     }
     let read_only_commands = [
         "ls", "cat", "head", "tail", "wc", "file", "test", "pwd", "stat",
