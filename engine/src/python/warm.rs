@@ -55,6 +55,19 @@ const SERVER_SCRIPT: &str = include_str!("warm_server.py");
 /// CAD_STUDIO_WARM_DIR entry [`tool_environment`] adds.
 const CLIENT_SCRIPT: &str = include_str!("warm_client.py");
 
+/// The embedded projection cache (see its own docs), written beside the
+/// server, which installs it when [`PROJECTION_CACHE_ENV`] names a
+/// directory.
+const PROJECTION_CACHE_SCRIPT: &str = include_str!("projection_cache.py");
+
+/// The server environment entry naming the projection cache directory.
+pub const PROJECTION_CACHE_ENV: &str = "CAD_STUDIO_PROJECTION_CACHE";
+
+/// Where projections persist across builds and app restarts.
+pub fn projection_cache_dir() -> PathBuf {
+    crate::storage::cache_dir().join("projections")
+}
+
 /// The app instance's warm directory, `<tmp>/cad-studio-warm-<pid>`: the
 /// one place the server's socket, the server copy and the client copy
 /// live. [`crate::processes::tool_environment`] exports it so agent
@@ -115,6 +128,10 @@ impl WarmBuilder {
         std::fs::write(&script, SERVER_SCRIPT)?;
         let client = work_dir.join("cad_warm_model.py");
         std::fs::write(&client, CLIENT_SCRIPT)?;
+        std::fs::write(
+            work_dir.join("cad_projection_cache.py"),
+            PROJECTION_CACHE_SCRIPT,
+        )?;
         let socket = work_dir.join("warm.sock");
         let _ = std::fs::remove_file(&socket);
 
@@ -124,7 +141,12 @@ impl WarmBuilder {
             socket.to_string_lossy().into_owned(),
         ];
         argv.extend(modules.iter().map(|m| (*m).to_string()));
-        let mut proc = spawn_streaming(&argv, work_dir, &tool_environment())?;
+        let mut env = tool_environment();
+        env.push((
+            PROJECTION_CACHE_ENV.to_string(),
+            projection_cache_dir().display().to_string(),
+        ));
+        let mut proc = spawn_streaming(&argv, work_dir, &env)?;
         // READY: the first content line the server prints. Anything else
         // first is a failure the server already named.
         let ready = tokio::time::timeout(READY_TIMEOUT, async {

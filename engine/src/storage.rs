@@ -39,6 +39,11 @@ pub fn config_dir() -> PathBuf {
     app_dirs().config_dir().to_path_buf()
 }
 
+/// Where rebuildable caches live (`~/.cache/cad-studio` on Linux).
+pub fn cache_dir() -> PathBuf {
+    app_dirs().cache_dir().to_path_buf()
+}
+
 /// Where the shared venv and the process registry live.
 pub fn data_dir() -> PathBuf {
     app_dirs().data_dir().to_path_buf()

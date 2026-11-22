@@ -30,6 +30,24 @@ if "matplotlib" in sys.argv[2:]:
     import matplotlib
     matplotlib.use("Agg")
 
+# The projection cache (cad_projection_cache.py beside this script), when
+# the app names a cache directory: installed here, every fork inherits it.
+# Loaded by path so this directory never lands on model.py's sys.path; a
+# failure is reported on stdout, because stderr before READY means the
+# server failed to start.
+cache_dir = os.environ.get("CAD_STUDIO_PROJECTION_CACHE")
+if cache_dir and "build123d" in sys.argv[2:]:
+    try:
+        import importlib.util
+        here = os.path.dirname(os.path.abspath(__file__))
+        spec = importlib.util.spec_from_file_location(
+            "cad_projection_cache", os.path.join(here, "cad_projection_cache.py"))
+        cache = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cache)
+        cache.install_build123d(cache_dir)
+    except Exception as exc:
+        print(f"projection cache off: {exc!r}", flush=True)
+
 print("READY", flush=True)
 
 srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
