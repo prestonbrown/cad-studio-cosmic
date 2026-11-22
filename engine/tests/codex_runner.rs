@@ -310,8 +310,13 @@ async fn codex_argv_carries_upstream_flags() {
         !argv.windows(2).any(|w| w[1].contains("notes.txt")),
         "{argv:?}"
     );
-    // the prompt is the LAST argument
-    assert_eq!(argv.last().map(String::as_str), Some("please respond"));
+    // the prompt (the user's text, then the environment note) is the LAST
+    // argument
+    let last = argv.last().map(String::as_str).unwrap_or_default();
+    assert!(
+        last.starts_with("please respond\n\nEnvironment (checked by CAD Studio"),
+        "{last:?}"
+    );
     // and none of claude's flags leak into a codex turn
     for claude_only in [
         "-p",

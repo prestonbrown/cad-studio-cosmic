@@ -573,7 +573,9 @@ async fn run_attempt(ctx: &mut TurnCtx, resume_sid: Option<&str>) -> Attempt {
         printer_model: settings.printer_model.as_deref(),
         manifest: manifest.as_ref(),
     };
-    let prompt = build_prompt(&ctx.req, &missing);
+    let python_display = crate::python::env::versions_display();
+    let environment = environment_bullets(&ctx.root, &python_display);
+    let prompt = build_prompt(&ctx.req, &missing, &environment);
     let system_prompt =
         render_system_prompt(&ctx.system_template, &prompt_ctx(&ctx.root, &settings));
     let venv_python = app_venv_python();
@@ -711,33 +713,20 @@ fn app_venv_python() -> PathBuf {
     crate::python::env::interpreter_path(&crate::python::env::venv_dir())
 }
 
-/// The system-prompt substitutions the session can derive on its own. The
-/// date is ISO numeric: upstream's locale-dependent numeric format has no
-/// deterministic engine-side equivalent. The python line is the shared
-/// versions cell's display: the verified versions line, or upstream's
-/// "build123d, matplotlib, numpy" fallback while no verification has
-/// succeeded (AgentSession.swift:206).
+/// The system-prompt substitutions the session can derive on its own.
 fn prompt_ctx(root: &Path, settings: &Settings) -> PromptCtx {
-    const ISO_DATE: &[time::format_description::FormatItem] =
-        format_description!("[year]-[month]-[day]");
-    let python_display = crate::python::env::versions_display();
     PromptCtx {
         project_name: root
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "project".to_string()),
-        python_display: python_display.clone(),
         venv_python: app_venv_python(),
-        environment: environment_bullets(root, &python_display),
         units: settings.measurement_unit.prompt_name().to_string(),
         printer: settings
             .printer_model
             .clone()
             .unwrap_or_else(|| "not specified".to_string()),
         guidelines: settings.printer_type.prompt_guidelines().to_string(),
-        date: OffsetDateTime::now_utc()
-            .format(&ISO_DATE)
-            .unwrap_or_default(),
     }
 }
 

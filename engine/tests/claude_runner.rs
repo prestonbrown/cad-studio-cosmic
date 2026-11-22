@@ -1,6 +1,6 @@
 //! The claude runner's pure surface, transcribed from the vendored Swift:
 //! argv construction (fixtures/upstream-source/ClaudeRunner.swift:28-65),
-//! system-prompt rendering (:67-79), the {{ENVIRONMENT}} bullets
+//! system-prompt rendering (:67-79), the environment bullets
 //! (AgentSession.swift:197-217) and turn-prompt assembly with the attachment
 //! and missing-output notes (Project.swift:210-256).
 
@@ -208,21 +208,27 @@ fn argv_nonstreaming_json() {
 
 #[test]
 fn system_prompt_all_placeholders_rendered() {
-    let tpl = std::fs::read_to_string(fixture_upstream("CADSystemPrompt.md")).unwrap();
     let ctx = PromptCtx {
         project_name: "Gearbox".into(),
-        python_display: "python".into(),
-        environment: vec!["model.py does not exist yet: create it".into()],
         units: "millimeters (mm)".into(),
         printer: "Bambu Lab P1S".into(),
         guidelines: "walls".into(),
-        date: "2026-10-12".into(),
         venv_python: "/v/python".into(),
     };
-    let out = render_system_prompt(&tpl, &ctx);
+    let out = render_system_prompt(&system_template(), &ctx);
     assert!(!out.contains("{{"), "no placeholder left: {out}");
     assert!(out.contains("Gearbox"));
-    assert!(out.contains("model.py does not exist yet: create it"));
+    // every interpreter the prompt tells the agent to run is the app venv:
+    // a bare `python` is the login shell's, and the restricted-bash
+    // allowlist only admits the venv path
+    for line in out.lines().filter(|l| l.contains("model.py")) {
+        assert!(
+            !line.contains("`python "),
+            "bare python in the prompt: {line}"
+        );
+    }
+    assert!(out.contains("`/v/python -m py_compile model.py`"));
+    assert!(out.contains("`/v/python $CAD_STUDIO_WARM_DIR/cad_warm_model.py`"));
 }
 
 #[test]
@@ -307,7 +313,8 @@ fn prompt_assembly_with_attachments_and_missing_note() {
         printer_model: None,
         manifest: None,
     };
-    let p = build_prompt(&req, &no_missing);
+    let env = vec!["- output/: empty".to_string()];
+    let p = build_prompt(&req, &no_missing, &env);
     assert!(p.contains("Create a model based on the attached files."));
     assert!(p.contains(&req.references[0]));
     let missing = engine::project::outputs::MissingCtx {
@@ -324,6 +331,7 @@ fn prompt_assembly_with_attachments_and_missing_note() {
             images: Vec::new(),
         },
         &missing,
+        &env,
     );
     assert!(
         p2.contains("Note from CAD Studio: model.py does not produce these required outputs yet.")
@@ -333,6 +341,10 @@ fn prompt_assembly_with_attachments_and_missing_note() {
         p2.contains("one drawing page per piece"),
         "parts_count>1 note flows through"
     );
+    // the environment note closes every message, after the missing note
+    let env_note = "\n\nEnvironment (checked by CAD Studio right before this message):\n- output/: empty";
+    assert!(p.ends_with(env_note), "{p}");
+    assert!(p2.ends_with(env_note), "{p2}");
 }
 
 #[test]

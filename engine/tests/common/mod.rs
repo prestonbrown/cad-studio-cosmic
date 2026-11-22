@@ -21,9 +21,12 @@ pub fn fixture_upstream(p: &str) -> PathBuf {
         .join(p)
 }
 
-/// The upstream system prompt template.
+/// The system prompt template the app ships.
 pub fn system_template() -> String {
-    std::fs::read_to_string(fixture_upstream("CADSystemPrompt.md")).unwrap()
+    std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../app/resources/CADSystemPrompt.md"),
+    )
+    .unwrap()
 }
 
 /// Drain a turn's events through its terminal `TurnFinished`, panicking on

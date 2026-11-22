@@ -684,13 +684,13 @@ async fn restricted_allowlist_and_child_env_name_the_app_venv() {
     assert_eq!(invocation["env"]["PYTHONUNBUFFERED"], "1", "{line}");
 }
 
-/// The session-level half of the versions rule: prompt_ctx feeds the shared
-/// versions cell into the python line and the {{ENVIRONMENT}} bullets, so
-/// the rendered system prompt a real turn hands the agent (the
-/// `--append-system-prompt` argv) carries the fallback until a verification
-/// lands, the verified line after.
+/// The system prompt a turn hands the agent (`--append-system-prompt`) is
+/// the same from turn to turn while the project changes underneath it, so
+/// the resumed conversation behind it stays prompt-cached; the per-turn
+/// facts (the shared versions cell's python line, model.py, output/) ride in
+/// the turn message (`-p`) instead.
 #[tokio::test(flavor = "multi_thread")]
-async fn rendered_prompt_carries_versions_line() {
+async fn system_prompt_is_turn_stable_and_environment_rides_the_message() {
     let root = mk_project();
     let settings = Settings::default();
     let dump = root.join("argv-dump.jsonl");
@@ -707,13 +707,19 @@ async fn rendered_prompt_carries_versions_line() {
         matches!(finished(&events), TurnOutcome::Success { .. }),
         "{events:?}"
     );
-    let prompt = append_system_prompt(&dump);
+    let first_system = last_argv_value(&dump, "--append-system-prompt");
+    let first_message = last_argv_value(&dump, "-p");
     assert!(
-        prompt.contains("- Python packages: build123d, matplotlib, numpy"),
-        "fallback line in rendered prompt: {prompt}"
+        first_message.contains("- Python packages: build123d, matplotlib, numpy"),
+        "fallback line in the turn message: {first_message}"
+    );
+    assert!(
+        first_message.contains("- model.py does not exist yet: create it"),
+        "{first_message}"
     );
 
     engine::python::env::set_shared_versions(Some("Python 3.12.4, build123d 0.8.1".into()));
+    std::fs::write(root.join("model.py"), "print(1)\n").unwrap();
     let events = run_fake_with(
         &root,
         &fixture_fake("scenarios/pong.jsonl"),
@@ -725,16 +731,25 @@ async fn rendered_prompt_carries_versions_line() {
         matches!(finished(&events), TurnOutcome::Success { .. }),
         "{events:?}"
     );
-    let prompt = append_system_prompt(&dump);
+    let second_message = last_argv_value(&dump, "-p");
     assert!(
-        prompt.contains("- Python packages: Python 3.12.4, build123d 0.8.1"),
-        "verified line in rendered prompt: {prompt}"
+        second_message.contains("- Python packages: Python 3.12.4, build123d 0.8.1"),
+        "verified line in the turn message: {second_message}"
+    );
+    assert!(
+        second_message.contains("- model.py exists"),
+        "{second_message}"
+    );
+    assert_eq!(
+        last_argv_value(&dump, "--append-system-prompt"),
+        first_system,
+        "the system prompt must not change with the project's state"
     );
     engine::python::env::set_shared_versions(None);
 }
 
-/// The `--append-system-prompt` value of the LAST invocation in an argv dump.
-fn append_system_prompt(dump: &Path) -> String {
+/// The value after `flag` in the LAST invocation of an argv dump.
+fn last_argv_value(dump: &Path, flag: &str) -> String {
     let line = std::fs::read_to_string(dump)
         .unwrap()
         .lines()
@@ -746,8 +761,8 @@ fn append_system_prompt(dump: &Path) -> String {
     let argv = invocation["argv"].as_array().unwrap();
     let pos = argv
         .iter()
-        .position(|v| v.as_str() == Some("--append-system-prompt"))
-        .expect("append-system-prompt flag");
+        .position(|v| v.as_str() == Some(flag))
+        .unwrap_or_else(|| panic!("{flag} in argv"));
     argv[pos + 1].as_str().unwrap().to_string()
 }
 

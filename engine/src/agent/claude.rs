@@ -1,7 +1,7 @@
 //! The claude runner's pure half: argv construction, system-prompt rendering
 //! and turn-prompt assembly, transcribed from the vendored Swift —
 //! fixtures/upstream-source/ClaudeRunner.swift for argv and the template
-//! substitutions, AgentSession.swift:197-217 for the {{ENVIRONMENT}} bullets,
+//! substitutions, AgentSession.swift:197-217 for the environment bullets,
 //! Project.swift:245-256 for the two prompt notes (the attachment COPIES
 //! themselves are the bridge's turn-start job, [`crate::agent::attachments`]).
 //! Nothing here spawns a process: the session pairs [`build_args`] with
@@ -37,23 +37,20 @@ pub struct TurnRequest {
 
 /// Everything [`render_system_prompt`] substitutes into the template.
 #[derive(Debug, Clone, PartialEq)]
+///
+/// Only settings that rarely change belong here: the rendered prompt goes in
+/// through `--append-system-prompt`, ahead of the resumed conversation, so a
+/// value that changed between turns would invalidate the prompt cache for
+/// the whole history. Per-turn facts travel in the turn message instead
+/// ([`build_prompt`]'s environment note).
 pub struct PromptCtx {
     pub project_name: String,
-    /// The python line's display text: the verified versions line, or
-    /// upstream's "build123d, matplotlib, numpy" fallback
-    /// (AgentSession.swift:206).
-    pub python_display: String,
     /// The interpreter path used in the restricted-bash allowlist and
     /// `{{PYTHON}}`.
     pub venv_python: PathBuf,
-    /// The `{{ENVIRONMENT}}` bullets, from [`environment_bullets`].
-    pub environment: Vec<String>,
     pub units: String,
     pub printer: String,
     pub guidelines: String,
-    /// Numeric date without time (upstream `formatted(date: .numeric,
-    /// time: .omitted)`).
-    pub date: String,
 }
 
 /// The argv of one claude turn, in upstream order (ClaudeRunner.swift:28-51).
@@ -134,20 +131,16 @@ fn quoted_python(python: &Path) -> String {
     }
 }
 
-/// Substitute the seven template placeholders in upstream replacement order
-/// (ClaudeRunner.swift:67-79); the bullets join with newlines because the
-/// template gives `{{ENVIRONMENT}}` a line of its own.
+/// Substitute the template placeholders.
 pub fn render_system_prompt(tpl: &str, ctx: &PromptCtx) -> String {
     tpl.replace("{{PYTHON}}", &quoted_python(&ctx.venv_python))
         .replace("{{PROJECT_NAME}}", &ctx.project_name)
-        .replace("{{DATE}}", &ctx.date)
         .replace("{{UNITS}}", &ctx.units)
         .replace("{{PRINTER}}", &ctx.printer)
         .replace("{{PRINTING_GUIDELINES}}", &ctx.guidelines)
-        .replace("{{ENVIRONMENT}}", &ctx.environment.join("\n"))
 }
 
-/// The `{{ENVIRONMENT}}` bullets: the python line, the model.py status, the
+/// The environment note's bullets: the python line, the model.py status, the
 /// output/ listing and — only when references/ exists — its listing
 /// (AgentSession.swift:197-217). The python line's display text comes from
 /// the caller: verification state is process-global (the shared versions
@@ -201,8 +194,9 @@ fn listing(dir: &Path) -> String {
 /// `references` — the copies the bridge made at turn start, threaded
 /// straight through like upstream threads `copyReferences`' return
 /// (Project.swift:203). `missing` reaches [`missing_requirements`]
-/// verbatim.
-pub fn build_prompt(req: &TurnRequest, missing: &MissingCtx) -> String {
+/// verbatim. The environment note closes every message: the system prompt
+/// tells the agent to expect it there.
+pub fn build_prompt(req: &TurnRequest, missing: &MissingCtx, environment: &[String]) -> String {
     let mut prompt = if req.prompt.is_empty() && !req.references.is_empty() {
         "Create a model based on the attached files.".to_string()
     } else {
@@ -220,6 +214,8 @@ pub fn build_prompt(req: &TurnRequest, missing: &MissingCtx) -> String {
         );
         prompt.push_str(&bullets(&missing));
     }
+    prompt.push_str("\n\nEnvironment (checked by CAD Studio right before this message):\n");
+    prompt.push_str(&environment.join("\n"));
     prompt
 }
 
