@@ -1,0 +1,4 @@
+#sleep 20000
+{"type":"system","subtype":"init","cwd":"/tmp/compact-probe","session_id":"6f8098d1-9f34-4f44-8c67-ce8f6b71f580","tools":["Bash","Edit","Glob","Grep","Read","Write"],"mcp_servers":[],"model":"claude-opus-5-5","permissionMode":"acceptEdits"}
+{"type":"system","subtype":"compact_boundary","session_id":"6f8098d1-9f34-4f44-8c67-ce8f6b71f580","compact_metadata":{"trigger":"manual","pre_tokens":187877}}
+{"type":"result","subtype":"success","is_error":false,"duration_ms":3027,"num_turns":0,"result":"","stop_reason":null,"session_id":"6f8098d1-9f34-4f44-8c67-ce8f6b71f580","total_cost_usd":0.0025,"usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0}}

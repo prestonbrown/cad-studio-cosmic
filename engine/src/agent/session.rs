@@ -76,6 +76,7 @@ use crate::agent::claude::{
     PromptCtx, TurnRequest, build_args, build_prompt, environment_bullets, render_system_prompt,
 };
 use crate::agent::codex::{self, CodexTranslator};
+use crate::agent::compact::{CompactPolicy, Compactor, Job};
 use crate::agent::locator::{self, AgentKind, AgentPath};
 use crate::agent::stream_event::{
     ContentBlock, Delta, InnerEvent, ResultEvent, StreamEvent, SystemKind, ToolResultContent,
@@ -87,7 +88,9 @@ use crate::processes::{Line, RunningProcess, spawn_streaming, tool_environment};
 use crate::project::folder;
 use crate::project::manifest::Manifest;
 use crate::project::outputs::MissingCtx;
-use crate::project::store::{ProjectMetadata, load_metadata, load_metadata_or_new, save_metadata};
+use crate::project::store::{
+    ProjectMetadata, SessionContext, load_metadata, load_metadata_or_new, save_metadata,
+};
 use crate::settings::Settings;
 
 /// Names an executable to spawn instead of discovering one — the test and
@@ -252,6 +255,9 @@ pub struct Session {
     settings_file: Option<PathBuf>,
     system_template: String,
     retry_delay: Duration,
+    /// Idle compaction state, shared by every clone of this session.
+    compactor: Arc<Compactor>,
+    compact_policy: CompactPolicy,
 }
 
 impl Session {
@@ -261,7 +267,30 @@ impl Session {
             settings_file: None,
             system_template: String::new(),
             retry_delay: RETRY_DELAY,
+            compactor: Arc::default(),
+            compact_policy: CompactPolicy::default(),
         }
+    }
+
+    /// Sets when idle sessions are compacted (production default:
+    /// [`CompactPolicy::default`]) — the test seam for the idle timer.
+    pub fn with_compact_policy(mut self, policy: CompactPolicy) -> Self {
+        self.compact_policy = policy;
+        self
+    }
+
+    /// Schedule `root`'s stored session for idle compaction
+    /// ([`crate::agent::compact`]): every turn's end does this itself; the
+    /// app calls it when it opens a project, so a session left large and
+    /// idle while the app was closed is compacted before the first turn
+    /// needs it. Must be called inside a tokio runtime.
+    pub fn arm_idle_compaction(&self, root: &Path) {
+        self.compactor.arm(Job {
+            root: root.to_path_buf(),
+            settings: self.turn_settings(),
+            system_template: self.system_template.clone(),
+            policy: self.compact_policy,
+        });
     }
 
     /// Sets the `CADSystemPrompt.md` template substituted into
@@ -317,6 +346,8 @@ impl Session {
             settings,
             system_template: self.system_template.clone(),
             retry_delay: self.retry_delay,
+            compactor: Arc::clone(&self.compactor),
+            compact_policy: self.compact_policy,
             events: events_tx,
             cancel: cancel_rx,
             pid: Arc::clone(&pid),
@@ -364,9 +395,23 @@ struct TurnCtx {
     settings: Settings,
     system_template: String,
     retry_delay: Duration,
+    compactor: Arc<Compactor>,
+    compact_policy: CompactPolicy,
     events: mpsc::Sender<EngineEvent>,
     cancel: watch::Receiver<bool>,
     pid: Arc<Mutex<Option<u32>>>,
+}
+
+impl TurnCtx {
+    /// Schedule the idle compaction that follows this turn.
+    fn arm_compaction(&self) {
+        self.compactor.arm(Job {
+            root: self.root.clone(),
+            settings: self.settings.clone(),
+            system_template: self.system_template.clone(),
+            policy: self.compact_policy,
+        });
+    }
 }
 
 /// The per-attempt translation state plus the metadata base it persists
@@ -432,11 +477,20 @@ impl Attempt {
     }
 }
 
-/// [`Session::run_turn`]'s driver: one attempt, then its terminal event.
+/// [`Session::run_turn`]'s driver: one attempt, then its terminal event,
+/// as the project's only session writer — any idle compaction is preempted
+/// first, and the turn's end arms the next one.
 async fn single_turn(mut ctx: TurnCtx) {
+    let session = ctx.compactor.preempt(&ctx.root).await;
+    single_attempt(&mut ctx).await;
+    drop(session);
+    ctx.arm_compaction();
+}
+
+async fn single_attempt(ctx: &mut TurnCtx) {
     let metadata = load_metadata_or_new(&ctx.root);
     let resume_sid = metadata.session_id.clone();
-    let attempt = run_attempt(&mut ctx, resume_sid.as_deref()).await;
+    let attempt = run_attempt(ctx, resume_sid.as_deref()).await;
     let _ = ctx
         .events
         .send(EngineEvent::TurnFinished(attempt.outcome))
@@ -447,8 +501,16 @@ async fn single_turn(mut ctx: TurnCtx) {
 /// (AgentSession.swift:30-102). Each iteration is one `run()` invocation:
 /// resume while allowed AND stored, classify a resumed, uncancelled,
 /// errored-or-barren attempt, and either continue the dance or emit the
-/// terminal outcome exactly once.
+/// terminal outcome exactly once. Like [`single_turn`], the dance is the
+/// project's only session writer while it runs.
 async fn full_dance(mut ctx: TurnCtx) {
+    let session = ctx.compactor.preempt(&ctx.root).await;
+    dance(&mut ctx).await;
+    drop(session);
+    ctx.arm_compaction();
+}
+
+async fn dance(ctx: &mut TurnCtx) {
     let mut attempt_no = 0;
     let mut allows_resume = true;
     loop {
@@ -458,7 +520,7 @@ async fn full_dance(mut ctx: TurnCtx) {
         } else {
             None
         };
-        let attempt = run_attempt(&mut ctx, resume_sid.as_deref()).await;
+        let attempt = run_attempt(ctx, resume_sid.as_deref()).await;
 
         // the guards (AgentSession.swift:72/87 + 306/312): only an attempt
         // that actually resumed, was not cancelled, and errored or produced
@@ -579,39 +641,15 @@ async fn run_attempt(ctx: &mut TurnCtx, resume_sid: Option<&str>) -> Attempt {
     let python_display = crate::python::env::versions_display();
     let environment = environment_bullets(&ctx.root, &python_display);
     let prompt = build_prompt(&ctx.req, &missing, &environment);
-    let system_prompt =
-        render_system_prompt(&ctx.system_template, &prompt_ctx(&ctx.root, &settings));
-    let venv_python = app_venv_python();
-    let mut argv = vec![executable.path.to_string_lossy().into_owned()];
-    match engine {
-        // the codex argv: same assembled prompt and rendered system prompt,
-        // codex flags (CodexRunner.swift:19-40)
-        AgentKind::Codex => argv.extend(codex::build_args(
-            &settings,
-            &prompt,
-            &ctx.req.images,
-            &ctx.root,
-            &system_prompt,
-            resume_sid,
-        )),
-        AgentKind::Claude => argv.extend(build_args(
-            &executable,
-            &prompt,
-            &system_prompt,
-            &settings,
-            resume_sid,
-            &venv_python,
-        )),
-    }
-    // the agent runs under the same tool environment as a model.py build
-    // (ClaudeRunner.swift:23), snapshotted per turn
-    let mut env = tool_environment();
-    // Claude Code moves a Bash call past its 2 min default timeout to the
-    // background, and the agent then burns turns polling for it; a slow
-    // model.py run has to finish in the foreground instead
-    for var in ["BASH_DEFAULT_TIMEOUT_MS", "BASH_MAX_TIMEOUT_MS"] {
-        env.push((var.to_string(), AGENT_BASH_TIMEOUT_MS.to_string()));
-    }
+    let (argv, env) = command_line(
+        &executable,
+        &ctx.root,
+        &settings,
+        &ctx.system_template,
+        &prompt,
+        &ctx.req.images,
+        resume_sid,
+    );
 
     let mut proc = match spawn_streaming(&argv, &ctx.root, &env) {
         Ok(proc) => proc,
@@ -691,6 +729,79 @@ async fn run_attempt(ctx: &mut TurnCtx, resume_sid: Option<&str>) -> Attempt {
     }
 }
 
+/// An agent invocation's argv (program first) and environment.
+pub(crate) type CommandLine = (Vec<String>, Vec<(String, String)>);
+
+/// The full argv and environment of one agent invocation: `prompt` is the
+/// message as sent, `resume_sid` the session it resumes. Turns and idle
+/// compactions share this, so a compaction's argv is a turn's with only the
+/// prompt changed, and it reads the turn's prompt cache.
+fn command_line(
+    executable: &AgentPath,
+    root: &Path,
+    settings: &Settings,
+    system_template: &str,
+    prompt: &str,
+    images: &[PathBuf],
+    resume_sid: Option<&str>,
+) -> CommandLine {
+    let system_prompt = render_system_prompt(system_template, &prompt_ctx(root, settings));
+    let venv_python = app_venv_python();
+    let mut argv = vec![executable.path.to_string_lossy().into_owned()];
+    match settings.agent_kind() {
+        // the codex argv: same assembled prompt and rendered system prompt,
+        // codex flags (CodexRunner.swift:19-40)
+        AgentKind::Codex => argv.extend(codex::build_args(
+            settings,
+            prompt,
+            images,
+            root,
+            &system_prompt,
+            resume_sid,
+        )),
+        AgentKind::Claude => argv.extend(build_args(
+            executable,
+            prompt,
+            &system_prompt,
+            settings,
+            resume_sid,
+            &venv_python,
+        )),
+    }
+    // the agent runs under the same tool environment as a model.py build
+    // (ClaudeRunner.swift:23), snapshotted per invocation
+    let mut env = tool_environment();
+    // Claude Code moves a Bash call past its 2 min default timeout to the
+    // background, and the agent then burns turns polling for it; a slow
+    // model.py run has to finish in the foreground instead
+    for var in ["BASH_DEFAULT_TIMEOUT_MS", "BASH_MAX_TIMEOUT_MS"] {
+        env.push((var.to_string(), AGENT_BASH_TIMEOUT_MS.to_string()));
+    }
+    (argv, env)
+}
+
+/// [`command_line`] for an invocation outside a turn (idle compaction):
+/// `None` when the settings' agent executable does not resolve.
+pub(crate) fn spawn_plan(
+    root: &Path,
+    settings: &Settings,
+    system_template: &str,
+    prompt: &str,
+    images: &[PathBuf],
+    resume_sid: Option<&str>,
+) -> Option<CommandLine> {
+    let executable = resolve_executable(settings.agent_kind(), settings)?;
+    Some(command_line(
+        &executable,
+        root,
+        settings,
+        system_template,
+        prompt,
+        images,
+        resume_sid,
+    ))
+}
+
 /// Upstream's classification text: the result line's text joined with the
 /// process's whole stdout and stderr (AgentSession.swift:307).
 fn combined_text(attempt: &Attempt) -> String {
@@ -755,7 +866,7 @@ fn resolve_executable(engine: AgentKind, settings: &Settings) -> Option<AgentPat
 
 /// Create this turn's tee log under [`folder::logs_dir`]. A failure to open
 /// is not a turn failure — upstream's `try?` simply drops the log too.
-fn open_log(root: &Path) -> Option<std::fs::File> {
+pub(crate) fn open_log(root: &Path) -> Option<std::fs::File> {
     let dir = folder::logs_dir(root);
     std::fs::create_dir_all(&dir).ok()?;
     let name = OffsetDateTime::now_utc().format(&LOG_TIMESTAMP).ok()?;
@@ -911,9 +1022,15 @@ impl TurnDriver {
             StreamEvent::Result(result) => {
                 if let Some(session_id) = &result.session_id {
                     self.metadata.session_id = Some(session_id.clone());
-                    let _ = save_metadata(&self.root, &self.metadata);
                     self.state.session_id = Some(session_id.clone());
                 }
+                // the session's size for idle compaction; an engine that
+                // reports none clears the previous turn's figure
+                self.metadata.session_context = result.context_tokens.map(|tokens| SessionContext {
+                    tokens,
+                    at: OffsetDateTime::now_utc(),
+                });
+                let _ = save_metadata(&self.root, &self.metadata);
                 self.state.turn_result = Some(result);
             }
             // decoded enough to be skippable: rate limits, unknown shapes,

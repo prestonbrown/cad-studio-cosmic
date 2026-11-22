@@ -178,6 +178,7 @@ impl CodexTranslator {
             session_id: self.thread_id.clone(),
             terminal_reason: None,
             api_error_status: None,
+            context_tokens: None,
         })
     }
 
@@ -521,6 +522,7 @@ mod tests {
             session_id: session_id.map(str::to_string),
             terminal_reason: None,
             api_error_status: None,
+            context_tokens: None,
         })
     }
 

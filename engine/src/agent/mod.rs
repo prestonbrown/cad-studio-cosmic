@@ -4,7 +4,8 @@
 //! [`tool_summary`] titles the tool-use rows those lines announce; [`claude`]
 //! assembles the claude runner's argv, system prompt, and turn requests;
 //! [`codex`] the codex runner's argv plus its translator onto the same
-//! [`StreamEvent`] pipeline; [`attachments`] classifies attachment paths
+//! [`StreamEvent`] pipeline; [`compact`] the idle compaction of large
+//! sessions before their prompt cache expires; [`attachments`] classifies attachment paths
 //! (the image allowlist both runners and the app's thumbnail widget share);
 //! and [`session`] runs single turns and the busy/missing/auth lifecycle
 //! dance around them, over [`crate::processes`]' streamed child spawn and
@@ -28,6 +29,7 @@
 pub mod attachments;
 pub mod claude;
 pub mod codex;
+pub mod compact;
 pub mod locator;
 pub mod session;
 pub mod stream_event;

@@ -187,6 +187,32 @@ pub struct ResultEvent {
     pub terminal_reason: Option<String>,
     #[serde(default)]
     pub api_error_status: Option<i64>,
+    /// The input size of the turn's last API call (input + cache read +
+    /// cache write of `usage.iterations`' last entry): the conversation the
+    /// next call resends. `None` when the line carries no per-call usage.
+    #[serde(default, rename = "usage", deserialize_with = "last_call_context")]
+    pub context_tokens: Option<i64>,
+}
+
+fn last_call_context<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<i64>, D::Error> {
+    #[derive(Deserialize)]
+    struct Usage {
+        #[serde(default)]
+        iterations: Vec<Call>,
+    }
+    #[derive(Deserialize)]
+    struct Call {
+        #[serde(default)]
+        input_tokens: i64,
+        #[serde(default)]
+        cache_read_input_tokens: i64,
+        #[serde(default)]
+        cache_creation_input_tokens: i64,
+    }
+    let usage = Option::<Usage>::deserialize(d)?;
+    Ok(usage.and_then(|usage| usage.iterations.last().map(|call| {
+        call.input_tokens + call.cache_read_input_tokens + call.cache_creation_input_tokens
+    })))
 }
 
 /// Decodes one JSONL line. `None` means "not an event" (process noise) —

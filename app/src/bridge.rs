@@ -387,6 +387,9 @@ impl Bridge {
             Drive::new(root.clone(), cmd_rx, msg_tx.clone(), Arc::clone(&pipeline))
                 .run(session.clone()),
         );
+        // a session left large and idle while the project was closed is
+        // compacted in the background now; the first send preempts it
+        session.arm_idle_compaction(&root);
         (
             Self {
                 commands: cmd_tx,

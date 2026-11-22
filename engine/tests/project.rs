@@ -23,6 +23,7 @@ fn metadata_roundtrips_upstream_shape() {
             second: Box::new(LayoutNode::Pane(PaneKind::Model3D)),
             fraction: 0.34,
         }),
+        session_context: None,
     };
     let json = serde_json::to_string(&m).unwrap();
     for k in [

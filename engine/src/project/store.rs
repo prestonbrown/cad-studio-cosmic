@@ -102,6 +102,21 @@ pub struct ProjectMetadata {
     pub updated_at: OffsetDateTime,
     pub app_version: String,
     pub layout: Option<LayoutNode>,
+    /// The stored session's size at its last turn's end, for idle
+    /// compaction ([`crate::agent::compact`]); absent until a turn reports
+    /// it, and cleared once the session is compacted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_context: Option<SessionContext>,
+}
+
+/// How large the stored agent session was when its last turn ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionContext {
+    /// Input tokens of the turn's last API call: the whole conversation
+    /// the next call resends.
+    pub tokens: i64,
+    #[serde(with = "iso8601_utc")]
+    pub at: OffsetDateTime,
 }
 
 /// The version a project.json written by this build records in
@@ -121,6 +136,7 @@ impl ProjectMetadata {
             updated_at: now,
             app_version: app_version.to_owned(),
             layout: None,
+            session_context: None,
         }
     }
 }
