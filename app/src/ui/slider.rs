@@ -68,6 +68,8 @@ const KNOB_RING_ALPHA: f32 = 0.18;
 /// macOS runs the rail edge to edge; the two half-knob end caps are
 /// drawn underneath — the leading cap in the fill color (the value never
 /// sits left of the range start), the trailing one in the track color.
+/// The value moves continuously, like a SwiftUI `Slider` with no step: see
+/// [`continuous_step`].
 pub fn small_slider<'a, T, M>(
     range: std::ops::RangeInclusive<T>,
     value: T,
@@ -75,15 +77,27 @@ pub fn small_slider<'a, T, M>(
     width: Length,
 ) -> cosmic::iced::widget::Slider<'a, T, M, cosmic::Theme>
 where
-    T: Copy + From<u8> + PartialOrd,
+    T: Copy + From<u8> + PartialOrd + std::ops::Sub<Output = T> + std::ops::Div<Output = T>,
     M: Clone + 'a,
 {
+    let step = continuous_step(&range);
     cosmic::iced::widget::Slider::new(range, value, on_change)
+        .step(step)
         .width(width)
         .height(KNOB)
         .handle_width(KNOB)
         .handle_height(KNOB)
         .class(small_slider_class())
+}
+
+/// The step that makes a slider over `range` read as continuous: a
+/// thousandth of its span, finer than a pixel on any overlay slider. An
+/// iced slider otherwise steps by 1, which snaps a 0…1 range to its ends.
+pub fn continuous_step<T>(range: &std::ops::RangeInclusive<T>) -> T
+where
+    T: Copy + From<u8> + std::ops::Sub<Output = T> + std::ops::Div<Output = T>,
+{
+    (*range.end() - *range.start()) / T::from(250) / T::from(4)
 }
 
 /// Wrap a [`small_slider`] (or its tooltip) with the rail end caps.
@@ -120,4 +134,21 @@ pub fn with_rail_ends<'a, M: 'a>(
     cosmic::iced::widget::stack![ends, track.into()]
         .width(width)
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::continuous_step;
+
+    #[test]
+    fn a_unit_range_moves_in_thousandths() {
+        assert!((continuous_step(&(0.0_f32..=1.0)) - 0.001).abs() < 1e-7);
+        assert!((continuous_step(&(0.001_f32..=0.999)) - 0.000_998).abs() < 1e-7);
+    }
+
+    #[test]
+    fn the_step_scales_with_the_span() {
+        assert!((continuous_step(&(0.0_f64..=2.0)) - 0.002).abs() < 1e-12);
+        assert!((continuous_step(&(10.0_f64..=60.0)) - 0.05).abs() < 1e-12);
+    }
 }
