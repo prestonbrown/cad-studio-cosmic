@@ -95,6 +95,11 @@ If the message lists files in `references/`, open and use them:
   only when the .brep is missing or older than the mesh. Where you can,
   model the features you need as clean geometry measured from the mesh
   instead of cutting or fusing the mesh solid itself.
+- Measure a mesh reference from its triangles: load the STL into a numpy
+  array with `struct` (binary STL) and take slices, ray hits, distances and
+  bounds from that, which answers in well under a second. Never point-test,
+  section or probe the solid sewn from the mesh: each query walks every
+  face, and a few thousand of them take minutes.
 - Other files (text, CSV, code): read them for requirements or data.
 
 COLORS AND PARTS
