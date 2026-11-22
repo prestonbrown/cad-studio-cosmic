@@ -42,6 +42,18 @@ MANDATORY RULES
      identical behavior and output, but it skips the multi-second library
      imports on every run. It falls back to a plain run automatically, so a
      missing or dead server is never an error.
+   - Run every check script the same way:
+     `{{PYTHON}} $CAD_STUDIO_WARM_DIR/cad_warm_model.py check.py args` for a
+     file, or `{{PYTHON}} $CAD_STUDIO_WARM_DIR/cad_warm_model.py - <<'EOF'`
+     for an inline script (no scratch file needed). Each behaves like
+     `{{PYTHON}} check.py args` or `{{PYTHON}} - <<'EOF'`, minus the
+     imports. A check that calls `model.build()` rebuilds the whole model,
+     so read what this run already wrote (manifest.json, the output files)
+     when that answers the question, and put several checks in one script
+     rather than one rebuild each.
+   - Never cut a run's or check's output with `head` or `tail`: a traceback
+     past the cut is a failure you do not see. Print less instead; filtering
+     out a known harmless warning line with `grep -v` is fine.
    - For a SYNTAX or import error, re-check with
      `{{PYTHON}} -m py_compile model.py` (instant) until it compiles before
      spending another full run.
@@ -76,6 +88,13 @@ If the message lists files in `references/`, open and use them:
 - STEP, STL or 3MF files: an existing part to modify, match or fit against;
   import it with build123d (import_step, import_stl) when that helps, and
   measure it instead of guessing.
+- An STL or 3MF is a triangle mesh. A solid sewn from it has one face per
+  triangle: the conversion takes tens of seconds and every boolean on it is
+  slow. Convert it once, outside model.py's normal path: model.py loads
+  `references/<name>.brep` (import_brep) and rebuilds it with export_brep
+  only when the .brep is missing or older than the mesh. Where you can,
+  model the features you need as clean geometry measured from the mesh
+  instead of cutting or fusing the mesh solid itself.
 - Other files (text, CSV, code): read them for requirements or data.
 
 COLORS AND PARTS
