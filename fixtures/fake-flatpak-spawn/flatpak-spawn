@@ -58,6 +58,18 @@ def main(argv):
             directory = arg.split("=", 1)[1]
         elif arg.startswith("--env="):
             sets.append(arg.split("=", 1)[1])
+        elif arg.startswith("--env-fd="):
+            number = arg.split("=", 1)[1]
+            try:
+                with open("/proc/self/fd/" + number, "rb") as block:
+                    data = block.read()
+            except OSError as error:
+                fail("flatpak-spawn: Failed to open file \u201c/proc/self/fd/%s\u201d: %s" % (number, error.strerror))
+            sets.extend(
+                entry.decode("utf-8", "surrogateescape")
+                for entry in data.split(b"\0")
+                if entry
+            )
         elif arg.startswith("--unset-env="):
             unsets.append(arg.split("=", 1)[1])
         elif arg == "--":

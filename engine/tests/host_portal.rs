@@ -128,9 +128,96 @@ async fn a_spawn_becomes_one_host_call_with_folder_and_a_cleared_environment() {
     assert_eq!(
         portal.calls(),
         vec![format!(
-            "--host --watch-bus --directory={dir} --clear-env --env=ONE=1 --env=TWO=x=y -- /bin/echo a -c"
+            "--host --watch-bus --directory={dir} --clear-env --env-fd=9 -- /bin/echo a -c"
         ),]
     );
+}
+
+/// Every process whose command line contains `needle`.
+fn processes_with_in_cmdline(needle: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir("/proc").unwrap().flatten() {
+        let Ok(cmdline) = std::fs::read(entry.path().join("cmdline")) else {
+            continue;
+        };
+        if String::from_utf8_lossy(&cmdline).contains(needle) {
+            found.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    found
+}
+
+#[tokio::test]
+async fn environment_values_reach_the_program_but_never_appear_in_any_command_line() {
+    let portal = Portal::new().await;
+    let secret = "sk-test-5f0c2a91-not-a-real-key";
+    let proc = spawn_streaming(
+        &argv(&["/bin/sh", "-c", "echo \"got=$API_KEY\"; sleep 3"]),
+        &portal.dir,
+        &[
+            ("PATH".to_string(), "/usr/bin:/bin".to_string()),
+            ("API_KEY".to_string(), secret.to_string()),
+        ],
+    )
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let visible = processes_with_in_cmdline(secret);
+    let logged = portal.calls().join("\n");
+    let out = finish(proc).await;
+    assert!(
+        out.stdout
+            .iter()
+            .any(|line| line.contains(&format!("got={secret}"))),
+        "the value reaches the program: {:?}",
+        out.stdout
+    );
+    assert!(
+        visible.is_empty(),
+        "no process lists the value in its command line: pids {visible:?}"
+    );
+    assert!(!logged.contains(secret), "{logged}");
+}
+
+#[tokio::test]
+async fn an_environment_larger_than_a_pipe_buffer_still_arrives() {
+    let portal = Portal::new().await;
+    // a value near the single-string limit plus many variables: over 400 KB in all, far past a pipe buffer
+    let mut env = vec![
+        ("PATH".to_string(), "/usr/bin:/bin".to_string()),
+        ("HUGE".to_string(), "x".repeat(100_000)),
+    ];
+    env.extend((0..3000).map(|i| (format!("VAR_{i}"), "y".repeat(100))));
+    let out = finish(
+        spawn_streaming(
+            &argv(&["/bin/sh", "-c", "printf '%s %s' \"${#HUGE}\" \"$VAR_2999\""]),
+            &portal.dir,
+            &env,
+        )
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(out.code, Some(0), "{:?}", out.stderr);
+    assert_eq!(out.stdout.join(""), format!("100000 {}", "y".repeat(100)));
+}
+
+#[tokio::test]
+async fn the_environment_descriptor_is_not_inherited_by_other_children() {
+    let portal = Portal::new().await;
+    let plain = std::process::Command::new("/bin/sh");
+    let mut plain = plain;
+    // started while a portal command (and its memfd) exists
+    let held = HostCommand::new("/bin/true")
+        .env_clear()
+        .env("K", "V")
+        .into_std();
+    let out = plain.args(["-c", "ls -l /proc/self/fd"]).output().unwrap();
+    drop(held);
+    let fds = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        !fds.contains("memfd:"),
+        "an unrelated child must not hold the environment memfd: {fds}"
+    );
+    drop(portal);
 }
 
 #[tokio::test]

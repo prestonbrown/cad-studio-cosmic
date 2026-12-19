@@ -31,7 +31,10 @@
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
-use std::io;
+use std::io::{self, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
@@ -225,20 +228,57 @@ impl HostCommand {
         if self.env.iter().any(|op| matches!(op, EnvOp::Clear)) {
             command.arg("--clear-env");
         }
+        // Values never go on the command line: argv is readable by every
+        // user of the machine. They travel in a memfd the child inherits.
+        let mut block = Vec::new();
         for op in &self.env {
             match op {
                 EnvOp::Clear => {}
                 EnvOp::Set(key, value) => {
-                    let mut flag = OsString::from("--env=");
-                    flag.push(key);
-                    flag.push("=");
-                    flag.push(value);
-                    command.arg(flag);
+                    block.extend_from_slice(key.as_bytes());
+                    block.push(b'=');
+                    block.extend_from_slice(value.as_bytes());
+                    block.push(0);
                 }
                 EnvOp::Remove(key) => {
                     let mut flag = OsString::from("--unset-env=");
                     flag.push(key);
                     command.arg(flag);
+                }
+            }
+        }
+        if !block.is_empty() {
+            match env_block_fd(&block) {
+                Ok(fd) => {
+                    command.arg(format!("--env-fd={ENV_FD}"));
+                    // The descriptor is close-on-exec everywhere else, so
+                    // children started at the same moment never see it.
+                    let raw = fd.as_raw_fd();
+                    // SAFETY: only async-signal-safe calls (dup2, fcntl).
+                    unsafe {
+                        command.pre_exec(move || {
+                            let _keep = &fd;
+                            if raw == ENV_FD {
+                                let flags = libc::fcntl(raw, libc::F_GETFD);
+                                if flags < 0
+                                    || libc::fcntl(raw, libc::F_SETFD, flags & !libc::FD_CLOEXEC)
+                                        < 0
+                                {
+                                    return Err(io::Error::last_os_error());
+                                }
+                            } else if libc::dup2(raw, ENV_FD) < 0 {
+                                return Err(io::Error::last_os_error());
+                            }
+                            Ok(())
+                        });
+                    }
+                }
+                Err(error) => {
+                    // Start fails visibly rather than running with the wrong environment.
+                    let message = format!("cannot pass the environment to the host: {error}");
+                    unsafe {
+                        command.pre_exec(move || Err(io::Error::other(message.clone())));
+                    }
                 }
             }
         }
@@ -251,6 +291,25 @@ impl HostCommand {
         }
         command
     }
+}
+
+/// The descriptor number the environment block has in the spawner process.
+const ENV_FD: RawFd = 9;
+
+/// An anonymous file holding `block`, for `flatpak-spawn --env-fd`. A file,
+/// not a pipe: the spawner reopens it by path, and an environment larger than
+/// a pipe buffer cannot block the writer.
+fn env_block_fd(block: &[u8]) -> io::Result<OwnedFd> {
+    // SAFETY: memfd_create has no memory-safety preconditions.
+    let raw = unsafe { libc::memfd_create(c"cad-studio-env".as_ptr(), libc::MFD_CLOEXEC) };
+    if raw < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `raw` is a fresh descriptor nobody else owns.
+    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    let mut file = std::fs::File::from(fd);
+    file.write_all(block)?;
+    Ok(file.into())
 }
 
 /// Send `sig` (`-INT`, `-TERM`, `-0`) to a pid with `kill`. A local pid is
