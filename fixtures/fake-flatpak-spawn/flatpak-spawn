@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Stands in for `flatpak-spawn --host` in tests: records its argv, applies the
+options the real tool applies on the host, runs the program and forwards
+SIGINT and SIGTERM to it. The host's environment is a fixed one, so a test
+can tell the host's variables from the caller's.
+
+  FAKE_SPAWN_LOG     file that receives one `argv:` line per call
+  FAKE_SPAWN_PORTAL  `missing` makes every call fail the way a sandbox
+                     without the Flatpak talk permission does
+"""
+import os
+import shutil
+import signal
+import subprocess
+import sys
+
+HOST_ENV = {
+    "HOME": "/home/host-user",
+    "USER": "host-user",
+    "SHELL": "/bin/sh",
+    "LANG": "C.UTF-8",
+    "PATH": "/usr/bin:/bin",
+    "FROM_HOST": "1",
+}
+
+
+def log(line):
+    path = os.environ.get("FAKE_SPAWN_LOG")
+    if path:
+        with open(path, "a") as out:
+            out.write(line + "\n")
+
+
+def fail(message, code=1):
+    sys.stderr.write(message + "\n")
+    sys.exit(code)
+
+
+def main(argv):
+    log("argv: " + " ".join(argv))
+    if os.environ.get("FAKE_SPAWN_PORTAL") == "missing":
+        sys.stderr.write("Portal call failed: org.freedesktop.DBus.Error.ServiceUnknown\n")
+        fail("Hint: --host only works when the Flatpak is allowed to talk to org.freedesktop.Flatpak")
+
+    host = clear = False
+    directory = None
+    sets, unsets = [], []
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--host":
+            host = True
+        elif arg == "--watch-bus":
+            pass
+        elif arg == "--clear-env":
+            clear = True
+        elif arg.startswith("--directory="):
+            directory = arg.split("=", 1)[1]
+        elif arg.startswith("--env="):
+            sets.append(arg.split("=", 1)[1])
+        elif arg.startswith("--env-fd="):
+            number = arg.split("=", 1)[1]
+            try:
+                with open("/proc/self/fd/" + number, "rb") as block:
+                    data = block.read()
+            except OSError as error:
+                fail("flatpak-spawn: Failed to open file \u201c/proc/self/fd/%s\u201d: %s" % (number, error.strerror))
+            sets.extend(
+                entry.decode("utf-8", "surrogateescape")
+                for entry in data.split(b"\0")
+                if entry
+            )
+        elif arg.startswith("--unset-env="):
+            unsets.append(arg.split("=", 1)[1])
+        elif arg == "--":
+            i += 1
+            break
+        elif arg.startswith("-"):
+            fail("fake flatpak-spawn: unknown option " + arg, 2)
+        else:
+            break
+        i += 1
+    command = argv[i:]
+    if not host or not command:
+        fail("fake flatpak-spawn: needs --host and a program", 2)
+
+    env = {} if clear else dict(HOST_ENV)
+    for name in unsets:
+        env.pop(name, None)
+    for entry in sets:
+        key, _, value = entry.partition("=")
+        env[key] = value
+
+    if directory is not None and not os.path.isdir(directory):
+        fail("Portal call failed: Failed to start command: Failed to change to directory "
+             "\u201c%s\u201d (No such file or directory)" % directory)
+    program = command[0]
+    if not (os.path.sep in program and os.access(program, os.X_OK)) and not shutil.which(
+        program, path=env.get("PATH", os.defpath)
+    ):
+        fail("Portal call failed: Failed to start command: Failed to execute child process "
+             "\u201c%s\u201d (No such file or directory)" % program)
+
+    # handlers first: the program can print before Popen returns here, and a
+    # test interrupts as soon as it has seen that output
+    children = []
+    pending = []
+
+    def forward(number, frame):
+        if children:
+            children[0].send_signal(number)
+        else:
+            pending.append(number)
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, forward)
+    child = subprocess.Popen(command, cwd=directory, env=env)
+    children.append(child)
+    log("hostpid: %d" % child.pid)
+    for number in pending:
+        child.send_signal(number)
+    while True:
+        try:
+            status = child.wait()
+            break
+        except InterruptedError:
+            continue
+    # like the real tool, a signal death is reported as 128 + the signal
+    sys.exit(128 - status if status < 0 else status)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

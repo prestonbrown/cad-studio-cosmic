@@ -39,9 +39,10 @@ use tokio::io::AsyncReadExt;
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::host::PidSpace;
 use crate::processes::{
-    RunningProcess, register_at, registry_path, spawn_streaming, terminate_pid, unregister_at,
-    tool_environment,
+    RunningProcess, register_at, registry_path, spawn_streaming, terminate_pid, tool_environment,
+    unregister_at,
 };
 use crate::python::model::{BuildHandle, from_running_process};
 
@@ -68,12 +69,13 @@ pub fn projection_cache_dir() -> PathBuf {
     crate::storage::cache_dir().join("projections")
 }
 
-/// The app instance's warm directory, `<tmp>/cad-studio-warm-<pid>`: the
+/// The app instance's warm directory, `<shared tmp>/cad-studio-warm-<pid>`
+/// (a folder the host's Python can reach, see [`crate::host::shared_temp_dir`]): the
 /// one place the server's socket, the server copy and the client copy
 /// live. [`crate::processes::tool_environment`] exports it so agent
 /// turns can find the client; the bridge starts the server in it.
 pub fn work_dir() -> PathBuf {
-    std::env::temp_dir().join(format!("cad-studio-warm-{}", std::process::id()))
+    crate::host::shared_temp_dir().join(format!("cad-studio-warm-{}", std::process::id()))
 }
 
 /// The modules pre-imported by the production server. Matplotlib is
@@ -211,7 +213,10 @@ impl WarmBuilder {
             .flatten()
             .and_then(|line| line.strip_prefix("P ")?.trim().parse().ok())
             .ok_or_else(|| io::Error::other("warm builder closed before the child pid"))?;
-        register_at(&registry_path(), pid);
+        // the builder's pid is the host's: only a local pid has a registry line
+        if PidSpace::Host.is_local() {
+            register_at(&registry_path(), pid);
+        }
 
         let (lines_tx, lines) = mpsc::channel(256);
         let (stderr_tx, stderr_text) = oneshot::channel();
@@ -221,6 +226,7 @@ impl WarmBuilder {
         tokio::spawn(forward(stream, pid, lines_tx, stderr_tx, exit_tx));
         Ok(from_running_process(RunningProcess {
             pid,
+            pid_space: PidSpace::Host,
             lines,
             stderr_text,
             exit_status,
@@ -277,7 +283,9 @@ async fn forward(
             }
         }
     }
-    unregister_at(&registry_path(), pid);
+    if PidSpace::Host.is_local() {
+        unregister_at(&registry_path(), pid);
+    }
     let _ = exit_status.send(exit.unwrap_or_else(|| ExitStatus::from_raw(1 << 8)));
     let _ = stderr_text.send(stderr_all);
     // lines_tx dies here: the driver's Line(None) arrives after every

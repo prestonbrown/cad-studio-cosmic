@@ -1793,7 +1793,10 @@ fn sigterm_stream() -> impl cosmic::iced::futures::Stream<Item = Message> {
 pub fn launch_terminal() {
     let env = locator::shell_env();
     if let Some(terminal) = sheets::terminal_launcher(&env) {
-        let _ = std::process::Command::new(&terminal).spawn();
+        let _ = engine::host::HostCommand::new(&terminal)
+            .detached()
+            .into_std()
+            .spawn();
     }
 }
 

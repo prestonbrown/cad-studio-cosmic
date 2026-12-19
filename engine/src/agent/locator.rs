@@ -1,9 +1,9 @@
 //! Agent executable discovery: custom path → login-shell PATH → fixed
 //! candidates, each validated by running `--version` (AgentLocator.swift).
 
+use crate::host::{self, HostCommand};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// Which agent CLI to locate (upstream `AgentEngine`); Claude is the
 /// default, Codex the alternate.
@@ -160,7 +160,7 @@ pub fn find_executable(name: &str, env: &HashMap<String, String>) -> Option<Path
 /// (ShellEnvironment.swift).
 pub fn shell_env() -> HashMap<String, String> {
     let home = std::env::var("HOME").unwrap_or_default();
-    let mut env: HashMap<String, String> = std::env::vars().collect();
+    let mut env = host::base_env();
     env.insert("PATH".to_string(), merged_path(&home));
     env
 }
@@ -201,11 +201,15 @@ fn fallback_dirs(home: &str) -> Vec<String> {
 /// `$SHELL` runs when present, `/bin/bash` otherwise; profile noise before
 /// the echo is skipped by taking the last non-empty line.
 fn login_path_output() -> Option<String> {
-    let shells = [std::env::var("SHELL").ok(), Some("/bin/bash".to_string())];
+    let shells = [
+        host::base_env().remove("SHELL"),
+        Some("/bin/bash".to_string()),
+    ];
     for shell in shells.into_iter().flatten() {
-        let Ok(out) = Command::new(&shell)
+        let Ok(out) = HostCommand::new(&shell)
             .args(["-lc", "echo $PATH"])
             .env_remove("PATH")
+            .into_std()
             .output()
         else {
             continue;
@@ -223,19 +227,16 @@ fn login_path_output() -> Option<String> {
 
 /// `FileManager.isExecutableFile`: a regular file with an execute bit.
 pub(crate) fn is_executable_file(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    match std::fs::metadata(path) {
-        Ok(meta) => meta.is_file() && meta.permissions().mode() & 0o111 != 0,
-        Err(_) => false,
-    }
+    host::is_executable_file(path)
 }
 
 /// Run `--version`; the version is the whole trimmed stdout when the exit
 /// status is 0 (upstream `version(of:)`).
 fn validate(path: &Path, env: &HashMap<String, String>) -> Option<String> {
-    let out = Command::new(path)
+    let out = HostCommand::new(path)
         .arg("--version")
         .envs(env)
+        .into_std()
         .output()
         .ok()?;
     if !out.status.success() {

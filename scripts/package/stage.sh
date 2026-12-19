@@ -5,12 +5,13 @@
 # workspace version, the 128/256/512 hicolor icons and the LICENSE. The binary itself is
 # placed by each packager. `just install` renders the same templates.
 #   stage.sh <dest>
+# VERSION overrides the version read from cargo (a build with no cargo index).
 set -eu
 dest=${1:?usage: stage.sh <dest>}
 root=$(cd "$(dirname "$0")/../.." && pwd)
 app_id=net.brownhouse.CadStudio
 exec_path=${EXEC:-/usr/bin/cad-studio}
-version=$(cd "$root" && cargo pkgid -p app | sed 's/.*[@#]//')
+version=${VERSION:-$(cd "$root" && cargo pkgid -p app | sed 's/.*[@#]//')}
 
 rm -rf "$dest"
 share=$dest/usr/share

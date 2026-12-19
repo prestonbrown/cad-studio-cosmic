@@ -13,6 +13,8 @@
 //!   requirements, project metadata/chat/layouts, versions, recents
 //! - [`parsing`] — STL/3MF mesh parts and animation studies
 //! - [`watch`] — output/ directory reload watching
+//! - [`host`] — where programs run: directly, or on the host through
+//!   `flatpak-spawn` when the app is sandboxed
 //! - [`processes`] — streamed child spawn, SIGINT→SIGTERM escalation, pid
 //!   registry, the tool environment
 //! - [`python`] — venv install planning/check driver and the model.py runner
@@ -41,6 +43,7 @@ macro_rules! enum_with_all {
 }
 
 pub mod agent;
+pub mod host;
 pub mod parsing;
 pub mod processes;
 pub mod project;
