@@ -137,7 +137,8 @@ impl Metainfo {
         match e.local_name().as_ref() {
             b"component" => self.component_type = attr(e, b"type"),
             b"url" => self.url_kind = attr(e, b"type"),
-            b"release" => {
+            // Newest release first: the first entry is the one being shipped.
+            b"release" if self.release_version.is_none() => {
                 self.release_version = attr(e, b"version");
                 self.release_date = attr(e, b"date");
             }
@@ -177,6 +178,8 @@ fn metainfo_parses_and_carries_the_app_identity() {
             }
             // <release …/> arrives self-closing
             Ok(Event::Empty(e)) => meta.note(&e),
+            // Release notes have their own <p>, apart from the app's description.
+            Ok(Event::Text(_)) if open.iter().any(|e| e == "releases") => {}
             Ok(Event::Text(t)) => {
                 let text = t.xml10_content().expect("metainfo text").into_owned();
                 let element = open.last().cloned().unwrap_or_default();
