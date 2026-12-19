@@ -23,6 +23,14 @@
     <release version="@CARGO_PKG_VERSION@" date="2026-12-19">
       <description>
         <ul>
+          <li>Queued messages are sent together when Claude Code or Codex finishes</li>
+          <li>After Stop or an error, your next message takes the queued ones with it</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.0.2" date="2026-12-19">
+      <description>
+        <ul>
           <li>Flatpak package</li>
           <li>Builds no longer fail right after the app starts on a busy computer</li>
           <li>When Claude Code, Codex or Python cannot start, the app says why</li>
