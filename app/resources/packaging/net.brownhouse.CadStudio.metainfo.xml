@@ -20,7 +20,16 @@
   <content_rating type="oars-1.1"/>
   <launchable type="desktop-id">net.brownhouse.CadStudio.desktop</launchable>
   <releases>
-    <release version="@CARGO_PKG_VERSION@" date="2026-12-18">
+    <release version="@CARGO_PKG_VERSION@" date="2026-12-19">
+      <description>
+        <ul>
+          <li>Flatpak package</li>
+          <li>Builds no longer fail right after the app starts on a busy computer</li>
+          <li>When Claude Code, Codex or Python cannot start, the app says why</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.0.1" date="2026-12-18">
       <description>
         <p>Faster model rebuilds, and fixes.</p>
         <ul>
