@@ -3,3 +3,7 @@
 /shots/
 .worktrees/
 /dist/
+/flatpak/build-dir/
+/flatpak/repo/
+/.flatpak-builder/
+/out/

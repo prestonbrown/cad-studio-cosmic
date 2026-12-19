@@ -62,6 +62,9 @@ Pick one. Release packages are on the
 - **Any other distribution.** Download `CAD_Studio-<version>-x86_64.AppImage`,
   `chmod +x` it and run it. It needs the system's Vulkan and Wayland/X11
   libraries.
+- **Flatpak.** Download `CAD_Studio-<version>-x86_64.flatpak` and run
+  `flatpak install --user ./CAD_Studio-<version>-x86_64.flatpak`. The runtime
+  comes from Flathub. What does not work in it is listed below.
 - **From source.**
 
 ```bash
@@ -72,6 +75,26 @@ just uninstall    # remove exactly what install laid down
 `just install` puts the binary in `~/.local/bin`, and the desktop entry,
 metainfo and hicolor icons under `~/.local/share`. The app then appears in the
 COSMIC app grid. `just install dev` installs the debug build instead.
+
+**The Flatpak is not sandboxed.** Your agent, `uv` and Python are programs on
+the host, so the app starts them with `flatpak-spawn --host`. That needs the
+`org.freedesktop.Flatpak` permission, which lets the app run any program as
+you, and the package also gets your home folder. What differs from the other
+packages:
+
+- Claude Code or Codex, and `uv` or Python, must be installed on the host. A
+  Flatpak copy of either is not found.
+- Projects must be inside your home folder.
+- Settings and the build123d environment live under
+  `~/.var/app/net.brownhouse.CadStudio/`, separate from a `.deb` or source
+  install. The environment is still built by the host's `uv` or Python, in a
+  folder the host can read.
+- Stop sends the interrupt to the agent's whole process group, not only to
+  the agent.
+- Without the permission nothing on the host can start, and the app reports
+  the agent as not found. `flatpak override --user
+  --talk-name=org.freedesktop.Flatpak net.brownhouse.CadStudio` grants it
+  again.
 
 ## First run
 

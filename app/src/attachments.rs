@@ -122,7 +122,7 @@ fn percent_decode(text: &str) -> String {
 /// needs uniqueness and upstream's shape.
 pub fn saved_image(png: &[u8]) -> Option<PathBuf> {
     saved_image_in(
-        &std::env::temp_dir().join("CAD Studio Attachments"),
+        &engine::host::shared_temp_dir().join("CAD Studio Attachments"),
         OffsetDateTime::now_utc(),
         png,
     )

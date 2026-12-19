@@ -38,6 +38,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::Duration;
 
+use crate::host::{self, HostCommand, PidSpace};
+
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
@@ -57,6 +59,9 @@ pub enum Line {
 /// removed — awaiting it never needs polling.
 pub struct RunningProcess {
     pub pid: u32,
+    /// Whose pid namespace `pid` is in. Always [`PidSpace::Local`] for a
+    /// spawned child; the warm builder's forked builds are the host's.
+    pub pid_space: PidSpace,
     pub lines: mpsc::Receiver<Line>,
     pub stderr_text: oneshot::Receiver<String>,
     pub exit_status: oneshot::Receiver<ExitStatus>,
@@ -68,12 +73,12 @@ impl RunningProcess {
     /// called from within a tokio runtime; the signal goes to the child's
     /// pid only, matching upstream (no process-group signaling).
     pub fn interrupt(&self) {
-        let pid = self.pid;
-        let _ = signal(pid, "-INT");
+        let (pid, space) = (self.pid, self.pid_space);
+        let _ = host::signal(pid, "-INT", space);
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(3)).await;
-            if signal(pid, "-0").is_ok() {
-                let _ = signal(pid, "-TERM");
+            if host::signal(pid, "-0", space).is_ok() {
+                let _ = host::signal(pid, "-TERM", space);
             }
         });
     }
@@ -94,12 +99,14 @@ pub fn spawn_streaming(
             "argv needs at least the program",
         ));
     };
-    let mut command = tokio::process::Command::new(program);
-    command
+    host::ensure_available()?;
+    let mut command = HostCommand::new(program)
         .args(args)
         .current_dir(cwd)
         .env_clear()
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .into_tokio();
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -143,6 +150,7 @@ pub fn spawn_streaming(
     });
     Ok(RunningProcess {
         pid,
+        pid_space: PidSpace::Local,
         lines,
         stderr_text,
         exit_status,
@@ -396,21 +404,9 @@ fn ps(pid: u32) -> Option<(u32, String)> {
     Some((ppid.parse().ok()?, started.trim().to_string()))
 }
 
-/// Send a signal to a pid with `/bin/kill` (`-INT`, `-TERM`, `-0` probe).
+/// Send a signal to a local pid with `/bin/kill` (`-INT`, `-TERM`, `-0` probe).
 fn signal(pid: u32, sig: &str) -> io::Result<()> {
-    let delivered = Command::new("/bin/kill")
-        .arg(sig)
-        .arg(pid.to_string())
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|status| status.success())?;
-    if delivered {
-        Ok(())
-    } else {
-        Err(io::Error::other(format!("kill {sig} {pid} did not land")))
-    }
+    host::signal(pid, sig, PidSpace::Local)
 }
 
 /// SIGTERM a pid this process owns or adopted — the warm builder's server

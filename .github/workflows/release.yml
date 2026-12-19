@@ -1,7 +1,8 @@
 # Builds the release packages when a v* tag is pushed and attaches them to the
 # GitHub Release. A manual run (workflow_dispatch) builds and checks the
 # packages on any branch without releasing. The AUR package is published by
-# hand (see packaging/aur/PKGBUILD).
+# hand (see packaging/aur/PKGBUILD). The Flatpak builds in its own job, and its
+# bundle joins the release once both jobs pass.
 name: release
 
 on:
@@ -52,7 +53,7 @@ jobs:
           echo "APPIMAGETOOL=$RUNNER_TEMP/appimagetool" >> "$GITHUB_ENV"
 
       - name: Packages and package check
-        run: scripts/rig/package-check.sh
+        run: scripts/rig/package-check.sh core
 
       - name: Attach to the release
         if: startsWith(github.ref, 'refs/tags/')
@@ -63,3 +64,60 @@ jobs:
             || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes
           gh release upload "$GITHUB_REF_NAME" --clobber \
             dist/*.deb dist/*.AppImage dist/*.tar.gz dist/SHA256SUMS
+
+  flatpak:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Install flatpak-builder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak dbus desktop-file-utils appstream imagemagick
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub org.flatpak.Builder
+
+      # The runtime, SDK and extensions the manifest names are installed with
+      # the host flatpak first: flatpak-builder inside its own sandbox cannot
+      # install them on a runner with no session bus.
+      - name: Install the runtime and SDK
+        run: |
+          manifest=flatpak/net.brownhouse.CadStudio.yml
+          base=$(sed -n 's/^base: *//p' "$manifest")
+          base_version=$(sed -n 's/^base-version: *//p' "$manifest")
+          runtime_version=$(sed -n "s/^runtime-version: *'*\([^']*\)'*/\1/p" "$manifest")
+          flatpak install --user -y --noninteractive flathub \
+            "org.freedesktop.Platform//$runtime_version" \
+            "org.freedesktop.Sdk//$runtime_version" \
+            "org.freedesktop.Sdk.Extension.rust-stable//$runtime_version" \
+            "$base//$base_version"
+
+      - name: Bundle and package check
+        run: dbus-run-session -- scripts/rig/package-check.sh flatpak
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: flatpak
+          path: dist/*.flatpak
+
+  # The bundle is attached after the other packages, and its checksum is
+  # appended to the SHA256SUMS the release job wrote.
+  attach-flatpak:
+    needs: [release, flatpak]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: flatpak
+          path: dist
+
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd dist
+          gh release download "$GITHUB_REF_NAME" --pattern SHA256SUMS
+          sha256sum -- *.flatpak >> SHA256SUMS
+          gh release upload "$GITHUB_REF_NAME" --clobber *.flatpak SHA256SUMS

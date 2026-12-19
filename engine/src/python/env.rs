@@ -32,6 +32,7 @@ use std::sync::{Arc, LazyLock, RwLock};
 use tokio::sync::mpsc;
 
 use crate::agent::locator::{self, shell_env};
+use crate::host::{self, HostCommand};
 use crate::processes::{Line, RunningProcess, spawn_streaming};
 
 /// The packages every venv install gets, unpinned, upstream order
@@ -354,9 +355,10 @@ pub type Probe = Arc<dyn Fn(&Path, &[String]) -> Option<(i32, String)> + Send + 
 /// shell environment (locator's `validate` is the same shape).
 pub fn command_probe() -> Probe {
     Arc::new(|program: &Path, args: &[String]| {
-        let output = std::process::Command::new(program)
+        let output = HostCommand::new(program)
             .args(args)
             .envs(&shell_env())
+            .into_std()
             .stdin(Stdio::null())
             .output()
             .ok()?;
@@ -686,7 +688,8 @@ async fn run_captured_all(
 /// Spawn seam (module doc): buffered output, no streaming, environment
 /// replaced wholesale like every ProcessRunner run.
 async fn verify_direct(dir: &Path, env: &HashMap<String, String>) -> Option<(bool, String)> {
-    let output = tokio::process::Command::new(interpreter_path(dir))
+    host::ensure_available().ok()?;
+    let output = HostCommand::new(interpreter_path(dir))
         .arg("-c")
         .arg(VERIFY_SCRIPT)
         .current_dir(work_dir(dir))
@@ -695,6 +698,7 @@ async fn verify_direct(dir: &Path, env: &HashMap<String, String>) -> Option<(boo
             env.iter()
                 .map(|(key, value)| (key.as_str(), value.as_str())),
         )
+        .into_tokio()
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

@@ -1,0 +1,60 @@
+id: net.brownhouse.CadStudio
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+base: com.system76.Cosmic.BaseApp
+base-version: stable
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: cad-studio
+
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # COSMIC theme, accent color, fonts and the app's own window settings.
+  - --filesystem=xdg-config/cosmic:rw
+  - --talk-name=com.system76.CosmicSettingsDaemon.*
+  # Projects live anywhere under the home folder, and the agent on the host
+  # reads and writes the same folders.
+  - --filesystem=home
+  # The user's own agent (claude or codex), their login, uv and Python run on
+  # the host, started through the Flatpak session helper. This permission is
+  # what lets them start at all: it leaves the sandbox open.
+  - --talk-name=org.freedesktop.Flatpak
+  # Show in Files after a ZIP export.
+  - --talk-name=org.freedesktop.FileManager1
+
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/cad-studio/cargo
+    CARGO_NET_OFFLINE: 'true'
+
+modules:
+  - name: cad-studio
+    buildsystem: simple
+    build-commands:
+      - cargo build --release --offline --locked -p app
+      - install -Dm0755 target/release/cad-studio /app/bin/cad-studio
+      # The desktop entry, metainfo and icons come from the same templates the
+      # .deb and the AppImage use.
+      - |
+        version=$(sed -n '/^\[workspace.package\]/,/^$/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+        VERSION=$version EXEC=cad-studio scripts/package/stage.sh /run/build/cad-studio/stage
+        cp -R /run/build/cad-studio/stage/usr/share/. /app/share/
+      - install -Dm0644 LICENSE /app/share/licenses/$FLATPAK_ID/LICENSE
+    sources:
+      - type: dir
+        path: ..
+        skip:
+          - target
+          - .git
+          - .worktrees
+          - .flatpak-builder
+          - flatpak/build-dir
+          - flatpak/repo
+          - dist
+          - out
+      - cargo-sources.json

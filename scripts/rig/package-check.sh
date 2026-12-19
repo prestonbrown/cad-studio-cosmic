@@ -8,17 +8,31 @@
 # Needs: cargo, cargo-deb, ImageMagick identify, appimagetool, lintian, desktop-file-validate,
 # appstreamcli, sudo apt. Packages apt pulled in as dependencies are purged
 # again, so the rig ends as it began.
-#   package-check.sh
+#
+# The Flatpak is built and checked by its own group (scripts/package/flatpak.sh):
+# its files, its permissions, `--version` from the build tree, and an install of
+# the bundle into a throwaway installation. Needs flatpak, flatpak-builder (or
+# the org.flatpak.Builder app), desktop-file-validate, appstreamcli, identify,
+# and the runtime, SDK and base app installed or installable from flathub.
+#   package-check.sh [core|flatpak|all]    (default all)
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
+group=${1:-all}
+case $group in
+    all|core|flatpak) ;;
+    *) echo "usage: package-check.sh [core|flatpak|all]" >&2; exit 2 ;;
+esac
+want() { [ "$group" = all ] || [ "$group" = "$1" ]; }
 app_id=net.brownhouse.CadStudio
 pkg=cad-studio-cosmic
 fail=0
 log() { echo "$(date +%H:%M:%S.%3N) $*"; }
 bad() { log "FAIL $*"; fail=1; }
 ok() { log "ok   $*"; }
+has_license() { grep -q 'MIT License' "$1" && grep -q 'Filippo Finke' "$1" && grep -q 'Preston Brown' "$1"; }
 
+if want core; then
 for tool in cargo cargo-deb lintian desktop-file-validate appstreamcli identify; do
     command -v "$tool" >/dev/null || { bad "missing tool: $tool"; exit 1; }
 done
@@ -50,7 +64,6 @@ for size in 128 256 512; do
     icon=/usr/share/icons/hicolor/${size}x${size}/apps/$app_id.png
     if [ -f "$icon" ] && [ "$(identify -format '%w' "$icon" 2>/dev/null)" = "$size" ]; then ok "icon ${size}px"; else bad "icon ${size}px"; fi
 done
-has_license() { grep -q 'MIT License' "$1" && grep -q 'Filippo Finke' "$1" && grep -q 'Preston Brown' "$1"; }
 if has_license "/usr/share/doc/$pkg/copyright"; then ok ".deb copyright carries MIT License and both holders"; else bad ".deb copyright lacks MIT License or a holder"; fi
 out=$(env -u DISPLAY -u WAYLAND_DISPLAY /usr/bin/cad-studio --version)
 [ "$out" = "cad-studio $version" ] && ok "--version: $out" || bad "--version printed: $out"
@@ -95,6 +108,57 @@ if [ -f "$pkgbuild" ]; then
     if command -v namcap >/dev/null; then namcap "$pkgbuild" && ok "namcap PKGBUILD" || bad "namcap"; else log "note namcap not installed; PKGBUILD lint skipped"; fi
 else
     bad "packaging/aur/PKGBUILD missing"
+fi
+
+fi
+
+if want flatpak; then
+for tool in flatpak desktop-file-validate appstreamcli identify; do
+    command -v "$tool" >/dev/null || { bad "missing tool: $tool"; exit 1; }
+done
+if ! command -v flatpak-builder >/dev/null && ! flatpak info --user org.flatpak.Builder >/dev/null 2>&1; then
+    bad "missing tool: flatpak-builder (or the org.flatpak.Builder app)"
+    exit 1
+fi
+[ -x scripts/package/flatpak.sh ] || { bad "scripts/package/flatpak.sh is missing"; exit 1; }
+version=$(sed -n '/^\[workspace.package\]/,/^$/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+
+scripts/package/flatpak.sh || { bad "flatpak.sh"; exit 1; }
+bundle=dist/CAD_Studio-$version-x86_64.flatpak
+[ -s "$bundle" ] && [ "$(ls dist/*.flatpak | wc -l)" = 1 ] && ok "one bundle: $bundle" || bad "bundle missing or not alone in dist/"
+
+tree=flatpak/build-dir/files
+desktop=$tree/share/applications/$app_id.desktop
+metainfo=$tree/share/metainfo/$app_id.metainfo.xml
+if desktop-file-validate "$desktop"; then ok "flatpak desktop-file-validate"; else bad "flatpak desktop-file-validate"; fi
+if appstreamcli validate --no-net "$metainfo"; then ok "flatpak appstreamcli validate"; else bad "flatpak appstreamcli validate"; fi
+[ "$(sed -n 's/^Exec=//p' "$desktop")" = cad-studio ] && ok "flatpak Exec=cad-studio" || bad "flatpak Exec line"
+grep -q "release version=\"$version\"" "$metainfo" && ok "flatpak metainfo release $version" || bad "flatpak metainfo release version"
+for size in 128 256 512; do
+    icon=$tree/share/icons/hicolor/${size}x${size}/apps/$app_id.png
+    if [ -f "$icon" ] && [ "$(identify -format '%w' "$icon" 2>/dev/null)" = "$size" ]; then ok "flatpak icon ${size}px"; else bad "flatpak icon ${size}px"; fi
+done
+has_license "$tree/share/licenses/$app_id/LICENSE" && ok "flatpak ships LICENSE with both holders" || bad "flatpak LICENSE"
+
+# the sandbox is exactly what the manifest says: no network, no device but
+# the GPU, the host helper for the user's agent, the home folder for projects
+meta=flatpak/build-dir/metadata
+for want_line in 'shared=ipc;' 'sockets=fallback-x11;wayland;' 'devices=dri;' 'org.freedesktop.Flatpak=talk'; do
+    grep -qxF "$want_line" "$meta" && ok "flatpak permission $want_line" || bad "flatpak permission $want_line missing"
+done
+grep -q '^filesystems=.*\bhome\b' "$meta" && ok "flatpak permission filesystems home" || bad "flatpak permission filesystems home missing"
+if grep -Eq '^(shared=.*network|sockets=.*(session-bus|system-bus|ssh-auth)|devices=.*all)' "$meta"; then bad "flatpak asks for more than the manifest names"; else ok "flatpak asks for nothing beyond the manifest"; fi
+
+out=$(env -u DISPLAY -u WAYLAND_DISPLAY flatpak build flatpak/build-dir cad-studio --version)
+[ "$out" = "cad-studio $version" ] && ok "flatpak --version: $out" || bad "flatpak --version printed: $out"
+
+# the single file installs into an installation of its own, and leaves it empty
+throwaway=$(mktemp -d)
+if FLATPAK_USER_DIR=$throwaway flatpak install --user --bundle --no-deps --noninteractive -y "$bundle" >/dev/null 2>&1 \
+    && FLATPAK_USER_DIR=$throwaway flatpak info --user "$app_id" >/dev/null 2>&1; then ok "bundle installs into a throwaway installation"; else bad "bundle install"; fi
+if FLATPAK_USER_DIR=$throwaway flatpak uninstall --user --noninteractive -y "$app_id" >/dev/null 2>&1 \
+    && ! FLATPAK_USER_DIR=$throwaway flatpak info --user "$app_id" >/dev/null 2>&1; then ok "bundle uninstalls"; else bad "bundle uninstall"; fi
+rm -rf "$throwaway"
 fi
 
 [ "$fail" = 0 ] && log "package-check PASS" || log "package-check FAILED"
