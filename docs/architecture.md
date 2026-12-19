@@ -26,8 +26,9 @@ and [settings.rs](../engine/src/settings.rs).
 1. The user sends a prompt in the chat pane. The app hands it to the
    [bridge](../app/src/bridge.rs).
 2. The bridge checks the guards (not busy, Python ready) and queues the send.
-   A send while a turn runs is queued first-in first-out. A failed or
-   cancelled turn pauses the queue.
+   A send while a turn runs is queued. When the turn succeeds, everything
+   queued goes out as one prompt. A failed or stopped turn pauses the queue,
+   and the next send takes the queued messages with it.
 3. A driver task owns the engine
    [`Session`](../engine/src/agent/session.rs). It spawns the agent CLI,
    resuming or forking the stored session id, and reads its stream-json output.

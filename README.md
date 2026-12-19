@@ -17,7 +17,8 @@ Homepage: <https://prestonbrown.github.io/cad-studio-cosmic/>
 ## Features
 
 - Chat with Claude Code or Codex. Agent progress, tool calls and thinking
-  stream into the chat as they happen. Prompts sent while a turn runs queue up.
+  stream into the chat as they happen. Prompts sent while a turn runs
+  queue up and go out together when it ends.
 - 3D viewer on the GPU (wgpu): orbit, pan, zoom, view presets, measure, section
   cut, exploded parts, and a print-plate layout.
 - Animation playback for models that ship an `animation.json` study.

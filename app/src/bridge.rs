@@ -31,19 +31,15 @@
 //! event, and the forward channel is unbounded — a slow consumer (or the
 //! engine's 256-deep backpressure) can never wedge a cancel.
 //!
-//! Queue semantics (Project.swift:290-304): a send while a turn runs is
-//! queued FIFO; after a successful turn the next queued send auto-runs after
-//! 1.0 s; ANY other end — failure, cancellation (upstream reports cancel as
-//! `continueQueue(succeeded: false)`), or the event channel closing without
-//! a [`EngineEvent::TurnFinished`] — pauses the queue; `resume_queue` is
-//! upstream `sendQueuedNow`. A send arriving while NO turn runs starts
-//! immediately even with items queued (upstream `send` guards `isBusy`
-//! only); the 1.0 s delay such a send preempts is re-armed at that turn's
-//! end instead of firing between the two — at most one second of drift in
-//! that race, deliberate. A build likewise eats a pending delay (the queue
-//! re-arms at the build's end); an INTERRUPTED build leaves the queue
-//! untouched, upstream `buildDidFinish`'s interrupt branch calling no
-//! `continueQueue` at all.
+//! Queue semantics: a send while a turn or build runs is queued FIFO, and
+//! the queue always goes out whole, as ONE turn ([`QueuedSend::merged`];
+//! upstream sends its items one at a time). After a success it auto-runs
+//! after 1.0 s. ANY other end — failure, a stopped turn or build, or the
+//! event channel closing without a [`EngineEvent::TurnFinished`] — pauses
+//! it until `resume_queue` (upstream `sendQueuedNow`) or the next send. A
+//! send arriving while nothing runs starts immediately and takes every
+//! queued item with it, ahead of its own text. A build eats a pending delay
+//! (the queue re-arms at the build's end).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -279,6 +275,20 @@ impl QueuedSend {
             attachments,
         }
     }
+
+    /// Several sends as one, in order: the texts as separate paragraphs
+    /// (an attachments-only send has none) and all the attachments. `None`
+    /// when there is nothing to send.
+    fn merged(sends: impl IntoIterator<Item = QueuedSend>) -> Option<Self> {
+        sends.into_iter().reduce(|mut whole, next| {
+            if !whole.prompt.is_empty() && !next.prompt.is_empty() {
+                whole.prompt.push_str("\n\n");
+            }
+            whole.prompt.push_str(&next.prompt);
+            whole.attachments.extend(next.attachments);
+            whole
+        })
+    }
 }
 
 /// A queued send as the app layer sees the queue (upstream exposes the full
@@ -416,8 +426,9 @@ impl Bridge {
         self.pipeline.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Send a message: runs immediately when no turn is running, joins the
-    /// queue FIFO otherwise (upstream `sendDraft`). Refused while python is
+    /// Send a message: runs immediately when no turn is running, with
+    /// anything still queued ahead of it, and joins the queue otherwise
+    /// (upstream `sendDraft`). Refused while python is
     /// not ready — the draft is kept, the setup sheet requested, and the
     /// refusal named in the activity (upstream `send`, Project.swift:192-196,
     /// plus the status line every other refusal here already gets). The
@@ -642,12 +653,12 @@ impl Bridge {
 
     /// Interrupt the running turn or build (SIGINT now, SIGTERM after 3 s) —
     /// upstream `stop()`'s one `task` owns both. The running one only: the
-    /// queue is untouched and pauses when the cancelled turn ends.
+    /// queue keeps its items and pauses when the stopped one ends.
     pub fn cancel(&self) {
         let _ = self.commands.send(Command::Cancel);
     }
 
-    /// Un-pause the queue and start its next message now (upstream
+    /// Un-pause the queue and send all of it now (upstream
     /// `sendQueuedNow`).
     pub fn resume_queue(&self) {
         let _ = self.commands.send(Command::ResumeQueue);
@@ -828,8 +839,8 @@ enum Next {
     Stay,
     /// Start this send as a turn now.
     Start(QueuedSend),
-    /// Start the queue's next send now, if the queue is not paused.
-    SendNext,
+    /// Start the whole queue as one turn now, if the queue is not paused.
+    SendQueued,
     /// Drain this build now.
     Build {
         handle: BuildHandle,
@@ -940,7 +951,7 @@ impl Drive {
                 // a direct send or a build arriving in the gap eats the
                 // pending delay: its own end re-arms the queue's next step
                 Phase::Delay { auto_at } => tokio::select! {
-                    _ = tokio::time::sleep_until(auto_at) => self.send_next_queued(&mut session),
+                    _ = tokio::time::sleep_until(auto_at) => self.send_queued(&mut session),
                     cmd = self.cmds.recv() => match cmd {
                         Some(cmd) => {
                             let next = self.command(cmd, None);
@@ -956,10 +967,9 @@ impl Drive {
     /// One command, applied by the same rule in every phase. `running` is
     /// the interrupt switch of the turn or build being drained, `None` while
     /// nothing runs. It decides the three phase-dependent answers: a send
-    /// starts now or joins the queue FIFO, a build starts now or is refused
+    /// starts now with the queue or joins it, a build starts now or is refused
     /// late (the handle's busy guard raced the running start), and a resume
-    /// starts the next queued send now or at the running one's end
-    /// (upstream `sendNextQueued` guards `isBusy`). The queue edits
+    /// starts the queue now or at the running one's end. The queue edits
     /// themselves are phase-blind: upstream `removeQueued` drops the entry
     /// and an emptied queue loses its pause (Project.swift:278-283).
     fn command(&mut self, cmd: Command, running: Option<&dyn Fn()>) -> Next {
@@ -970,7 +980,10 @@ impl Drive {
             } => {
                 let send = QueuedSend::new(prompt, attachments);
                 if running.is_none() {
-                    return Next::Start(send);
+                    return match self.take_queue(Some(send)) {
+                        Some(send) => Next::Start(send),
+                        None => Next::Stay,
+                    };
                 }
                 self.queue.push_back(send);
                 self.notify_queue();
@@ -1002,7 +1015,7 @@ impl Drive {
                 if running.is_some() {
                     Next::Stay
                 } else {
-                    Next::SendNext
+                    Next::SendQueued
                 }
             }
             Command::RemoveQueued(id) => {
@@ -1022,7 +1035,7 @@ impl Drive {
         match next {
             Next::Stay => stay,
             Next::Start(send) => self.start_turn(session, send),
-            Next::SendNext => self.send_next_queued(session),
+            Next::SendQueued => self.send_queued(session),
             Next::Build {
                 handle,
                 version_prompt,
@@ -1091,24 +1104,33 @@ impl Drive {
         Phase::Running { handle, transcript }
     }
 
-    /// Pop the queue's front and start it — upstream `sendNextQueued`'s
-    /// guards minus `isBusy` (only ever called from idle states).
-    fn send_next_queued(&mut self, session: &mut Session) -> Phase {
+    /// Empty the queue into one send, with `last` after the queued ones.
+    /// The emptied queue loses its pause.
+    fn take_queue(&mut self, last: Option<QueuedSend>) -> Option<QueuedSend> {
+        if self.queue.is_empty() {
+            return last;
+        }
+        let whole = QueuedSend::merged(self.queue.drain(..).chain(last));
+        self.paused = false;
+        self.notify_queue();
+        whole
+    }
+
+    /// Start everything queued as one turn. Only ever called from idle
+    /// states.
+    fn send_queued(&mut self, session: &mut Session) -> Phase {
         if self.paused {
             return Phase::Idle;
         }
-        match self.queue.pop_front() {
-            Some(send) => {
-                self.notify_queue();
-                self.start_turn(session, send)
-            }
+        match self.take_queue(None) {
+            Some(send) => self.start_turn(session, send),
             None => Phase::Idle,
         }
     }
 
     /// Upstream `continueQueue(succeeded:)` (Project.swift:290-300): an empty
-    /// queue needs nothing, a failure pauses, a success schedules the next
-    /// send after the delay.
+    /// queue needs nothing, a failure pauses, a success schedules the queue
+    /// after the delay.
     fn continue_queue(&mut self, succeeded: bool) -> Phase {
         if self.queue.is_empty() {
             return Phase::Idle;
@@ -1277,7 +1299,6 @@ impl Drive {
             BuildEnd::Shutdown => unreachable!("the run loop handles shutdown"),
         };
         let succeeded = matches!(outcome, BuildOutcome::Success);
-        let interrupted = matches!(outcome, BuildOutcome::Interrupted);
         {
             let mut pipeline = self.pipeline();
             match &outcome {
@@ -1323,9 +1344,6 @@ impl Drive {
             outcome,
             version_prompt,
         });
-        if interrupted {
-            return Phase::Idle;
-        }
         self.continue_queue(succeeded)
     }
 
@@ -2018,6 +2036,38 @@ mod tests {
         );
     }
 
+    /// Queued sends go out as one: their texts in order as separate
+    /// paragraphs, no blank paragraph for an attachments-only send, and
+    /// every attachment.
+    #[test]
+    fn queued_sends_merge_into_one_in_order() {
+        let send = |text: &str, files: &[&str]| {
+            QueuedSend::new(text.into(), files.iter().map(|f| f.to_string()).collect())
+        };
+        let merged = QueuedSend::merged([
+            send("make it taller", &["a.png"]),
+            send("", &["b.png"]),
+            send("round the corners", &[]),
+        ])
+        .unwrap();
+        assert_eq!(merged.prompt, "make it taller\n\nround the corners");
+        assert_eq!(merged.attachments, ["a.png", "b.png"]);
+        assert_eq!(QueuedSend::merged([]), None);
+    }
+
+    /// Stopping a build holds the queue, as stopping a turn does.
+    #[tokio::test]
+    async fn a_stopped_build_pauses_the_queue() {
+        let root = std::env::temp_dir().join(format!("cad-bridge-stopb-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let (mut drive, _cmd_tx, _messages) = harness(&root);
+        drive.queue.push_back(QueuedSend::new("later".into(), Vec::new()));
+        let phase = drive.finish_build(BuildEnd::Finished(BuildOutcome::Interrupted), None);
+        assert!(matches!(phase, Phase::Idle));
+        assert!(drive.paused);
+        assert_eq!(drive.queue.len(), 1);
+    }
+
     /// `remove_queued` drops the addressed entry mid-drain and un-pauses an
     /// emptied queue (upstream `removeQueued`, Project.swift:278-283); the
     /// queue's observable contents travel with the change.
@@ -2257,7 +2307,7 @@ mod tests {
 
         // the turn START makes the copy and the row together
         let mut session = Session::new(Settings::default()).with_system_template(SYSTEM_TEMPLATE);
-        let phase = drive.send_next_queued(&mut session);
+        let phase = drive.send_queued(&mut session);
         assert!(matches!(phase, Phase::Running { .. }));
         let names: Vec<String> = std::fs::read_dir(root.join("references"))
             .expect("references/ exists once the queued turn starts")

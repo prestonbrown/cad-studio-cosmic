@@ -1109,9 +1109,9 @@ fn queue_list<'a>(queue: &'a [QueueItem], paused: bool, busy: bool) -> Element<'
         ))
         .push(styled_text(
             if paused {
-                fl!("in-coda-in-pausa-dopo-l-ultimo-errore")
+                fl!("in-coda-partiranno-con-il-prossimo-messaggio")
             } else {
-                fl!("in-coda-partiranno-uno-alla-volta")
+                fl!("in-coda-partiranno-insieme-al-termine")
             },
             CAPTION,
             Tone::Secondary,

@@ -176,8 +176,8 @@ fn finished(events: &[EngineEvent]) -> &TurnOutcome {
 // ─── the named suite ─────────────────────────────────────────────────────────
 
 /// A successful send streams every engine event verbatim to the app layer,
-/// persists the transcript (user rows included) at each turn end, and a
-/// send that arrived mid-turn runs next after the 1.0 s queue delay. The
+/// persists the transcript (user rows included) at each turn end, and the
+/// sends that arrived mid-turn run together after the 1.0 s queue delay. The
 /// spawned argv carries the rendered CAD system prompt — the session the
 /// bridge builds runs no turn without the contract.
 #[tokio::test(flavor = "multi_thread")]
@@ -191,7 +191,9 @@ async fn send_success_streams_and_saves() {
     let (bridge, mut messages) = Bridge::launch(Settings::default(), root.clone());
     bridge.mark_python_ready_for_test(); // the send gate refuses without a ready python
     bridge.enqueue("first".into(), Vec::new()).unwrap();
-    bridge.enqueue("second".into(), Vec::new()).unwrap(); // lands while the first runs → FIFO
+    // these two land while the first runs
+    bridge.enqueue("second".into(), Vec::new()).unwrap();
+    bridge.enqueue("third".into(), Vec::new()).unwrap();
 
     let events = drain_turn_messages(&mut messages, "first").await;
     assert_eq!(
@@ -223,9 +225,9 @@ async fn send_success_streams_and_saves() {
     );
     let first_ended = Instant::now();
 
-    // the queued send auto-runs after the 1.0 s delay — not before it, and
+    // the queued sends auto-run as one turn after the 1.0 s delay — not before it, and
     // bounded above
-    let second_events = drain_turn_messages(&mut messages, "second").await;
+    let second_events = drain_turn_messages(&mut messages, "second\n\nthird").await;
     let gap = first_ended.elapsed();
     assert!(
         gap >= Duration::from_millis(950),
@@ -249,7 +251,7 @@ async fn send_success_streams_and_saves() {
         .filter(|row| row.role == Role::User)
         .map(|row| row.text.as_str())
         .collect();
-    assert_eq!(user_rows, ["first", "second"], "{saved:?}");
+    assert_eq!(user_rows, ["first", "second\n\nthird"], "{saved:?}");
     assert_eq!(
         saved.iter().filter(|row| row.text == "pong").count(),
         2,
@@ -381,7 +383,7 @@ async fn auth_401_in_other_numbers_is_not_auth() {
 
 /// Cancelling mid-tool ends the turn as a failure would: the running tool
 /// row fails open and persists, the interrupted summary row lands, and the
-/// queue pauses until resumed — cancel clears the running turn only.
+/// queue pauses until the next send, which takes every queued message with it.
 #[tokio::test(flavor = "multi_thread")]
 async fn cancel_mid_turn_pauses_queue_fails_open() {
     let root = mk_project();
@@ -394,6 +396,7 @@ async fn cancel_mid_turn_pauses_queue_fails_open() {
     bridge.mark_python_ready_for_test(); // the send gate refuses without a ready python
     bridge.enqueue("parked".into(), Vec::new()).unwrap();
     bridge.enqueue("second".into(), Vec::new()).unwrap();
+    bridge.enqueue("third".into(), Vec::new()).unwrap();
 
     // wait until a tool row is open, then interrupt
     match recv(&mut messages, "TurnStarted").await {
@@ -445,8 +448,9 @@ async fn cancel_mid_turn_pauses_queue_fails_open() {
         "the interrupted summary row persisted: {saved:?}"
     );
 
-    bridge.resume_queue();
-    let second = drain_turn_messages(&mut messages, "second").await;
+    // the next send takes everything queued with it, ahead of its own text
+    bridge.enqueue("fourth".into(), Vec::new()).unwrap();
+    let second = drain_turn_messages(&mut messages, "second\n\nthird\n\nfourth").await;
     assert!(
         matches!(finished(&second), TurnOutcome::Success { .. }),
         "{second:?}"
