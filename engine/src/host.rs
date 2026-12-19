@@ -436,6 +436,22 @@ pub fn is_executable_file(path: &Path) -> bool {
 /// spawner, a failure is retried on the next call so granting the permission
 /// takes effect without a restart.
 pub fn ensure_available() -> io::Result<()> {
+    let result = probe_available();
+    *LAST_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) =
+        result.as_ref().err().map(|error| error.to_string());
+    result
+}
+
+/// The message of the latest failed [`ensure_available`], for status lines
+/// that refuse work without running the probe themselves. `None` once a
+/// probe has succeeded or before any failed.
+pub fn unavailable_reason() -> Option<String> {
+    LAST_FAILURE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+static LAST_FAILURE: Mutex<Option<String>> = Mutex::new(None);
+
+fn probe_available() -> io::Result<()> {
     let Route::Portal(spawner) = route() else {
         return Ok(());
     };

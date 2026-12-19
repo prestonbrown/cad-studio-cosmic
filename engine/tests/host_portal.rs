@@ -17,6 +17,7 @@ use std::time::Duration;
 use engine::agent::locator::shell_env;
 use engine::host::{self, HostCommand, PidSpace};
 use engine::processes::{Line, RunningProcess, spawn_streaming};
+use engine::python::env::{EnvEvent, EnvFailure, EnvLog};
 use tokio::sync::Mutex;
 
 /// The process environment is global, so every test holds this while it
@@ -335,6 +336,36 @@ async fn a_sandbox_without_the_portal_permission_says_how_to_grant_it() {
         !host::is_executable_file(Path::new("/bin/true")),
         "the host is unreachable"
     );
+    assert_eq!(
+        host::unavailable_reason().as_deref(),
+        Some(text.as_str()),
+        "status lines can show the same reason without probing"
+    );
+
+    // the setup check reports the reason instead of "missing"
+    let mut handle =
+        engine::python::env::check(&dir.join("venv"), &engine::python::env::streaming_spawn());
+    let mut log = String::new();
+    let finished = loop {
+        match handle.events.recv().await.expect("the check finishes") {
+            EnvEvent::Log(EnvLog::Text(line)) => log.push_str(&line),
+            EnvEvent::Finished(result) => break result,
+            _ => {}
+        }
+    };
+    match finished {
+        Err(EnvFailure::HostUnavailable(message)) => {
+            assert!(
+                message.contains("--talk-name=org.freedesktop.Flatpak"),
+                "{message}"
+            );
+            assert!(
+                log.contains("--talk-name=org.freedesktop.Flatpak"),
+                "details log: {log}"
+            );
+        }
+        other => panic!("expected HostUnavailable, got {other:?}"),
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

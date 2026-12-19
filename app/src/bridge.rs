@@ -431,7 +431,7 @@ impl Bridge {
             } else if !pipeline.python_ready() {
                 pipeline.draft = Some(prompt);
                 pipeline.sheet_requested = true;
-                pipeline.activity = Activity::Failed(fl!("python-setup-required"));
+                pipeline.activity = Activity::Failed(python_refusal_text());
                 let _ = self.out.unbounded_send(Message::PythonSheetRequested);
                 return Err(BuildRefusal::PythonNotReady);
             } else {
@@ -520,7 +520,7 @@ impl Bridge {
                 // same surface as enqueue's refusal: without it a refused
                 // build/parameter commit leaves no status-line trace (the
                 // window folds this activity at both call sites)
-                pipeline.activity = Activity::Failed(fl!("python-setup-required"));
+                pipeline.activity = Activity::Failed(python_refusal_text());
                 let _ = self.out.unbounded_send(Message::PythonSheetRequested);
                 return Err(BuildRefusal::PythonNotReady);
             }
@@ -772,6 +772,12 @@ fn default_interpreter() -> PathBuf {
 /// runs keep it ON so they exercise the production wiring.
 fn warm_builder_enabled() -> bool {
     std::env::var_os(TEST_CLAUDE_ENV).is_none()
+}
+
+/// The status line for a refusal because python is not ready: the real
+/// reason when programs cannot start on the host, else the setup prompt.
+fn python_refusal_text() -> String {
+    engine::host::unavailable_reason().unwrap_or_else(|| fl!("python-setup-required"))
 }
 
 /// How a drained turn ended, for the driver's queue decision.

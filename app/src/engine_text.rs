@@ -56,6 +56,7 @@ pub fn env_failure(failure: &EnvFailure) -> String {
             fl!("l-ambiente-python-esiste-ma-build123d-o-matplotlib-non-si-importano")
         }
         EnvFailure::InstallFailed(error) => install_error(error),
+        EnvFailure::HostUnavailable(message) => message.clone(),
     }
 }
 
@@ -186,6 +187,10 @@ mod tests {
             "The command “uv” failed. Check the log for details."
         );
         assert_eq!(env_failure(&EnvFailure::Missing), "");
+        assert_eq!(
+            env_failure(&EnvFailure::HostUnavailable("grant it".into())),
+            "grant it"
+        );
         assert_eq!(
             env_log(&EnvLog::FoundPython {
                 version: "Python 3.12.4".into(),

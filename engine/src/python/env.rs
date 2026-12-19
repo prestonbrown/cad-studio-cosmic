@@ -154,6 +154,9 @@ pub enum EnvFailure {
     Missing,
     CheckFailed,
     InstallFailed(InstallError),
+    /// Programs cannot start on the host at all (a Flatpak without the
+    /// permission to); the text says how to grant it.
+    HostUnavailable(String),
 }
 
 /// A driver's event stream; bounded (256) with the same pacing contract as
@@ -433,6 +436,10 @@ fn channel() -> (mpsc::Sender<EnvEvent>, EnvHandle) {
 type CheckOutcome = Result<EnvReady, (EnvFailure, Option<String>)>;
 
 async fn check_run(dir: &Path, spawn: &Spawn) -> CheckOutcome {
+    if let Err(error) = host::ensure_available() {
+        let message = error.to_string();
+        return Err((EnvFailure::HostUnavailable(message.clone()), Some(message)));
+    }
     let interpreter = interpreter_path(dir);
     if !locator::is_executable_file(&interpreter) {
         // Upstream's .missing: no process runs and the versions cell keeps
