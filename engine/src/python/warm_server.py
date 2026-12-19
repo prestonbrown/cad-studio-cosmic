@@ -52,11 +52,11 @@ if cache_dir and "build123d" in sys.argv[2:]:
     except Exception as exc:
         print(f"projection cache off: {exc!r}", flush=True)
 
-print("READY", flush=True)
-
 srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 srv.bind(socket_path)
 srv.listen(1)
+# The app connects as soon as it reads this line, so the socket must already accept.
+print("READY", flush=True)
 
 
 def pump(conn, lock, fd, tag):

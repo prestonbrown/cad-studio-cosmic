@@ -75,6 +75,29 @@ async fn a_successful_build_streams_both_streams_then_success() {
     ));
 }
 
+/// A module that delays the server's bind stands in for a busy machine.
+#[tokio::test]
+async fn a_started_server_accepts_a_build_at_once_even_when_its_socket_is_slow() {
+    let _lock = ENV_LOCK.lock().await;
+    let dir = std::env::temp_dir().join(format!("cad-warm-slow-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("slow_bind.py"),
+        "import socket, time\n\
+         class Slow(socket.socket):\n    \
+         def bind(self, *a):\n        time.sleep(0.5)\n        super().bind(*a)\n\
+         socket.socket = Slow\n",
+    )
+    .unwrap();
+    let builder = WarmBuilder::start_with_modules(&system_python(), &dir, &["slow_bind"])
+        .await
+        .expect("system python starts the server");
+    let root = tmp_project("slow", "print('built')\n");
+    let mut handle = builder.run(&root).expect("the socket is there once start returns");
+    let events = finish(&mut handle).await;
+    assert!(events.contains(&BuildEvent::Line("built".into())));
+}
+
 #[tokio::test]
 async fn a_failing_build_carries_the_stderr_text_and_its_last_line() {
     let _lock = ENV_LOCK.lock().await;
