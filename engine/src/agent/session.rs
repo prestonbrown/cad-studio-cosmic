@@ -206,6 +206,21 @@ pub struct PermissionAnswer {
     pub option_id: Option<String>,
 }
 
+/// Sends the user's answers to a running turn
+/// ([`TurnHandle::answerer`]).
+#[derive(Debug, Clone)]
+pub struct PermissionAnswerer(mpsc::Sender<PermissionAnswer>);
+
+impl PermissionAnswerer {
+    /// See [`TurnHandle::answer_permission`].
+    pub fn answer(&self, request_id: &str, option_id: Option<String>) {
+        let _ = self.0.try_send(PermissionAnswer {
+            request_id: request_id.to_string(),
+            option_id,
+        });
+    }
+}
+
 /// How a turn ended.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TurnOutcome {
@@ -263,10 +278,12 @@ impl TurnHandle {
     /// choose and cancels the request. An answer for a request that is gone
     /// is dropped.
     pub fn answer_permission(&self, request_id: &str, option_id: Option<String>) {
-        let _ = self.answers.try_send(PermissionAnswer {
-            request_id: request_id.to_string(),
-            option_id,
-        });
+        self.answerer().answer(request_id, option_id);
+    }
+
+    /// A copy of the answering switch that outlives borrows of the handle.
+    pub fn answerer(&self) -> PermissionAnswerer {
+        PermissionAnswerer(self.answers.clone())
     }
 
     /// The engine every attempt of this turn runs, decided when the turn

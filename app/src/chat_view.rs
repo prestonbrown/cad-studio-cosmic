@@ -49,6 +49,7 @@ use cosmic::iced::widget::{operation, rich_text};
 use cosmic::iced::{Alignment, Color, Font, Length};
 use cosmic::widget::text_editor::{self, Binding, Content};
 use cosmic::widget::{Column, Row, Space, button, container};
+use engine::agent::session::PermissionRequest;
 use engine::project::store::{Action, ChatMessage, Role, ToolState};
 
 use crate::ui::{self, Backdrop, Corner, Symbol, Tone};
@@ -171,6 +172,9 @@ pub enum Message {
     AttachContent(ClipboardContent),
     RemoveQueued(Uuid),
     SendQueuedNow,
+    /// A permission question's answer: the request id and the chosen
+    /// option's id.
+    AnswerPermission(String, String),
     /// A version marker's "Ripristina" link (ChatView.swift:209-213): the
     /// shell restores that version.
     RestoreVersion(i64),
@@ -282,6 +286,7 @@ impl ChatPane {
             | Message::AttachContent(_)
             | Message::RemoveQueued(_)
             | Message::SendQueuedNow
+            | Message::AnswerPermission(_, _)
             | Message::RestoreVersion(_) => {}
         }
         Task::none()
@@ -364,6 +369,7 @@ pub fn view_chat<'a>(
     busy: bool,
     queue: &'a [QueueItem],
     queue_paused: bool,
+    permission: Option<&'a PermissionRequest>,
     root: &'a Path,
     engine: engine::agent::locator::AgentKind,
 ) -> Element<'a, Message> {
@@ -412,7 +418,15 @@ pub fn view_chat<'a>(
         .width(Length::Fill);
     Column::new()
         .push(transcript)
-        .push(input_bar(pane, chat, busy, queue, queue_paused, root))
+        .push(input_bar(
+            pane,
+            chat,
+            busy,
+            queue,
+            queue_paused,
+            permission,
+            root,
+        ))
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
@@ -1069,10 +1083,14 @@ fn input_bar<'a>(
     busy: bool,
     queue: &'a [QueueItem],
     queue_paused: bool,
+    permission: Option<&'a PermissionRequest>,
     root: &Path,
 ) -> Element<'a, Message> {
     let mut stack = Column::new().width(Length::Fill);
     stack = stack.push(ui::surface::divider());
+    if let Some(request) = permission {
+        stack = stack.push(permission_card(request));
+    }
     if !queue.is_empty() {
         stack = stack.push(queue_list(queue, queue_paused, busy));
     }
@@ -1088,6 +1106,64 @@ fn input_bar<'a>(
     }
     stack = stack.push(container(input_field(pane, chat, busy)).padding(10));
     stack.into()
+}
+
+/// The agent's permission question: its own description of the action, the
+/// command or input in full, and one button per answer, the allowing ones
+/// on the accent face.
+fn permission_card(request: &PermissionRequest) -> Element<'_, Message> {
+    let mut body = Column::new()
+        .spacing(6)
+        .push(
+            Row::new()
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .push(sf_icon(Symbol::PauseCircle, 13, Tone::Secondary))
+                .push(styled_text(
+                    fl!("acp-permission-title"),
+                    CAPTION,
+                    Tone::Secondary,
+                )),
+        );
+    if !request.title.is_empty() {
+        body = body.push(styled_text(request.title.as_str(), CALLOUT, Tone::Primary));
+    }
+    if !request.detail.is_empty() {
+        body = body.push(
+            container(
+                cosmic::widget::scrollable::vertical(
+                    styled_text(request.detail.as_str(), CAPTION, Tone::Primary)
+                        .font(cosmic::font::mono()),
+                )
+                .height(Length::Shrink),
+            )
+            .max_height(110.0)
+            .padding([6.0, 8.0])
+            .width(Length::Fill)
+            .class(ui::surface::fill(Tone::Quaternary, 0.5, Corner::S, None)),
+        );
+    }
+    let mut answers = Row::new().spacing(8).push(Space::new().width(Length::Fill));
+    for choice in &request.choices {
+        let role = if choice.allows {
+            ui::button::PushRole::Default
+        } else {
+            ui::button::PushRole::Plain
+        };
+        answers = answers.push(ui::button::push_as(
+            role,
+            choice.label.clone(),
+            Some(Message::AnswerPermission(
+                request.request_id.clone(),
+                choice.id.clone(),
+            )),
+        ));
+    }
+    body = body.push(answers);
+    container(body)
+        .padding([10.0, 10.0, 0.0, 10.0])
+        .width(Length::Fill)
+        .into()
 }
 
 /// Upstream `QueueList` (ChatInputView.swift:186-248): the paused/active
@@ -1719,6 +1795,7 @@ mod tests {
             false,
             &[],
             false,
+            None,
             &root,
             engine::agent::locator::AgentKind::Claude,
         );
@@ -1728,6 +1805,7 @@ mod tests {
             true,
             &[],
             false,
+            None,
             &root,
             engine::agent::locator::AgentKind::Claude,
         );
@@ -1757,6 +1835,7 @@ mod tests {
             true,
             &queue,
             true,
+            None,
             &root,
             engine::agent::locator::AgentKind::Claude,
         );
@@ -1766,6 +1845,7 @@ mod tests {
             false,
             &queue,
             false,
+            None,
             &root,
             engine::agent::locator::AgentKind::Claude,
         );
@@ -1815,6 +1895,7 @@ mod tests {
             true,
             &[],
             false,
+            None,
             &root,
             engine::agent::locator::AgentKind::Claude,
         );
@@ -1853,6 +1934,7 @@ mod tests {
             false,
             &[],
             false,
+            None,
             &root,
             engine::agent::locator::AgentKind::Claude,
         );
@@ -1862,6 +1944,7 @@ mod tests {
             true,
             &[],
             false,
+            None,
             &root,
             engine::agent::locator::AgentKind::Claude,
         );

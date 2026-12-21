@@ -386,3 +386,12 @@ about-copyright =
 settings-unreadable = Il file delle impostazioni non è leggibile, quindi le modifiche non vengono salvate.
 chiudi-finestra = Chiudi finestra
 esci = Esci
+
+# Other agents (ACP)
+acp-footer = Esegue qualsiasi agente di programmazione che parla l’Agent Client Protocol. L’agente chiede prima di agire.
+acp-custom-option = Comando personalizzato
+acp-command-label = Comando
+acp-command-placeholder = my-agent --acp
+acp-status-label = Stato
+acp-permission-title = L’agente chiede il permesso
+acp-permission-waiting = Il turno attende la tua risposta.

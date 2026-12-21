@@ -146,6 +146,8 @@ impl ChatState {
             } => {
                 self.complete_tool(id, output, *is_error);
             }
+            // the window asks the question; the transcript has no row for it
+            EngineEvent::PermissionRequested(_) => {}
             EngineEvent::System { row } => {
                 self.append_row(Role::System, system_row_text(*row));
             }

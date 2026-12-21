@@ -132,6 +132,8 @@ pub enum Message {
     OpenAbout,
     /// A settings-tab locate finished for one engine.
     SettingsLocated(locator::AgentKind, Option<locator::AgentPath>),
+    /// The other-agent check finished: the command, or why it cannot start.
+    SettingsAcpChecked(Result<locator::AgentPath, String>),
     /// The folder portal answered the settings tab's Scegli….
     SettingsLocationChosen(Result<Vec<PathBuf>, String>),
     /// A chat row's "Configura l'agente…" action: present the
@@ -336,6 +338,10 @@ impl Application for CadStudio {
             Message::Settings(id, msg) => self.update_settings(id, msg),
             Message::OpenSettings(tab) => self.open_settings(tab),
             Message::OpenAbout => self.open_about(),
+            Message::SettingsAcpChecked(result) => {
+                self.fold_settings_state(&settings::Message::AcpChecked(result));
+                Task::none()
+            }
             Message::SettingsLocated(kind, found) => {
                 // the one settings window's locate row resolves (open-or-
                 // focus means there is at most one)
@@ -1065,16 +1071,28 @@ impl CadStudio {
         self.windows.insert(id, WindowKind::Settings(state));
         // the window title follows the selected tab, as the header does
         let title = self.set_window_title(tab.title(), id);
-        let locates = settings::ENGINES.map(|kind| {
-            let custom = settings.agent_path(kind).map(str::to_string);
-            Task::future(locate_agent_path(kind, custom))
-                .map(move |found| Action::App(Message::SettingsLocated(kind, found)))
-        });
+        let locates = settings::ENGINES.map(|kind| self.locate_for_settings(kind, &settings));
         Task::batch(
             [spawn.map(|_id| Action::App(Message::Noop)), title]
                 .into_iter()
                 .chain(locates),
         )
+    }
+
+    /// The task that locates `kind` for the settings window's row.
+    fn locate_for_settings(
+        &self,
+        kind: AgentKind,
+        settings: &engine::settings::Settings,
+    ) -> Task<Action<Message>> {
+        if kind == AgentKind::Acp {
+            let settings = settings.clone();
+            return Task::future(check_acp(settings))
+                .map(|result| Action::App(Message::SettingsAcpChecked(result)));
+        }
+        let custom = settings.agent_path(kind).map(str::to_string);
+        Task::future(locate_agent_path(kind, custom))
+            .map(move |found| Action::App(Message::SettingsLocated(kind, found)))
     }
 
     /// Open (or focus) the About window (upstream's app-info command).
@@ -1180,9 +1198,14 @@ impl CadStudio {
                 .map(Action::App)
             }
             settings::Message::Verify(kind) => {
-                let custom = self.settings.load().agent_path(kind).map(str::to_string);
-                Task::future(locate_agent_path(kind, custom))
-                    .map(move |found| Action::App(Message::SettingsLocated(kind, found)))
+                let settings = self.settings.load();
+                self.locate_for_settings(kind, &settings)
+            }
+            // a changed agent is checked at once; the check runs against
+            // the settings just written
+            settings::Message::AcpAgent(_) => {
+                let settings = self.settings.load();
+                self.locate_for_settings(AgentKind::Acp, &settings)
             }
             // the Python tab's Verifica: the environment check re-run —
             // the manual retry a failed startup check lacked (its
@@ -1210,6 +1233,8 @@ impl CadStudio {
             | settings::Message::Located(_, _)
             | settings::Message::CustomPath(_, _)
             | settings::Message::Model(_, _)
+            | settings::Message::AcpCommand(_)
+            | settings::Message::AcpChecked(_)
             | settings::Message::Effort(_)
             | settings::Message::RestrictedBash(_)
             | settings::Message::Streaming(_)
@@ -1735,9 +1760,24 @@ async fn locate_agent_path(
         .unwrap_or(None)
 }
 
-/// [`locate_agent_path`] as the sheets' boolean verdict.
+/// [`locate_agent_path`] as the sheets' boolean verdict. An ACP agent never
+/// presents the sheet: its turns say plainly why it cannot start.
 async fn locate_agent(kind: AgentKind, custom_path: Option<String>) -> bool {
-    locate_agent_path(kind, custom_path).await.is_some()
+    kind == AgentKind::Acp || locate_agent_path(kind, custom_path).await.is_some()
+}
+
+/// Whether the settings' ACP agent can start: its command with the program
+/// resolved, or the plain sentence that says why not.
+async fn check_acp(settings: engine::settings::Settings) -> Result<locator::AgentPath, String> {
+    tokio::task::spawn_blocking(move || {
+        let argv = engine::agent::acp::command::resolve(&settings).map_err(|why| why.0)?;
+        Ok(locator::AgentPath {
+            path: std::path::PathBuf::from(&argv[0]),
+            version: argv[1..].join(" "),
+        })
+    })
+    .await
+    .unwrap_or_else(|_| Err("The check did not finish.".to_string()))
 }
 
 /// Stream one python driver's events to the app as sheet messages — every

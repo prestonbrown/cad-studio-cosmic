@@ -386,3 +386,12 @@ about-copyright =
 settings-unreadable = Die Einstellungsdatei kann nicht gelesen werden, daher werden Änderungen nicht gespeichert.
 chiudi-finestra = Fenster schließen
 esci = Beenden
+
+# Other agents (ACP)
+acp-footer = Startet jeden Coding-Agenten, der das Agent Client Protocol spricht. Der Agent fragt, bevor er handelt.
+acp-custom-option = Eigener Befehl
+acp-command-label = Befehl
+acp-command-placeholder = my-agent --acp
+acp-status-label = Status
+acp-permission-title = Der Agent bittet um Erlaubnis
+acp-permission-waiting = Der Durchlauf wartet auf Ihre Antwort.
