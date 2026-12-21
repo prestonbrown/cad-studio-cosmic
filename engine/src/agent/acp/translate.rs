@@ -2,7 +2,7 @@
 //! engine's chat events. Pure state machine: the caller feeds it decoded
 //! JSON and sends what it returns.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
@@ -19,6 +19,47 @@ pub struct UpdateTranslator {
     tools: HashSet<String>,
     /// The last whole message, which becomes the turn's text.
     last_confirmed: String,
+    /// What each tool call has said about itself so far, for a permission
+    /// request that names the call and little else.
+    known: HashMap<String, ToolInfo>,
+}
+
+/// A tool call's own description, merged over its updates.
+#[derive(Default, Clone)]
+struct ToolInfo {
+    title: String,
+    kind: String,
+    raw_input: Option<Value>,
+    paths: Vec<String>,
+}
+
+impl ToolInfo {
+    /// Overwrite with whatever `value` (an update or a request's `toolCall`)
+    /// carries.
+    fn merge(&mut self, value: &Value) {
+        if let Some(title) = value.get("title").and_then(Value::as_str)
+            && !title.is_empty()
+        {
+            self.title = title.to_string();
+        }
+        if let Some(kind) = value.get("kind").and_then(Value::as_str) {
+            self.kind = kind.to_string();
+        }
+        if let Some(input) = value.get("rawInput").filter(|input| !input.is_null()) {
+            self.raw_input = Some(input.clone());
+        }
+        let paths: Vec<String> = value
+            .get("locations")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|location| location.get("path").and_then(Value::as_str))
+            .map(str::to_string)
+            .collect();
+        if !paths.is_empty() {
+            self.paths = paths;
+        }
+    }
 }
 
 impl UpdateTranslator {
@@ -51,6 +92,9 @@ impl UpdateTranslator {
             Some("tool_call" | "tool_call_update") => {
                 self.close_thinking(&mut events);
                 self.close_text(&mut events);
+                if let Some(id) = update.get("toolCallId").and_then(Value::as_str) {
+                    self.known.entry(id.to_string()).or_default().merge(update);
+                }
                 self.open_tool(update, &mut events);
                 self.finish_tool(update, &mut events);
             }
@@ -178,41 +222,73 @@ fn tool_output(update: &Value) -> String {
     parts.join("\n")
 }
 
-/// A `session/request_permission` request as the app's confirmation
-/// question. `None` when it has no options to choose from.
-pub fn permission_request(request_id: &str, params: &Value) -> Option<PermissionRequest> {
-    let choices: Vec<PermissionChoice> = params
-        .get("options")?
-        .as_array()?
-        .iter()
-        .filter_map(|option| {
-            let kind = option.get("kind").and_then(Value::as_str).unwrap_or("");
-            Some(PermissionChoice {
-                id: option.get("optionId")?.as_str()?.to_string(),
-                label: option.get("name")?.as_str()?.to_string(),
-                allows: kind.starts_with("allow"),
+impl UpdateTranslator {
+    /// A `session/request_permission` request as the app's confirmation
+    /// question, filled in from what the tool call said earlier when the
+    /// request itself is sparse. `None` when it has no options to choose
+    /// from. The question always says something about the action.
+    pub fn permission_request(
+        &self,
+        request_id: &str,
+        params: &Value,
+    ) -> Option<PermissionRequest> {
+        let choices: Vec<PermissionChoice> = params
+            .get("options")?
+            .as_array()?
+            .iter()
+            .filter_map(|option| {
+                let kind = option.get("kind").and_then(Value::as_str).unwrap_or("");
+                Some(PermissionChoice {
+                    id: option.get("optionId")?.as_str()?.to_string(),
+                    label: option.get("name")?.as_str()?.to_string(),
+                    allows: kind.starts_with("allow"),
+                })
             })
+            .collect();
+        if choices.is_empty() {
+            return None;
+        }
+        let call = params.get("toolCall");
+        let mut info = call
+            .and_then(|call| call.get("toolCallId"))
+            .and_then(Value::as_str)
+            .and_then(|id| self.known.get(id))
+            .cloned()
+            .unwrap_or_default();
+        if let Some(call) = call {
+            info.merge(call);
+        }
+        let detail = match &info.raw_input {
+            Some(input) => raw_input_text(input),
+            None => info.paths.join("\n"),
+        };
+        let title = if !info.title.is_empty() {
+            info.title.clone()
+        } else {
+            kind_phrase(&info.kind).to_string()
+        };
+        Some(PermissionRequest {
+            request_id: request_id.to_string(),
+            title,
+            detail,
+            choices,
         })
-        .collect();
-    if choices.is_empty() {
-        return None;
     }
-    let call = params.get("toolCall");
-    let title = call
-        .and_then(|call| call.get("title"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let detail = call
-        .and_then(|call| call.get("rawInput"))
-        .map(raw_input_text)
-        .unwrap_or_default();
-    Some(PermissionRequest {
-        request_id: request_id.to_string(),
-        title,
-        detail,
-        choices,
-    })
+}
+
+/// What a tool kind does, for a request that gave no title.
+fn kind_phrase(kind: &str) -> &'static str {
+    match kind {
+        "read" => "Read files",
+        "edit" => "Change files",
+        "delete" => "Delete files",
+        "move" => "Move files",
+        "search" => "Search",
+        "execute" => "Run a command",
+        "fetch" => "Fetch from the web",
+        "think" => "Think",
+        _ => "An action the agent did not describe",
+    }
 }
 
 /// What the agent is about to run, shown in full under the question: the

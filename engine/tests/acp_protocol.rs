@@ -3,7 +3,7 @@
 
 use engine::agent::acp::command::{self, Unavailable};
 use engine::agent::acp::rpc::{self, Incoming};
-use engine::agent::acp::translate::{UpdateTranslator, permission_request};
+use engine::agent::acp::translate::UpdateTranslator;
 use engine::agent::session::{EngineEvent, PermissionChoice};
 use engine::agent::tool_summary::ToolAction;
 use engine::settings::Settings;
@@ -212,16 +212,17 @@ fn updates_the_chat_has_no_row_for_produce_no_events() {
 
 #[test]
 fn a_permission_request_becomes_a_question_with_the_command_in_full() {
-    let request = permission_request(
-        "100",
-        &json!({"sessionId": "s", "toolCall": {"toolCallId": "p1", "title": "Run it",
+    let request = UpdateTranslator::default()
+        .permission_request(
+            "100",
+            &json!({"sessionId": "s", "toolCall": {"toolCallId": "p1", "title": "Run it",
                  "rawInput": {"command": "rm -rf build"}},
                 "options": [
                     {"optionId": "a", "name": "Allow once", "kind": "allow_once"},
                     {"optionId": "b", "name": "Always", "kind": "allow_always"},
                     {"optionId": "c", "name": "Reject", "kind": "reject_once"}]}),
-    )
-    .expect("a request with options");
+        )
+        .expect("a request with options");
     assert_eq!(request.request_id, "100");
     assert_eq!(request.title, "Run it");
     assert_eq!(request.detail, "rm -rf build");
@@ -249,8 +250,15 @@ fn a_permission_request_becomes_a_question_with_the_command_in_full() {
 
 #[test]
 fn a_permission_request_without_options_asks_nothing() {
-    assert!(permission_request("1", &json!({"toolCall": {}, "options": []})).is_none());
-    assert!(permission_request("1", &json!({"toolCall": {}})).is_none());
+    let t = UpdateTranslator::default();
+    assert!(
+        t.permission_request("1", &json!({"toolCall": {}, "options": []}))
+            .is_none()
+    );
+    assert!(
+        t.permission_request("1", &json!({"toolCall": {}}))
+            .is_none()
+    );
 }
 
 // ─── commands ───────────────────────────────────────────────────────────────
@@ -357,4 +365,56 @@ fn the_gemini_preset_falls_back_to_the_experimental_flag_when_help_lacks_acp() {
             "--experimental-acp".to_string()
         ]
     );
+}
+
+const ONE_OPTION: fn() -> serde_json::Value =
+    || json!([{"optionId": "a", "name": "Allow once", "kind": "allow_once"}]);
+
+#[test]
+fn a_sparse_request_takes_its_title_and_command_from_the_tool_call_it_names() {
+    let mut t = UpdateTranslator::default();
+    t.update(&json!({"sessionUpdate": "tool_call", "toolCallId": "t9",
+        "title": "Run build", "kind": "execute",
+        "rawInput": {"command": "make all"}}));
+    let request = t
+        .permission_request(
+            "7",
+            &json!({"toolCall": {"toolCallId": "t9"}, "options": ONE_OPTION()}),
+        )
+        .unwrap();
+    assert_eq!(request.title, "Run build");
+    assert_eq!(request.detail, "make all");
+}
+
+#[test]
+fn a_request_with_no_title_shows_what_kind_of_action_it_is_and_its_input() {
+    let t = UpdateTranslator::default();
+    let request = t
+        .permission_request(
+            "7",
+            &json!({"toolCall": {"toolCallId": "x", "kind": "delete",
+                "rawInput": {"path": "/tmp/a"}}, "options": ONE_OPTION()}),
+        )
+        .unwrap();
+    assert_eq!(request.title, "Delete files");
+    assert_eq!(request.detail, r#"{"path":"/tmp/a"}"#);
+}
+
+#[test]
+fn a_request_that_says_nothing_still_says_so_and_lists_the_files_it_names() {
+    let t = UpdateTranslator::default();
+    let bare = t
+        .permission_request("7", &json!({"toolCall": {}, "options": ONE_OPTION()}))
+        .unwrap();
+    assert_eq!(bare.title, "An action the agent did not describe");
+    let located = t
+        .permission_request(
+            "7",
+            &json!({"toolCall": {"kind": "edit",
+                "locations": [{"path": "/p/model.py"}, {"path": "/p/b.py"}]},
+                "options": ONE_OPTION()}),
+        )
+        .unwrap();
+    assert_eq!(located.title, "Change files");
+    assert_eq!(located.detail, "/p/model.py\n/p/b.py");
 }

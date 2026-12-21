@@ -15,7 +15,7 @@ use tokio::process::ChildStdin;
 use tokio::sync::{mpsc, watch};
 
 use crate::agent::acp::rpc::{self, Incoming, METHOD_NOT_FOUND, RpcError, RpcId};
-use crate::agent::acp::translate::{UpdateTranslator, permission_request};
+use crate::agent::acp::translate::UpdateTranslator;
 use crate::agent::session::{
     EngineEvent, PermissionAnswer, SystemRow, TurnOutcome, is_authentication_error,
 };
@@ -309,7 +309,7 @@ pub async fn run(
                     Incoming::Request { id, method, params } => {
                         if method == "session/request_permission" {
                             let key = id.to_string();
-                            match permission_request(&key, &params) {
+                            match translator.permission_request(&key, &params) {
                                 Some(request) if !cancel_requested => {
                                     let offered =
                                         request.choices.iter().map(|c| c.id.clone()).collect();
