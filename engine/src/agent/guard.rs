@@ -82,30 +82,71 @@ pub fn check_agent_launch(argv: &[String]) -> Result<(), String> {
     }
 }
 
-/// A folder of stubs named after the real agents, each exiting 1 with
-/// "real agent called from a test". Created once, shared by all tests.
-pub fn stub_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join("cad-studio-agent-stubs");
-    for name in REAL_AGENTS {
-        let path = dir.join(name);
-        if path.exists() {
-            continue;
+/// This process's private folder under the temp dir. Folders left by
+/// processes that no longer run are removed the first time it is made.
+fn process_dir() -> &'static Path {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let temp = std::env::temp_dir();
+        if let Ok(entries) = std::fs::read_dir(&temp) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let Some(pid) = name.strip_prefix("cad-studio-test-") else {
+                    continue;
+                };
+                if let Ok(pid) = pid.parse::<u32>()
+                    && !Path::new(&format!("/proc/{pid}")).exists()
+                {
+                    let _ = std::fs::remove_dir_all(entry.path());
+                }
+            }
         }
+        let dir = temp.join(format!("cad-studio-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::create_dir_all(&dir);
-        let tmp = dir.join(format!(".{name}.{}", std::process::id()));
-        let script = "#!/bin/sh\necho \"real agent called from a test\" >&2\nexit 1\n";
-        if std::fs::write(&tmp, script).is_ok() {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755));
-            let _ = std::fs::rename(&tmp, &path);
-        }
-    }
-    dir
+        dir
+    })
 }
 
-/// Where the app's folders live while the guard is active.
+/// A folder of stubs named after the real agents, each exiting 1 with
+/// "real agent called from a test". Private to this process.
+pub fn stub_dir() -> PathBuf {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = process_dir().join("stubs");
+        let _ = std::fs::create_dir_all(&dir);
+        for name in REAL_AGENTS {
+            let path = dir.join(name);
+            let script = "#!/bin/sh\necho \"real agent called from a test\" >&2\nexit 1\n";
+            if std::fs::write(&path, script).is_ok() {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
+            }
+        }
+        dir
+    })
+    .clone()
+}
+
+/// The app's config, data and cache folders while the guard is active:
+/// `<home>/cad-studio`, where `<home>` is also what tests see as HOME.
 pub fn sandbox_dir() -> PathBuf {
-    std::env::temp_dir()
-        .join("cad-studio-test-home")
-        .join("cad-studio")
+    sandbox_home().join("cad-studio")
+}
+
+/// The HOME tests and the processes they spawn see.
+pub fn sandbox_home() -> PathBuf {
+    let home = process_dir().join("home");
+    let _ = std::fs::create_dir_all(&home);
+    home
+}
+
+/// The user's home for discovery: the real one, or the sandbox's while the
+/// guard is active.
+pub fn home() -> String {
+    if active() {
+        sandbox_home().to_string_lossy().into_owned()
+    } else {
+        std::env::var("HOME").unwrap_or_default()
+    }
 }

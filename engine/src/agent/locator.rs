@@ -119,7 +119,7 @@ pub fn home_candidates(kind: AgentKind, home: &Path) -> Vec<PathBuf> {
 /// login-shell PATH dirs in order → [`home_candidates`] in order. The first
 /// candidate whose `--version` exits 0 wins (upstream `locate()`).
 pub fn find_agent(kind: AgentKind, custom_path: Option<&str>) -> Option<AgentPath> {
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = crate::agent::guard::home();
     let env = shell_env();
     let name = kind.command();
 
@@ -132,17 +132,31 @@ pub fn find_agent(kind: AgentKind, custom_path: Option<&str>) -> Option<AgentPat
     }
     candidates.extend(home_candidates(kind, Path::new(&home)));
 
-    candidates
-        .into_iter()
-        .filter(|c| is_executable_file(c))
-        .find_map(|c| validate(&c, &env).map(|version| AgentPath { path: c, version }))
+    let stubs = crate::agent::guard::active().then(crate::agent::guard::stub_dir);
+    for candidate in candidates {
+        // a stub that refuses to run means "not installed": the search never
+        // goes on to a real agent further down the PATH
+        if stubs.as_ref().is_some_and(|dir| candidate.starts_with(dir)) {
+            return None;
+        }
+        if !is_executable_file(&candidate) {
+            continue;
+        }
+        if let Some(version) = validate(&candidate, &env) {
+            return Some(AgentPath {
+                path: candidate,
+                version,
+            });
+        }
+    }
+    None
 }
 
 /// The directories executable discovery searches: the env's PATH dirs in
 /// order, with `~/.local/bin` appended when absent (the fallback dir
 /// upstream's uv install relies on that a default PATH may lack).
 pub(crate) fn executable_dirs(env: &HashMap<String, String>) -> Vec<PathBuf> {
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = crate::agent::guard::home();
     let mut dirs: Vec<PathBuf> = env
         .get("PATH")
         .map(|path| path.split(':').map(PathBuf::from).collect())
@@ -167,9 +181,12 @@ pub fn find_executable(name: &str, env: &HashMap<String, String>) -> Option<Path
 /// `PATH` replaced by the login-shell PATH plus the fallback dirs appended
 /// (ShellEnvironment.swift).
 pub fn shell_env() -> HashMap<String, String> {
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = crate::agent::guard::home();
     let mut env = host::base_env();
     env.insert("PATH".to_string(), merged_path(&home));
+    if crate::agent::guard::active() {
+        env.insert("HOME".to_string(), home);
+    }
     env
 }
 
@@ -178,12 +195,20 @@ pub fn shell_env() -> HashMap<String, String> {
 fn merged_path(home: &str) -> String {
     let mut dirs: Vec<String> = Vec::new();
     // stubs first, so a test that looks a real agent up by name finds one
-    // that refuses to run
-    if crate::agent::guard::active() {
-        dirs.push(crate::agent::guard::stub_dir().to_string_lossy().into_owned());
-    }
-    dirs.extend(
+    // that refuses to run; and no login shell, which would run the
+    // developer's profile
+    let login = if crate::agent::guard::active() {
+        dirs.push(
+            crate::agent::guard::stub_dir()
+                .to_string_lossy()
+                .into_owned(),
+        );
+        std::env::var("PATH").ok()
+    } else {
         login_path_output()
+    };
+    dirs.extend(
+        login
             .map(|path| path.split(':').map(str::to_string).collect::<Vec<_>>())
             .unwrap_or_default(),
     );

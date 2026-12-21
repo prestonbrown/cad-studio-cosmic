@@ -126,3 +126,38 @@ fn the_apps_own_folders_are_not_the_developers() {
     assert!(engine::storage::data_dir().starts_with(std::env::temp_dir()));
     assert!(engine::storage::cache_dir().starts_with(std::env::temp_dir()));
 }
+
+#[test]
+fn locating_a_real_agent_stops_at_the_stub_and_never_reaches_a_real_one() {
+    // a "real" claude further down the PATH that records that it ran
+    let dir = tempfile::tempdir().unwrap();
+    let (_script, marker) = marker_script(dir.path(), "claude");
+    // SAFETY: the only test in this binary that touches PATH.
+    let old = std::env::var("PATH").unwrap_or_default();
+    unsafe { std::env::set_var("PATH", format!("{}:{old}", dir.path().display())) };
+    let found = engine::agent::locator::find_agent(engine::agent::locator::AgentKind::Claude, None);
+    unsafe { std::env::set_var("PATH", old) };
+    assert!(found.is_none(), "{found:?}");
+    assert!(!marker.exists(), "the real candidate must never be probed");
+}
+
+#[test]
+fn discovery_looks_in_a_sandbox_home_not_the_developers() {
+    let env = engine::agent::locator::shell_env();
+    let home = std::path::PathBuf::from(env.get("HOME").expect("HOME"));
+    assert!(home.starts_with(std::env::temp_dir()), "{home:?}");
+    assert_eq!(home, guard::sandbox_home());
+}
+
+#[test]
+fn the_guard_folders_belong_to_this_process() {
+    let stubs = guard::stub_dir();
+    let pid = std::process::id().to_string();
+    assert!(
+        stubs
+            .to_string_lossy()
+            .contains(&format!("cad-studio-test-{pid}")),
+        "{stubs:?}"
+    );
+    assert!(guard::sandbox_home().starts_with(stubs.parent().unwrap()));
+}

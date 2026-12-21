@@ -142,7 +142,7 @@ fn help_mentions(program: &Path, flag: &str, env: &HashMap<String, String>) -> b
 /// the first match on the login PATH.
 fn find_program(program: &str, env: &HashMap<String, String>) -> Option<PathBuf> {
     if program.contains('/') || program.starts_with('~') {
-        let home = std::env::var("HOME").unwrap_or_default();
+        let home = crate::agent::guard::home();
         let path = PathBuf::from(locator::expand_tilde(program, &home));
         return locator::is_executable_file(&path).then_some(path);
     }
