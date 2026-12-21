@@ -396,3 +396,8 @@ acp-status-label = Stato
 acp-permission-title = L’agente chiede il permesso
 acp-permission-waiting = Il turno attende la tua risposta.
 acp-restarted = L'agente è stato riavviato, quindi potrebbe non ricordare questa chat.
+acp-permission-more =
+    { $count ->
+        [one] Un'altra domanda è in attesa.
+       *[other] { $count } altre domande sono in attesa.
+    }

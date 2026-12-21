@@ -369,7 +369,7 @@ pub fn view_chat<'a>(
     busy: bool,
     queue: &'a [QueueItem],
     queue_paused: bool,
-    permission: Option<&'a PermissionRequest>,
+    permission: Option<(&'a PermissionRequest, usize)>,
     root: &'a Path,
     engine: engine::agent::locator::AgentKind,
 ) -> Element<'a, Message> {
@@ -1083,13 +1083,13 @@ fn input_bar<'a>(
     busy: bool,
     queue: &'a [QueueItem],
     queue_paused: bool,
-    permission: Option<&'a PermissionRequest>,
+    permission: Option<(&'a PermissionRequest, usize)>,
     root: &Path,
 ) -> Element<'a, Message> {
     let mut stack = Column::new().width(Length::Fill);
     stack = stack.push(ui::surface::divider());
-    if let Some(request) = permission {
-        stack = stack.push(permission_card(request));
+    if let Some((request, waiting)) = permission {
+        stack = stack.push(permission_card(request, waiting));
     }
     if !queue.is_empty() {
         stack = stack.push(queue_list(queue, queue_paused, busy));
@@ -1111,7 +1111,7 @@ fn input_bar<'a>(
 /// The agent's permission question: its own description of the action, the
 /// command or input in full, and one button per answer, the allowing ones
 /// on the accent face.
-fn permission_card(request: &PermissionRequest) -> Element<'_, Message> {
+fn permission_card(request: &PermissionRequest, waiting: usize) -> Element<'_, Message> {
     let mut body = Column::new().spacing(6).push(
         Row::new()
             .spacing(6)
@@ -1123,6 +1123,13 @@ fn permission_card(request: &PermissionRequest) -> Element<'_, Message> {
                 Tone::Secondary,
             )),
     );
+    if waiting > 0 {
+        body = body.push(styled_text(
+            fl!("acp-permission-more", count = waiting),
+            CAPTION,
+            Tone::Tertiary,
+        ));
+    }
     if !request.title.is_empty() {
         body = body.push(styled_text(request.title.as_str(), CALLOUT, Tone::Primary));
     }

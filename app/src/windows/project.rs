@@ -343,9 +343,9 @@ pub struct ProjectWindow {
     /// The queue as the input bar renders it (bridge announcements).
     pub queue: Vec<QueueItem>,
     pub queue_paused: bool,
-    /// The agent's open permission question, until it is answered or the
+    /// The agent's open permission questions, until answered or the
     /// turn ends.
-    pub permission: Option<engine::agent::session::PermissionRequest>,
+    pub permissions: crate::permission_queue::PermissionQueue,
     pub activity: Activity,
     pub work_started_at: Option<Instant>,
     /// The issue button's open list, if any.
@@ -558,7 +558,7 @@ impl ProjectWindow {
             bridge,
             queue: Vec::new(),
             queue_paused: false,
-            permission: None,
+            permissions: Default::default(),
             activity: Activity::Idle,
             work_started_at: None,
             shown_issues: None,
@@ -763,7 +763,7 @@ impl ProjectWindow {
                 Task::none()
             }
             Message::DrivePermit(option_id) => {
-                if let Some(request) = self.permission.take() {
+                if let Some(request) = self.permissions.take_front() {
                     self.bridge
                         .answer_permission(request.request_id, Some(option_id));
                 }
@@ -1025,11 +1025,11 @@ impl ProjectWindow {
                 self.set_activity(self.bridge.activity());
             }
             chat_view::Message::Stop => {
-                self.permission = None;
+                self.permissions.clear();
                 self.bridge.cancel();
             }
             chat_view::Message::AnswerPermission(request_id, option_id) => {
-                self.permission = None;
+                self.permissions.take(request_id);
                 self.bridge
                     .answer_permission(request_id.clone(), Some(option_id.clone()));
             }
@@ -1164,11 +1164,11 @@ impl ProjectWindow {
                 self.chat.apply(&event);
                 match &event {
                     EngineEvent::PermissionRequested(request) => {
-                        self.permission = Some(request.clone());
+                        self.permissions.push(request.clone());
                     }
                     EngineEvent::ToolStarted { .. } => self.set_activity(self.bridge.activity()),
                     EngineEvent::TurnFinished(_) => {
-                        self.permission = None;
+                        self.permissions.clear();
                         self.set_activity(self.bridge.activity());
                         // a turn end is an established layout save point
                         self.save_metadata();
@@ -1187,7 +1187,7 @@ impl ProjectWindow {
                 self.chat_pane.follow().map(Message::Chat)
             }
             bridge::Message::Closed => {
-                self.permission = None;
+                self.permissions.clear();
                 self.set_activity(self.bridge.activity());
                 self.chat_pane.follow().map(Message::Chat)
             }
@@ -1458,7 +1458,7 @@ impl ProjectWindow {
                         self.is_busy(),
                         &self.queue,
                         self.queue_paused,
-                        self.permission.as_ref(),
+                        self.permissions.front(),
                         &self.root,
                         self.engine,
                     )

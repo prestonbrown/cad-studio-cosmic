@@ -58,6 +58,7 @@ pub mod app;
 pub mod attachments;
 pub mod bridge;
 pub mod chat;
+pub mod permission_queue;
 pub mod chat_view;
 pub mod compare_pane;
 pub mod drive;
