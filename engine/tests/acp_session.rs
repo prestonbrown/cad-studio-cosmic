@@ -3,7 +3,6 @@
 //! ever contacted.
 
 use std::path::{Path, PathBuf};
-use std::sync::Once;
 use std::time::Duration;
 
 use engine::agent::claude::TurnRequest;
@@ -15,21 +14,23 @@ use serde_json::Value;
 mod common;
 use common::*;
 
-static REGISTRY: Once = Once::new();
+/// A temp project folder that is removed when the test ends.
+struct Project(tempfile::TempDir);
 
-fn mk_project() -> PathBuf {
-    REGISTRY.call_once(|| {
-        // SAFETY: set once before any test spawns a child.
-        unsafe {
-            std::env::set_var(
-                "CAD_STUDIO_RUNNING_PROCESSES",
-                std::env::temp_dir().join(format!("acp-registry-{}", std::process::id())),
-            );
-        }
-    });
-    let root = std::env::temp_dir().join(format!("cad-acp-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(root.join("output")).unwrap();
-    root
+impl std::ops::Deref for Project {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+fn mk_project() -> Project {
+    let dir = tempfile::Builder::new()
+        .prefix("cad-acp-")
+        .tempdir()
+        .unwrap();
+    std::fs::create_dir_all(dir.path().join("output")).unwrap();
+    Project(dir)
 }
 
 /// Settings that run the fake agent in `scenario`, logging what it receives
@@ -79,7 +80,7 @@ fn outcome(events: &[EngineEvent]) -> &TurnOutcome {
     }
 }
 
-async fn run(scenario: &str) -> (Vec<EngineEvent>, PathBuf, PathBuf) {
+async fn run(scenario: &str) -> (Vec<EngineEvent>, Project, PathBuf) {
     let root = mk_project();
     let log = root.join("received.jsonl");
     let mut handle = start(&root, &fake_settings(scenario, &log));
@@ -118,7 +119,7 @@ async fn streamed_text_arrives_as_one_message_and_the_turn_succeeds() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_prompt_carries_the_system_rules_first_in_a_new_session() {
-    let (_, _, log) = run("text").await;
+    let (_, _root, log) = run("text").await;
     let messages = received(&log);
     let init = method_of(&messages, "initialize");
     assert_eq!(init[0]["params"]["protocolVersion"], 1);

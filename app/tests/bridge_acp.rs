@@ -4,7 +4,6 @@
 //! (fixtures/fake-agent/fake_acp.py); no real agent or account is used.
 
 use std::path::PathBuf;
-use std::sync::Once;
 use std::time::Duration;
 
 use app::bridge::{Bridge, Message};
@@ -12,32 +11,29 @@ use cosmic::iced::futures::StreamExt;
 use engine::agent::session::{EngineEvent, TurnOutcome};
 use engine::settings::Settings;
 
-static REGISTRY: Once = Once::new();
+/// A scripted claude in place of the real one: a turn that ever ran the
+/// claude engine would run the fake, never a real agent.
+fn use_fake_claude() {
+    // SAFETY: the same value every test sets, before any child is spawned.
+    unsafe {
+        std::env::set_var(
+            "CAD_TEST_CLAUDE",
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fixtures/fake-agent/fake_claude.py"),
+        );
+    }
+}
 
 fn fake() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fixtures/fake-agent/fake_acp.py")
 }
 
 async fn run_with_answer(answer: &str) -> Vec<EngineEvent> {
-    REGISTRY.call_once(|| {
-        // SAFETY: set once before any test spawns a child.
-        unsafe {
-            // A scripted claude in place of the real one: the bridge then
-            // keeps the settings it was given instead of re-reading the
-            // developer's settings file, and a turn that ever ran the
-            // claude engine would run the fake, never a real agent.
-            std::env::set_var(
-                "CAD_TEST_CLAUDE",
-                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../fixtures/fake-agent/fake_claude.py"),
-            );
-            std::env::set_var(
-                "CAD_STUDIO_RUNNING_PROCESSES",
-                std::env::temp_dir().join(format!("bridge-acp-registry-{}", std::process::id())),
-            );
-        }
-    });
-    let root = std::env::temp_dir().join(format!("cad-bridge-acp-{}", uuid::Uuid::new_v4()));
+    use_fake_claude();
+    let dir = tempfile::Builder::new()
+        .prefix("cad-bridge-acp-")
+        .tempdir()
+        .unwrap();
+    let root = dir.path().to_path_buf();
     std::fs::create_dir_all(root.join("output")).unwrap();
     let settings = Settings {
         agent_engine: "acp".into(),

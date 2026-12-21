@@ -30,6 +30,11 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// `~/.local/share/cad-studio` on Linux, `~/Library/Application
 /// Support/cad-studio` for both on macOS (upstream's own choice there).
 fn app_dirs() -> ProjectDirs {
+    // a test never sees the developer's own settings or venv
+    if crate::agent::guard::active() {
+        return ProjectDirs::from_path(crate::agent::guard::sandbox_dir())
+            .expect("a temp folder path is a valid project path");
+    }
     ProjectDirs::from("", "", "cad-studio")
         .expect("no home directory: cannot locate the cad-studio directories")
 }

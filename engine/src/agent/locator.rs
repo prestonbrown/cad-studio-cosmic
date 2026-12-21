@@ -176,9 +176,17 @@ pub fn shell_env() -> HashMap<String, String> {
 /// Login-shell PATH dirs with the fallback dirs appended when absent
 /// (ShellEnvironment's `path()`).
 fn merged_path(home: &str) -> String {
-    let mut dirs: Vec<String> = login_path_output()
-        .map(|path| path.split(':').map(str::to_string).collect())
-        .unwrap_or_default();
+    let mut dirs: Vec<String> = Vec::new();
+    // stubs first, so a test that looks a real agent up by name finds one
+    // that refuses to run
+    if crate::agent::guard::active() {
+        dirs.push(crate::agent::guard::stub_dir().to_string_lossy().into_owned());
+    }
+    dirs.extend(
+        login_path_output()
+            .map(|path| path.split(':').map(str::to_string).collect::<Vec<_>>())
+            .unwrap_or_default(),
+    );
     for dir in fallback_dirs(home) {
         if !dirs.contains(&dir) {
             dirs.push(dir);

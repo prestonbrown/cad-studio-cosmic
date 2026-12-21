@@ -186,6 +186,9 @@ impl Job {
         ) else {
             return;
         };
+        if crate::agent::guard::check_agent_launch(&argv).is_err() {
+            return;
+        }
         let Ok(mut proc) = spawn_streaming(&argv, &self.root, &env) else {
             return;
         };

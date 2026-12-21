@@ -120,6 +120,8 @@ fn spawn_inner(
             "argv needs at least the program",
         ));
     };
+    crate::agent::guard::check_program(program)
+        .map_err(|why| io::Error::new(io::ErrorKind::PermissionDenied, why))?;
     host::ensure_available()?;
     let mut command = HostCommand::new(program)
         .args(args)

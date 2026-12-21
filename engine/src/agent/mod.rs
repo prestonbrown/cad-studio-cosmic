@@ -31,6 +31,7 @@ pub mod attachments;
 pub mod claude;
 pub mod codex;
 pub mod compact;
+pub mod guard;
 pub mod locator;
 pub mod session;
 pub mod stream_event;

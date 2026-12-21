@@ -318,8 +318,8 @@ fn a_preset_that_is_missing_names_its_install_step() {
 
 #[test]
 fn the_gemini_preset_runs_with_its_acp_flag_only() {
-    let dir = std::env::temp_dir().join(format!("acp-path-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().to_path_buf();
     let program = dir.join("gemini");
     std::fs::write(&program, "#!/bin/sh\n").unwrap();
     let mut perms = std::fs::metadata(&program).unwrap().permissions();

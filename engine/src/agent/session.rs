@@ -73,6 +73,7 @@ use time::macros::format_description;
 use tokio::sync::{mpsc, watch};
 
 use crate::agent::acp;
+use crate::agent::guard;
 use crate::agent::claude::{
     PromptCtx, TurnRequest, build_args, build_prompt, environment_bullets, render_system_prompt,
 };
@@ -702,6 +703,9 @@ async fn run_attempt(ctx: &mut TurnCtx, resume_sid: Option<&str>) -> Attempt {
         resume_sid,
     );
 
+    if let Err(error) = guard::check_agent_launch(&argv) {
+        return Attempt::ended(TurnOutcome::StartFailed { error });
+    }
     let mut proc = match spawn_streaming(&argv, &ctx.root, &env) {
         Ok(proc) => proc,
         Err(error) => {
@@ -819,6 +823,9 @@ async fn run_acp_attempt(
             });
         }
     };
+    if let Err(error) = guard::check_agent_launch(&argv) {
+        return Attempt::ended(TurnOutcome::StartFailed { error });
+    }
     let prompt = turn_prompt(ctx, settings);
     let system_prompt =
         render_system_prompt(&ctx.system_template, &prompt_ctx(&ctx.root, settings));
