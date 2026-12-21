@@ -280,10 +280,10 @@ pub async fn run(mut turn: AcpTurn<'_>, mut save_session: impl FnMut(&str)) -> A
                                 ));
                             }
                             Response::Stopped(reason) => {
-                                outcome = Some(stop_outcome(&reason, &session_id, &translator));
                                 for event in translator.finish() {
                                     let _ = turn.events.send(event).await;
                                 }
+                                outcome = Some(stop_outcome(&reason, &session_id, &translator));
                                 break;
                             }
                             Response::Failed { message, auth } => {
@@ -341,7 +341,7 @@ pub async fn run(mut turn: AcpTurn<'_>, mut save_session: impl FnMut(&str)) -> A
         TurnOutcome::Failed {
             auth: auth || is_authentication_error(&error),
             error,
-            exit_code: status.and_then(|status| status.code()),
+            exit_code: None,
         }
     } else {
         // the agent went away before it answered the prompt
