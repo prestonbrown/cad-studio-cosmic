@@ -170,7 +170,7 @@ pub async fn run(
 
     let mut translator = UpdateTranslator::default();
     // permission request id → the agent's rpc id
-    let mut pending: HashMap<String, RpcId> = HashMap::new();
+    let mut pending: HashMap<String, (RpcId, Vec<String>)> = HashMap::new();
     let mut cancel_requested = false;
     let mut cancel_alive = true;
     let mut grace: Option<tokio::time::Instant> = None;
@@ -255,7 +255,7 @@ pub async fn run(
                     (Phase::Prompting(_), Some(sid)) => {
                         let note = rpc::notification("session/cancel", json!({"sessionId": sid}));
                         send(&mut stdin, &mut turn.log, &note).await;
-                        for (_, rpc_id) in pending.drain() {
+                        for (_, (rpc_id, _)) in pending.drain() {
                             let reply = rpc::response(
                                 &rpc_id,
                                 json!({"outcome": {"outcome": "cancelled"}}),
@@ -272,10 +272,11 @@ pub async fn run(
             }
             Step::Answer(None) => {}
             Step::Answer(Some(answer)) => {
-                let Some(rpc_id) = pending.remove(&answer.request_id) else {
+                let Some((rpc_id, offered)) = pending.remove(&answer.request_id) else {
                     continue;
                 };
-                let outcome = match answer.option_id {
+                // only an option the agent offered can be selected
+                let outcome = match answer.option_id.filter(|id| offered.contains(id)) {
                     Some(option) => json!({"outcome": "selected", "optionId": option}),
                     None => json!({"outcome": "cancelled"}),
                 };
@@ -310,7 +311,9 @@ pub async fn run(
                             let key = id.to_string();
                             match permission_request(&key, &params) {
                                 Some(request) if !cancel_requested => {
-                                    pending.insert(key, id);
+                                    let offered =
+                                        request.choices.iter().map(|c| c.id.clone()).collect();
+                                    pending.insert(key, (id, offered));
                                     let _ = turn
                                         .events
                                         .send(EngineEvent::PermissionRequested(request))
@@ -584,6 +587,16 @@ fn on_response(
 ) -> Response {
     match (&*phase, result) {
         (Phase::Initializing(expected), Ok(value)) if *expected == id => {
+            let version = value.get("protocolVersion").and_then(Value::as_i64);
+            if version.is_some_and(|version| version != PROTOCOL_VERSION) {
+                return Response::Failed {
+                    message: format!(
+                        "The agent speaks protocol version {}, and this app speaks {PROTOCOL_VERSION}.",
+                        version.unwrap_or_default()
+                    ),
+                    auth: false,
+                };
+            }
             *ctx.can_load = value
                 .pointer("/agentCapabilities/loadSession")
                 .and_then(Value::as_bool)

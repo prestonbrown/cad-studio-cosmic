@@ -5,7 +5,7 @@ stdio and plays one scripted scenario. It never contacts a network or model.
 Usage: fake_acp.py SCENARIO [--log FILE]
   --log FILE  every JSON message received is appended to FILE, one per line.
 
-Scenarios: crashlater (text, then exit after the first prompt), text, tools, permission, cancel, crash, refuse, authreq, load,
+Scenarios: ignorecancel, permafter, badversion, crashlater (text, then exit after the first prompt), text, tools, permission, cancel, crash, refuse, authreq, load,
            noise, fsprobe, maxtokens
 """
 import json
@@ -62,7 +62,7 @@ while True:
             sys.stdout.write("starting up, not json\n")
             sys.stdout.flush()
         send({"jsonrpc": "2.0", "id": rid, "result": {
-            "protocolVersion": 1,
+            "protocolVersion": 99 if scenario == "badversion" else 1,
             "agentCapabilities": {"loadSession": can_load},
             "authMethods": []}})
     elif method == "session/new":
@@ -128,6 +128,24 @@ while True:
                 m = read()
                 if m.get("method") == "session/cancel":
                     break
+            send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "cancelled"}})
+        elif scenario == "ignorecancel":
+            chunk(sid, "working")
+            # never answers and never looks at the client again
+            while True:
+                time.sleep(60)
+        elif scenario == "permafter":
+            chunk(sid, "working")
+            while True:
+                m = read()
+                if m.get("method") == "session/cancel":
+                    break
+            # asks anyway, after the cancel
+            send({"jsonrpc": "2.0", "id": 100, "method": "session/request_permission",
+                  "params": {"sessionId": sid, "toolCall": {"toolCallId": "p1", "title": "Late"},
+                             "options": [{"optionId": "allow-once", "name": "Allow once",
+                                          "kind": "allow_once"}]}})
+            wait_response(100)
             send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "cancelled"}})
         elif scenario == "cancelperm":
             send({"jsonrpc": "2.0", "id": 100, "method": "session/request_permission",

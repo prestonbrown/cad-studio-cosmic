@@ -562,3 +562,142 @@ async fn changing_the_agent_command_replaces_the_process_and_says_so() {
     assert_ne!(second.pid(), first_pid);
     assert_eq!(method_of(&received(&other), "initialize").len(), 1);
 }
+
+/// Collects a turn's events, running `on_event` on each so a test can answer
+/// or cancel at the right moment.
+async fn drive(
+    scenario: &str,
+    mut on_event: impl FnMut(&TurnHandle, &EngineEvent),
+) -> (Vec<EngineEvent>, PathBuf, Project) {
+    let root = mk_project();
+    let log = root.join("received.jsonl");
+    let mut handle = start(&root, &fake_settings(scenario, &log));
+    let mut events = Vec::new();
+    while let Some(event) = handle.events.recv().await {
+        on_event(&handle, &event);
+        let done = matches!(event, EngineEvent::TurnFinished(_));
+        events.push(event);
+        if done {
+            break;
+        }
+    }
+    (events, log, root)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_for_another_request_does_not_answer_the_open_one() {
+    let (events, log, _root) = drive("permission", |handle, event| {
+        if let EngineEvent::PermissionRequested(request) = event {
+            handle.answer_permission("no-such-request", Some("allow-once".into()));
+            handle.answer_permission(&request.request_id, Some("reject-once".into()));
+        }
+    })
+    .await;
+    assert!(events.contains(&EngineEvent::TextConfirmed {
+        text: "permission: reject-once".into()
+    }));
+    let replies: Vec<_> = received(&log)
+        .into_iter()
+        .filter(|m| m["id"] == 100)
+        .collect();
+    assert_eq!(replies.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_option_the_agent_did_not_offer_is_sent_as_cancelled() {
+    let (events, _, _root) = drive("permission", |handle, event| {
+        if let EngineEvent::PermissionRequested(request) = event {
+            handle.answer_permission(&request.request_id, Some("allow-always".into()));
+        }
+    })
+    .await;
+    assert!(events.contains(&EngineEvent::TextConfirmed {
+        text: "permission: cancelled".into()
+    }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_that_arrives_after_a_cancel_is_never_shown() {
+    let (events, log, _root) = drive("permafter", |handle, event| {
+        if matches!(event, EngineEvent::TextStreaming { .. }) {
+            handle.cancel();
+        }
+    })
+    .await;
+    assert_eq!(outcome(&events), &TurnOutcome::Cancelled);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::PermissionRequested(_))),
+        "{events:?}"
+    );
+    let reply = received(&log)
+        .into_iter()
+        .find(|m| m["id"] == 100)
+        .expect("answered");
+    assert_eq!(reply["result"]["outcome"]["outcome"], "cancelled");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_that_ignores_cancel_is_interrupted_after_the_grace() {
+    let started = std::time::Instant::now();
+    let (events, _, _root) = drive("ignorecancel", |handle, event| {
+        if matches!(event, EngineEvent::TextStreaming { .. }) {
+            handle.cancel();
+        }
+    })
+    .await;
+    assert_eq!(outcome(&events), &TurnOutcome::Cancelled);
+    let waited = started.elapsed();
+    assert!(waited >= Duration::from_secs(4), "{waited:?}");
+    assert!(waited < Duration::from_secs(12), "{waited:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_stop_ends_an_agent_that_ignores_the_first() {
+    let root = mk_project();
+    let log = root.join("received.jsonl");
+    let mut handle = start(&root, &fake_settings("ignorecancel", &log));
+    let mut events = Vec::new();
+    let mut started = None;
+    loop {
+        let next = tokio::time::timeout(Duration::from_millis(400), handle.events.recv()).await;
+        match next {
+            Ok(Some(event)) => {
+                let streaming = matches!(event, EngineEvent::TextStreaming { .. });
+                let done = matches!(event, EngineEvent::TurnFinished(_));
+                events.push(event);
+                if streaming {
+                    handle.cancel();
+                }
+                if done {
+                    break;
+                }
+            }
+            Ok(None) => break,
+            // quiet: the first stop is being ignored, press Stop again
+            Err(_) if started.is_none() => {
+                started = Some(std::time::Instant::now());
+                handle.cancel();
+            }
+            Err(_) => {}
+        }
+    }
+    assert_eq!(outcome(&events), &TurnOutcome::Cancelled);
+    let took = started.expect("second stop").elapsed();
+    assert!(took < Duration::from_secs(3), "{took:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_speaking_another_protocol_version_fails_with_a_sentence() {
+    let (events, _, _) = run("badversion").await;
+    match outcome(&events) {
+        TurnOutcome::Failed { error, .. } => {
+            assert_eq!(
+                error,
+                "The agent speaks protocol version 99, and this app speaks 1."
+            )
+        }
+        other => panic!("{other:?}"),
+    }
+}
