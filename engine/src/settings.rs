@@ -157,6 +157,10 @@ pub struct Settings {
     pub claude_model: Option<String>,
     pub codex_model: Option<String>,
     pub claude_effort: Option<String>,
+    /// Which ACP agent the "acp" engine runs: a preset id or "custom".
+    pub acp_agent: String,
+    /// The command line of the custom ACP agent.
+    pub acp_command: Option<String>,
     pub restricted_bash: bool,
     pub streaming_output: bool,
     pub isolates_claude: bool,
@@ -189,6 +193,8 @@ impl Default for Settings {
             claude_model: None,
             codex_model: None,
             claude_effort: None,
+            acp_agent: "gemini".into(),
+            acp_command: None,
             restricted_bash: false,
             streaming_output: true,
             isolates_claude: true,
@@ -232,6 +238,7 @@ impl Settings {
         match kind {
             AgentKind::Claude => self.claude_path.as_deref(),
             AgentKind::Codex => self.codex_path.as_deref(),
+            AgentKind::Acp => None,
         }
     }
 
@@ -240,6 +247,7 @@ impl Settings {
         match kind {
             AgentKind::Claude => self.claude_model.as_deref(),
             AgentKind::Codex => self.codex_model.as_deref(),
+            AgentKind::Acp => None,
         }
     }
 
@@ -249,6 +257,7 @@ impl Settings {
         match kind {
             AgentKind::Claude => self.claude_path = path,
             AgentKind::Codex => self.codex_path = path,
+            AgentKind::Acp => {}
         }
     }
 
@@ -258,6 +267,7 @@ impl Settings {
         match kind {
             AgentKind::Claude => self.claude_model = model,
             AgentKind::Codex => self.codex_model = model,
+            AgentKind::Acp => {}
         }
     }
 

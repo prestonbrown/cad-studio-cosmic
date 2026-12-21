@@ -12,6 +12,9 @@ pub enum AgentKind {
     #[default]
     Claude,
     Codex,
+    /// Any agent that speaks the Agent Client Protocol over stdio; the
+    /// settings name which one ([`crate::agent::acp`]).
+    Acp,
 }
 
 impl AgentKind {
@@ -20,6 +23,7 @@ impl AgentKind {
         match self {
             AgentKind::Claude => "claude",
             AgentKind::Codex => "codex",
+            AgentKind::Acp => "",
         }
     }
 
@@ -28,6 +32,7 @@ impl AgentKind {
         match self {
             AgentKind::Claude => "Claude Code",
             AgentKind::Codex => "Codex",
+            AgentKind::Acp => "ACP agent",
         }
     }
 
@@ -37,6 +42,7 @@ impl AgentKind {
         match self {
             AgentKind::Claude => "claude",
             AgentKind::Codex => "codex login",
+            AgentKind::Acp => "",
         }
     }
 
@@ -45,6 +51,7 @@ impl AgentKind {
     pub fn from_raw(raw: &str) -> Self {
         match raw {
             "codex" => AgentKind::Codex,
+            "acp" => AgentKind::Acp,
             _ => AgentKind::Claude,
         }
     }
@@ -94,6 +101,7 @@ pub fn home_candidates(kind: AgentKind, home: &Path) -> Vec<PathBuf> {
             "/usr/local/bin/codex",
             "/usr/bin/codex",
         ],
+        AgentKind::Acp => &[],
     };
     candidates
         .iter()

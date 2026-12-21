@@ -93,6 +93,27 @@ pub fn spawn_streaming(
     cwd: &Path,
     env: &[(String, String)],
 ) -> io::Result<RunningProcess> {
+    spawn_inner(argv, cwd, env, false).map(|(process, _)| process)
+}
+
+/// [`spawn_streaming`] with a piped stdin the caller writes to: the transport
+/// of agents that speak a protocol over stdio. Closing the returned pipe
+/// (dropping it) ends the child's input.
+pub fn spawn_streaming_piped(
+    argv: &[String],
+    cwd: &Path,
+    env: &[(String, String)],
+) -> io::Result<(RunningProcess, tokio::process::ChildStdin)> {
+    let (process, stdin) = spawn_inner(argv, cwd, env, true)?;
+    Ok((process, stdin.expect("stdin requested piped")))
+}
+
+fn spawn_inner(
+    argv: &[String],
+    cwd: &Path,
+    env: &[(String, String)],
+    piped_stdin: bool,
+) -> io::Result<(RunningProcess, Option<tokio::process::ChildStdin>)> {
     let Some((program, args)) = argv.split_first() else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -107,7 +128,11 @@ pub fn spawn_streaming(
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .into_tokio();
     command
-        .stdin(Stdio::null())
+        .stdin(if piped_stdin {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     // SAFETY: the hook runs in the forked child before exec and calls only
@@ -122,6 +147,7 @@ pub fn spawn_streaming(
     let registry = registry_path();
     register_at(&registry, pid);
 
+    let stdin = child.stdin.take();
     let stdout = child.stdout.take().expect("stdout requested piped");
     let stderr = child.stderr.take().expect("stderr requested piped");
     let (lines_tx, lines) = mpsc::channel(256);
@@ -148,13 +174,16 @@ pub fn spawn_streaming(
         // lines_tx dies here, so the lines channel closes only after every
         // forwarded line; the exit status was already delivered at reap time.
     });
-    Ok(RunningProcess {
-        pid,
-        pid_space: PidSpace::Local,
-        lines,
-        stderr_text,
-        exit_status,
-    })
+    Ok((
+        RunningProcess {
+            pid,
+            pid_space: PidSpace::Local,
+            lines,
+            stderr_text,
+            exit_status,
+        },
+        stdin,
+    ))
 }
 
 /// Reset SIGINT, SIGQUIT and SIGTERM to their defaults in a child about to

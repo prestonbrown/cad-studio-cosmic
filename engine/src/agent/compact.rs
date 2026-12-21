@@ -65,7 +65,7 @@ pub fn compaction_prompt(engine: AgentKind) -> Option<&'static str> {
              measurements taken from references, and open issues. model.py and \
              output/ hold the current design, so leave out code and run output.",
         ),
-        AgentKind::Codex => None,
+        AgentKind::Codex | AgentKind::Acp => None,
     }
 }
 

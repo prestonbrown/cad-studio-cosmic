@@ -75,6 +75,7 @@ use tokio::sync::{mpsc, watch};
 use crate::agent::claude::{
     PromptCtx, TurnRequest, build_args, build_prompt, environment_bullets, render_system_prompt,
 };
+use crate::agent::acp;
 use crate::agent::codex::{self, CodexTranslator};
 use crate::agent::compact::{CompactPolicy, Compactor, Job};
 use crate::agent::locator::{self, AgentKind, AgentPath};
@@ -164,6 +165,9 @@ pub enum EngineEvent {
         output: String,
         is_error: bool,
     },
+    /// The agent asks the user to allow or refuse an action and waits. The
+    /// answer goes back through [`TurnHandle::answer_permission`].
+    PermissionRequested(PermissionRequest),
     /// A system chat row the lifecycle dance emits between attempts
     /// (upstream `role: .system`): the busy and missing-session fallback
     /// explanations, as stable [`SystemRow`] ids the app localizes on
@@ -171,6 +175,35 @@ pub enum EngineEvent {
     System { row: SystemRow },
     /// The process ended; no further events follow.
     TurnFinished(TurnOutcome),
+}
+
+/// A question the agent puts to the user before it acts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PermissionRequest {
+    /// Names the request in [`TurnHandle::answer_permission`].
+    pub request_id: String,
+    /// The agent's own description of the action.
+    pub title: String,
+    /// The command or input in full, when the agent gave one.
+    pub detail: String,
+    pub choices: Vec<PermissionChoice>,
+}
+
+/// One answer the user may pick.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PermissionChoice {
+    pub id: String,
+    pub label: String,
+    /// The choice lets the action run.
+    pub allows: bool,
+}
+
+/// The user's reply to a [`PermissionRequest`]; `None` for no choice made
+/// (the turn was canceled).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PermissionAnswer {
+    pub request_id: String,
+    pub option_id: Option<String>,
 }
 
 /// How a turn ended.
@@ -222,9 +255,20 @@ pub struct TurnHandle {
     cancel: watch::Sender<bool>,
     pid: Arc<Mutex<Option<u32>>>,
     engine: AgentKind,
+    answers: mpsc::Sender<PermissionAnswer>,
 }
 
 impl TurnHandle {
+    /// Answer a [`EngineEvent::PermissionRequested`]; `None` refuses to
+    /// choose and cancels the request. An answer for a request that is gone
+    /// is dropped.
+    pub fn answer_permission(&self, request_id: &str, option_id: Option<String>) {
+        let _ = self.answers.try_send(PermissionAnswer {
+            request_id: request_id.to_string(),
+            option_id,
+        });
+    }
+
     /// The engine every attempt of this turn runs, decided when the turn
     /// started.
     pub fn engine(&self) -> AgentKind {
@@ -337,6 +381,7 @@ impl Session {
     fn launch(&self, root: &Path, req: &TurnRequest) -> (TurnHandle, TurnCtx) {
         let (events_tx, events) = mpsc::channel(256);
         let (cancel_tx, cancel_rx) = watch::channel(false);
+        let (answers_tx, answers_rx) = mpsc::channel(16);
         let pid = Arc::new(Mutex::new(None));
         let settings = self.turn_settings();
         let engine = settings.agent_kind();
@@ -350,6 +395,7 @@ impl Session {
             compact_policy: self.compact_policy,
             events: events_tx,
             cancel: cancel_rx,
+            answers: answers_rx,
             pid: Arc::clone(&pid),
         };
         (
@@ -358,6 +404,7 @@ impl Session {
                 cancel: cancel_tx,
                 pid,
                 engine,
+                answers: answers_tx,
             },
             ctx,
         )
@@ -399,6 +446,7 @@ struct TurnCtx {
     compact_policy: CompactPolicy,
     events: mpsc::Sender<EngineEvent>,
     cancel: watch::Receiver<bool>,
+    answers: mpsc::Receiver<PermissionAnswer>,
     pid: Arc<Mutex<Option<u32>>>,
 }
 
@@ -619,28 +667,14 @@ async fn run_attempt(ctx: &mut TurnCtx, resume_sid: Option<&str>) -> Attempt {
         events: ctx.events.clone(),
     };
 
+    if engine == AgentKind::Acp {
+        return run_acp_attempt(ctx, driver, &settings, resume_sid).await;
+    }
     let Some(executable) = resolve_executable(engine, &settings) else {
         return Attempt::ended(TurnOutcome::AgentMissing);
     };
 
-    // the missing-output note needs the parts count from the parsed 3MF and
-    // a manifest that only counts when it loads
-    let output_dir = folder::output_dir(&ctx.root);
-    let parts_count = std::fs::read(output_dir.join(folder::MODEL_3MF))
-        .ok()
-        .and_then(|bytes| parse_3mf(&bytes).ok())
-        .map_or(0, |parts| parts.len());
-    let manifest = Manifest::load(&output_dir.join(folder::MANIFEST)).ok();
-    let missing = MissingCtx {
-        project_root: &ctx.root,
-        output_dir: &output_dir,
-        parts_count,
-        printer_model: settings.printer_model.as_deref(),
-        manifest: manifest.as_ref(),
-    };
-    let python_display = crate::python::env::versions_display();
-    let environment = environment_bullets(&ctx.root, &python_display);
-    let prompt = build_prompt(&ctx.req, &missing, &environment);
+    let prompt = turn_prompt(ctx, &settings);
     let (argv, env) = command_line(
         &executable,
         &ctx.root,
@@ -729,6 +763,82 @@ async fn run_attempt(ctx: &mut TurnCtx, resume_sid: Option<&str>) -> Attempt {
     }
 }
 
+/// The turn's prompt as sent: the user's text plus the attachment list and
+/// the notes about outputs a previous build left missing.
+fn turn_prompt(ctx: &TurnCtx, settings: &Settings) -> String {
+    // the missing-output note needs the parts count from the parsed 3MF and
+    // a manifest that only counts when it loads
+    let output_dir = folder::output_dir(&ctx.root);
+    let parts_count = std::fs::read(output_dir.join(folder::MODEL_3MF))
+        .ok()
+        .and_then(|bytes| parse_3mf(&bytes).ok())
+        .map_or(0, |parts| parts.len());
+    let manifest = Manifest::load(&output_dir.join(folder::MANIFEST)).ok();
+    let missing = MissingCtx {
+        project_root: &ctx.root,
+        output_dir: &output_dir,
+        parts_count,
+        printer_model: settings.printer_model.as_deref(),
+        manifest: manifest.as_ref(),
+    };
+    let python_display = crate::python::env::versions_display();
+    let environment = environment_bullets(&ctx.root, &python_display);
+    build_prompt(&ctx.req, &missing, &environment)
+}
+
+/// One attempt through an ACP agent: the same prompt, the agent's own
+/// conversation protocol, the same chat events out.
+async fn run_acp_attempt(
+    ctx: &mut TurnCtx,
+    driver: TurnDriver,
+    settings: &Settings,
+    resume_sid: Option<&str>,
+) -> Attempt {
+    let argv = match acp::command::resolve(settings) {
+        Ok(argv) => argv,
+        Err(unavailable) => {
+            return Attempt::ended(TurnOutcome::StartFailed {
+                error: unavailable.0,
+            });
+        }
+    };
+    let prompt = turn_prompt(ctx, settings);
+    let system_prompt = render_system_prompt(&ctx.system_template, &prompt_ctx(&ctx.root, settings));
+    let agent_name = acp::command::display_name(settings);
+    let env = command_env();
+    let mut metadata = driver.metadata;
+    let root = ctx.root.clone();
+    let result = acp::run::run(
+        acp::run::AcpTurn {
+            root: &ctx.root,
+            argv: &argv,
+            env: &env,
+            agent_name: &agent_name,
+            prompt: &prompt,
+            system_prompt: &system_prompt,
+            images: &ctx.req.images,
+            resume_sid,
+            events: &ctx.events,
+            cancel: &mut ctx.cancel,
+            answers: &mut ctx.answers,
+            pid: &ctx.pid,
+            log: open_log(&ctx.root),
+        },
+        |session_id| {
+            metadata.session_id = Some(session_id.to_string());
+            metadata.session_context = None;
+            let _ = save_metadata(&root, &metadata);
+        },
+    )
+    .await;
+    Attempt {
+        outcome: result.outcome,
+        turn_result: None,
+        stdout: String::new(),
+        stderr: String::new(),
+    }
+}
+
 /// An agent invocation's argv (program first) and environment.
 pub(crate) type CommandLine = (Vec<String>, Vec<(String, String)>);
 
@@ -759,6 +869,8 @@ fn command_line(
             &system_prompt,
             resume_sid,
         )),
+        // ACP agents run through `acp::run`, never this argv
+        AgentKind::Acp => {}
         AgentKind::Claude => argv.extend(build_args(
             executable,
             prompt,
@@ -770,6 +882,11 @@ fn command_line(
     }
     // the agent runs under the same tool environment as a model.py build
     // (ClaudeRunner.swift:23), snapshotted per invocation
+    (argv, command_env())
+}
+
+/// The environment every agent runs under.
+fn command_env() -> Vec<(String, String)> {
     let mut env = tool_environment();
     // Claude Code moves a Bash call past its 2 min default timeout to the
     // background, and the agent then burns turns polling for it; a slow
@@ -777,7 +894,7 @@ fn command_line(
     for var in ["BASH_DEFAULT_TIMEOUT_MS", "BASH_MAX_TIMEOUT_MS"] {
         env.push((var.to_string(), AGENT_BASH_TIMEOUT_MS.to_string()));
     }
-    (argv, env)
+    env
 }
 
 /// [`command_line`] for an invocation outside a turn (idle compaction):
@@ -885,7 +1002,7 @@ impl TurnDriver {
     async fn on_stdout_line(&mut self, line: &str) {
         let events: Vec<StreamEvent> = match self.state.engine {
             AgentKind::Codex => self.state.translator.events(line),
-            AgentKind::Claude => parse_line(line).into_iter().collect(),
+            AgentKind::Claude | AgentKind::Acp => parse_line(line).into_iter().collect(),
         };
         for event in events {
             self.process(event).await;

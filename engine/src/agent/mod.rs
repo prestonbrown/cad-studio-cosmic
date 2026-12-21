@@ -3,7 +3,7 @@
 //! [`stream_event`] decodes the agent's stream-json stdout lines;
 //! [`tool_summary`] titles the tool-use rows those lines announce; [`claude`]
 //! assembles the claude runner's argv, system prompt, and turn requests;
-//! [`codex`] the codex runner's argv plus its translator onto the same
+//! [`acp`] the Agent Client Protocol client for any other agent; [`codex`] the codex runner's argv plus its translator onto the same
 //! [`StreamEvent`] pipeline; [`compact`] the idle compaction of large
 //! sessions before their prompt cache expires; [`attachments`] classifies attachment paths
 //! (the image allowlist both runners and the app's thumbnail widget share);
@@ -26,6 +26,7 @@
 //! between event translations, so an app that stops draining stalls the
 //! turn instead of cancelling it.
 
+pub mod acp;
 pub mod attachments;
 pub mod claude;
 pub mod codex;
