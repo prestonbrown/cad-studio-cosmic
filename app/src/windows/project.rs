@@ -273,6 +273,9 @@ pub enum Message {
     /// state when the item set changes; version_menu's module doc has the
     /// panic chain).
     ToggleVersionCard,
+    /// The drive harness answers the open permission question with this
+    /// option.
+    DrivePermit(String),
 }
 
 /// The header's window gestures: drag-to-move, maximize toggle (button or
@@ -756,6 +759,13 @@ impl ProjectWindow {
                 // mutually exclusive by construction
                 if self.shown_issues.is_some() {
                     self.version_card = None;
+                }
+                Task::none()
+            }
+            Message::DrivePermit(option_id) => {
+                if let Some(request) = self.permission.take() {
+                    self.bridge
+                        .answer_permission(request.request_id, Some(option_id));
                 }
                 Task::none()
             }

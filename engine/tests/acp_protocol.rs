@@ -275,7 +275,7 @@ fn a_preset_that_is_missing_names_its_install_step() {
     assert_eq!(
         result,
         Err(Unavailable(
-            "Gemini CLI is not installed: \"gemini\" was not found. npm install -g @google/gemini-cli.".into()
+            "Gemini CLI is not installed: \"gemini\" was not found. Install it with npm install -g @google/gemini-cli.".into()
         ))
     );
 }

@@ -25,7 +25,7 @@ pub const PRESETS: &[Preset] = &[
         id: "gemini",
         label: "Gemini CLI",
         argv: &["gemini", "--experimental-acp"],
-        install: "npm install -g @google/gemini-cli",
+        install: "Install it with npm install -g @google/gemini-cli",
     },
     Preset {
         id: "claude-acp",

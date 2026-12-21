@@ -61,7 +61,7 @@ pub fn height(tab: Tab, engine: AgentKind) -> f32 {
         (Tab::General, _) => 463.0,
         (Tab::Agent, AgentKind::Claude) => 667.0,
         (Tab::Agent, AgentKind::Codex) => 613.0,
-        (Tab::Agent, AgentKind::Acp) => 470.0,
+        (Tab::Agent, AgentKind::Acp) => 400.0,
         (Tab::Python, _) => 279.0,
         (Tab::Advanced, _) => 360.0,
     }
@@ -1067,6 +1067,63 @@ pub fn abbreviate_with_tilde(path: &Path, home: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Choosing the other-agent engine and one of its agents persists both,
+    /// and a typed command is stored trimmed, an empty one as absent.
+    #[test]
+    fn the_other_agent_choice_and_command_persist() {
+        let mut settings = Settings::default();
+        stage(&Message::Engine(AgentKind::Acp), &mut settings);
+        stage(&Message::AcpAgent("custom".into()), &mut settings);
+        stage(&Message::AcpCommand("  my-agent --acp  ".into()), &mut settings);
+        assert_eq!(settings.agent_engine, "acp");
+        assert_eq!(settings.agent_kind(), AgentKind::Acp);
+        assert_eq!(settings.acp_agent, "custom");
+        assert_eq!(settings.acp_command.as_deref(), Some("my-agent --acp"));
+        stage(&Message::AcpCommand("   ".into()), &mut settings);
+        assert_eq!(settings.acp_command, None);
+        assert!(persists(&Message::AcpAgent("gemini".into())));
+        assert!(persists(&Message::AcpCommand(String::new())));
+        assert!(!persists(&Message::AcpChecked(Err("x".into()))));
+    }
+
+    /// A check that finds nothing shows the reason; changing the command
+    /// clears a verdict that no longer applies; a found agent clears the
+    /// reason.
+    #[test]
+    fn the_other_agent_row_shows_why_it_cannot_start() {
+        let slot = engine_index(AgentKind::Acp);
+        let mut state = SettingsState::new(&Settings::default());
+        state.update(&Message::AcpChecked(Err("Gemini CLI is not installed.".into())));
+        assert_eq!(state.locate[slot], LocateState::Missing);
+        assert_eq!(state.acp_note.as_deref(), Some("Gemini CLI is not installed."));
+        state.update(&Message::AcpCommand("other".into()));
+        assert_eq!(state.locate[slot], LocateState::Unknown);
+        assert_eq!(state.acp_note, None);
+        state.update(&Message::AcpAgent("gemini".into()));
+        assert_eq!(state.locate[slot], LocateState::Checking);
+        state.update(&Message::AcpChecked(Ok(AgentPath {
+            path: "/usr/bin/gemini".into(),
+            version: "--experimental-acp".into(),
+        })));
+        assert_eq!(
+            state.locate[slot],
+            LocateState::Found {
+                path: "/usr/bin/gemini".into(),
+                version: "--experimental-acp".into()
+            }
+        );
+        assert_eq!(state.acp_note, None);
+        // the seeded mirror reads the stored choice
+        let stored = Settings {
+            acp_agent: "codex-acp".into(),
+            acp_command: Some("x y".into()),
+            ..Settings::default()
+        };
+        let seeded = SettingsState::new(&stored);
+        assert_eq!((seeded.acp_agent.as_str(), seeded.acp_command.as_str()), ("codex-acp", "x y"));
+    }
+
 
     /// The window follows the content like upstream's Settings scene:
     /// each tab its own height, in upstream's order (Python shortest,
