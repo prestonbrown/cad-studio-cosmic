@@ -142,11 +142,12 @@ pub fn sandbox_home() -> PathBuf {
 }
 
 /// The user's home for discovery: the real one, or the sandbox's while the
-/// guard is active.
+/// guard is active. A HOME a test points into the temp folder is kept.
 pub fn home() -> String {
-    if active() {
+    let set = std::env::var("HOME").unwrap_or_default();
+    if active() && !Path::new(&set).starts_with(std::env::temp_dir()) {
         sandbox_home().to_string_lossy().into_owned()
     } else {
-        std::env::var("HOME").unwrap_or_default()
+        set
     }
 }

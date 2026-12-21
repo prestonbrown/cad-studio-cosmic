@@ -127,29 +127,30 @@ pub fn find_agent(kind: AgentKind, custom_path: Option<&str>) -> Option<AgentPat
     if let Some(custom) = custom_path.filter(|c| !c.is_empty()) {
         candidates.push(PathBuf::from(expand_tilde(custom, &home)));
     }
-    if let Some(path) = env.get("PATH") {
-        candidates.extend(path.split(':').map(|dir| Path::new(dir).join(name)));
-    }
+    let on_path: Vec<PathBuf> = env
+        .get("PATH")
+        .map(|path| {
+            path.split(':')
+                .map(|dir| Path::new(dir).join(name))
+                .collect()
+        })
+        .unwrap_or_default();
+    let stubs = crate::agent::guard::active().then(crate::agent::guard::stub_dir);
+    // a stub on the PATH stands for "not installed": the search never goes
+    // on to a real agent further down it
+    let stub_at = stubs
+        .as_ref()
+        .and_then(|dir| on_path.iter().position(|c| c.starts_with(dir)));
+    candidates.extend(match stub_at {
+        Some(at) => on_path[..at].to_vec(),
+        None => on_path,
+    });
     candidates.extend(home_candidates(kind, Path::new(&home)));
 
-    let stubs = crate::agent::guard::active().then(crate::agent::guard::stub_dir);
-    for candidate in candidates {
-        // a stub that refuses to run means "not installed": the search never
-        // goes on to a real agent further down the PATH
-        if stubs.as_ref().is_some_and(|dir| candidate.starts_with(dir)) {
-            return None;
-        }
-        if !is_executable_file(&candidate) {
-            continue;
-        }
-        if let Some(version) = validate(&candidate, &env) {
-            return Some(AgentPath {
-                path: candidate,
-                version,
-            });
-        }
-    }
-    None
+    candidates
+        .into_iter()
+        .filter(|c| is_executable_file(c))
+        .find_map(|c| validate(&c, &env).map(|version| AgentPath { path: c, version }))
 }
 
 /// The directories executable discovery searches: the env's PATH dirs in
@@ -195,20 +196,16 @@ pub fn shell_env() -> HashMap<String, String> {
 fn merged_path(home: &str) -> String {
     let mut dirs: Vec<String> = Vec::new();
     // stubs first, so a test that looks a real agent up by name finds one
-    // that refuses to run; and no login shell, which would run the
-    // developer's profile
-    let login = if crate::agent::guard::active() {
+    // that refuses to run
+    if crate::agent::guard::active() {
         dirs.push(
             crate::agent::guard::stub_dir()
                 .to_string_lossy()
                 .into_owned(),
         );
-        std::env::var("PATH").ok()
-    } else {
-        login_path_output()
-    };
+    }
     dirs.extend(
-        login
+        login_path_output()
             .map(|path| path.split(':').map(str::to_string).collect::<Vec<_>>())
             .unwrap_or_default(),
     );

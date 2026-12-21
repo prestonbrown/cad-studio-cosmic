@@ -185,7 +185,7 @@ pub async fn run(
     // the process is still fit for another prompt
     let mut healthy = true;
 
-    let mut alive = true;
+    let mut alive;
     let mut handshake: Option<tokio::time::Instant> = None;
     let mut phase;
     if resumed {
