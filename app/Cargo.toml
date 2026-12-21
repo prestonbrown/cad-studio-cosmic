@@ -55,6 +55,7 @@ rust-embed = "8.11.0"
 dirs = "6"
 
 [dev-dependencies]
+tempfile = "3"
 # the slice's offscreen screenshot test drives the viewer's surfaceless
 # harness directly (render_headless.rs pattern)
 wgpu.workspace = true

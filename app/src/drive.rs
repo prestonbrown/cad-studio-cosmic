@@ -42,6 +42,8 @@
 //!                                 # the ⌘, route without a keyboard
 //!                                 # (the :99 frame pass's per-tab capture)
 //! about                           # open the About window
+//! permit <option id>              # answer the agent's open permission
+//!                                 # question with that option
 //! restore <n>                     # the version card's Ripristina on
 //!                                 # version n
 //! layout <Assembled|Exploded|Plate> # the parts overlay's layout picker
@@ -347,6 +349,9 @@ pub fn parse(script: &str) -> Result<Vec<Step>, String> {
                 Step::Msg(Message::OpenSettings(tab))
             }
             "about" => Step::Msg(Message::OpenAbout),
+            "permit" => project_msg(project::Message::DrivePermit(
+                required(rest, number, "permit wants an option id")?.to_string(),
+            )),
             "restore" => project_msg(project::Message::Restore(
                 rest.parse()
                     .map_err(|_| format!("line {}: restore wants a version number", number + 1))?,
@@ -574,6 +579,17 @@ mod tests {
             ))
         ));
         assert!(parse("settings Impostazioni").is_err());
+    }
+
+    /// `permit` answers the project window's open permission question.
+    #[test]
+    fn permit_command_carries_its_option() {
+        let steps = parse("permit allow-once\n").unwrap();
+        assert!(matches!(
+            &steps[0],
+            Step::Msg(Message::DriveProject(project::Message::DrivePermit(id))) if id == "allow-once"
+        ));
+        assert!(parse("permit").is_err());
     }
 
     /// `versioncard` flips the project window's version-history card

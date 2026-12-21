@@ -54,6 +54,7 @@ pub fn install_commands(kind: AgentKind) -> &'static [&'static str] {
             "npm install -g @anthropic-ai/claude-code",
         ],
         AgentKind::Codex => &["npm install -g @openai/codex"],
+        AgentKind::Acp => &[],
     }
 }
 

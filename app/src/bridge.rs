@@ -50,7 +50,9 @@ use cosmic::iced::futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, u
 use engine::agent::attachments;
 use engine::agent::claude::TurnRequest;
 use engine::agent::locator::AgentKind;
-use engine::agent::session::{EngineEvent, Session, TEST_CLAUDE_ENV, TurnHandle, TurnOutcome};
+use engine::agent::session::{
+    EngineEvent, PermissionAnswerer, Session, TEST_CLAUDE_ENV, TurnHandle, TurnOutcome,
+};
 use engine::project::folder;
 use engine::project::manifest::Manifest;
 use engine::project::outputs::missing_files;
@@ -243,6 +245,11 @@ enum Command {
         attachments: Vec<String>,
     },
     Cancel,
+    /// The user's answer to the running turn's permission question.
+    AnswerPermission {
+        request_id: String,
+        option_id: Option<String>,
+    },
     ResumeQueue,
     /// Drop one queued send by id (upstream `removeQueued`,
     /// Project.swift:278-283): the queue un-pauses when this empties it.
@@ -658,6 +665,15 @@ impl Bridge {
         let _ = self.commands.send(Command::Cancel);
     }
 
+    /// Answer the running turn's permission question; `None` declines to
+    /// choose. An answer with no question open is dropped.
+    pub fn answer_permission(&self, request_id: String, option_id: Option<String>) {
+        let _ = self.commands.send(Command::AnswerPermission {
+            request_id,
+            option_id,
+        });
+    }
+
     /// Un-pause the queue and send all of it now (upstream
     /// `sendQueuedNow`).
     pub fn resume_queue(&self) {
@@ -865,6 +881,8 @@ struct Drive {
     cmds: CmdReceiver<Command>,
     out: UnboundedSender<Message>,
     pipeline: Arc<Mutex<Pipeline>>,
+    /// Where the running (or last) turn's permission answers go.
+    answerer: Option<PermissionAnswerer>,
     /// Every message the driver sent, with the activity the pipeline held
     /// at that instant (`None` when the pipeline was locked mid-send):
     /// ordering tests read state at send time, not when a consumer wakes.
@@ -886,6 +904,7 @@ impl Drive {
             cmds,
             out,
             pipeline,
+            answerer: None,
             #[cfg(test)]
             sent: Mutex::new(Vec::new()),
         }
@@ -996,6 +1015,15 @@ impl Drive {
                 }
                 Next::Stay
             }
+            Command::AnswerPermission {
+                request_id,
+                option_id,
+            } => {
+                if let Some(answerer) = &self.answerer {
+                    answerer.answer(&request_id, option_id);
+                }
+                Next::Stay
+            }
             Command::StartBuild {
                 handle,
                 version_prompt,
@@ -1080,6 +1108,7 @@ impl Drive {
             images,
         };
         let handle = session.send(&self.root, &request);
+        self.answerer = Some(handle.answerer());
         let engine = handle.engine();
         self.pipeline().begin_turn(engine);
         let mut transcript = ChatState::new(store::load_chat(&self.root).unwrap_or_default());

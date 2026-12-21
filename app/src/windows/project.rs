@@ -273,6 +273,9 @@ pub enum Message {
     /// state when the item set changes; version_menu's module doc has the
     /// panic chain).
     ToggleVersionCard,
+    /// The drive harness answers the open permission question with this
+    /// option.
+    DrivePermit(String),
 }
 
 /// The header's window gestures: drag-to-move, maximize toggle (button or
@@ -340,6 +343,9 @@ pub struct ProjectWindow {
     /// The queue as the input bar renders it (bridge announcements).
     pub queue: Vec<QueueItem>,
     pub queue_paused: bool,
+    /// The agent's open permission questions, until answered or the
+    /// turn ends.
+    pub permissions: crate::permission_queue::PermissionQueue,
     pub activity: Activity,
     pub work_started_at: Option<Instant>,
     /// The issue button's open list, if any.
@@ -552,6 +558,7 @@ impl ProjectWindow {
             bridge,
             queue: Vec::new(),
             queue_paused: false,
+            permissions: Default::default(),
             activity: Activity::Idle,
             work_started_at: None,
             shown_issues: None,
@@ -752,6 +759,13 @@ impl ProjectWindow {
                 // mutually exclusive by construction
                 if self.shown_issues.is_some() {
                     self.version_card = None;
+                }
+                Task::none()
+            }
+            Message::DrivePermit(option_id) => {
+                if let Some(request) = self.permissions.take_front() {
+                    self.bridge
+                        .answer_permission(request.request_id, Some(option_id));
                 }
                 Task::none()
             }
@@ -1010,7 +1024,15 @@ impl ProjectWindow {
                 let _ = self.bridge.enqueue(suggestion.clone(), Vec::new());
                 self.set_activity(self.bridge.activity());
             }
-            chat_view::Message::Stop => self.bridge.cancel(),
+            chat_view::Message::Stop => {
+                self.permissions.clear();
+                self.bridge.cancel();
+            }
+            chat_view::Message::AnswerPermission(request_id, option_id) => {
+                self.permissions.take(request_id);
+                self.bridge
+                    .answer_permission(request_id.clone(), Some(option_id.clone()));
+            }
             // a marker row's "Ripristina" (VersionMarker.swift)
             chat_view::Message::RestoreVersion(number) => return self.restore(*number),
             chat_view::Message::RemoveQueued(id) => {
@@ -1141,8 +1163,12 @@ impl ProjectWindow {
                 // the chat reducer owns the rows; the activity mirrors after
                 self.chat.apply(&event);
                 match &event {
+                    EngineEvent::PermissionRequested(request) => {
+                        self.permissions.push(request.clone());
+                    }
                     EngineEvent::ToolStarted { .. } => self.set_activity(self.bridge.activity()),
                     EngineEvent::TurnFinished(_) => {
+                        self.permissions.clear();
                         self.set_activity(self.bridge.activity());
                         // a turn end is an established layout save point
                         self.save_metadata();
@@ -1161,6 +1187,7 @@ impl ProjectWindow {
                 self.chat_pane.follow().map(Message::Chat)
             }
             bridge::Message::Closed => {
+                self.permissions.clear();
                 self.set_activity(self.bridge.activity());
                 self.chat_pane.follow().map(Message::Chat)
             }
@@ -1431,6 +1458,7 @@ impl ProjectWindow {
                         self.is_busy(),
                         &self.queue,
                         self.queue_paused,
+                        self.permissions.front(),
                         &self.root,
                         self.engine,
                     )

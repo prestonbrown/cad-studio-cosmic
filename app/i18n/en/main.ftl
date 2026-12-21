@@ -386,3 +386,18 @@ about-copyright =
 settings-unreadable = The settings file cannot be read, so changes are not saved.
 chiudi-finestra = Close Window
 esci = Quit
+
+# Other agents (ACP)
+acp-footer = Runs any coding agent that speaks the Agent Client Protocol. The agent asks before it acts.
+acp-custom-option = Custom command
+acp-command-label = Command
+acp-command-placeholder = my-agent --acp
+acp-status-label = Status
+acp-permission-title = The agent asks permission
+acp-permission-waiting = The turn waits for your answer.
+acp-restarted = The agent was restarted, so it may not remember this chat.
+acp-permission-more =
+    { $count ->
+        [one] 1 more question is waiting.
+       *[other] { $count } more questions are waiting.
+    }

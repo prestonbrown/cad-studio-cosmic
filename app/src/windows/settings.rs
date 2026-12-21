@@ -61,6 +61,7 @@ pub fn height(tab: Tab, engine: AgentKind) -> f32 {
         (Tab::General, _) => 463.0,
         (Tab::Agent, AgentKind::Claude) => 667.0,
         (Tab::Agent, AgentKind::Codex) => 613.0,
+        (Tab::Agent, AgentKind::Acp) => 400.0,
         (Tab::Python, _) => 279.0,
         (Tab::Advanced, _) => 360.0,
     }
@@ -82,14 +83,15 @@ pub const ABOUT_HEIGHT: f32 = 350.0;
 /// starts 8 px below the titlebar, as under AppKit's.
 const ABOUT_TOP: f32 = 8.0;
 
-/// The two engines, picker order (AgentEngine.allCases).
-pub const ENGINES: [AgentKind; 2] = [AgentKind::Claude, AgentKind::Codex];
+/// The engines, picker order (AgentEngine.allCases, then the ACP agents).
+pub const ENGINES: [AgentKind; 3] = [AgentKind::Claude, AgentKind::Codex, AgentKind::Acp];
 
 /// [`ENGINES`]'s index for `kind` (Claude first, per upstream).
 pub(crate) fn engine_index(kind: AgentKind) -> usize {
     match kind {
         AgentKind::Claude => 0,
         AgentKind::Codex => 1,
+        AgentKind::Acp => 2,
     }
 }
 
@@ -295,7 +297,7 @@ impl LocateState {
 pub struct SettingsState {
     pub tab: Tab,
     /// Per-engine locate rows, [`ENGINES`] order.
-    pub locate: [LocateState; 2],
+    pub locate: [LocateState; 3],
     /// Generale: the default project location and the language override.
     pub location: PathBuf,
     pub language: LanguageChoice,
@@ -307,8 +309,13 @@ pub struct SettingsState {
     /// Agente: the engine, per-engine custom paths and models (text
     /// buffers, trimmed on write), the effort, restricted bash.
     pub engine: AgentKind,
-    pub custom_paths: [String; 2],
-    pub models: [String; 2],
+    pub custom_paths: [String; 3],
+    pub models: [String; 3],
+    /// Other agent: the chosen agent (a preset id or "custom"), the custom
+    /// command line, and why the agent cannot start, when it cannot.
+    pub acp_agent: String,
+    pub acp_command: String,
+    pub acp_note: Option<String>,
     pub effort: Effort,
     pub restricted_bash: bool,
     /// Avanzate: streaming output and the agent-isolation toggle.
@@ -324,7 +331,11 @@ impl SettingsState {
         let engine = settings.agent_kind();
         Self {
             tab: Tab::General,
-            locate: [LocateState::Unknown, LocateState::Unknown],
+            locate: [
+                LocateState::Unknown,
+                LocateState::Unknown,
+                LocateState::Unknown,
+            ],
             location: settings.default_project_location.clone(),
             language: LanguageChoice::from_setting(settings.language.as_deref()),
             printer_type: settings.printer_type,
@@ -334,11 +345,16 @@ impl SettingsState {
             custom_paths: [
                 settings.claude_path.clone().unwrap_or_default(),
                 settings.codex_path.clone().unwrap_or_default(),
+                String::new(),
             ],
             models: [
                 settings.claude_model.clone().unwrap_or_default(),
                 settings.codex_model.clone().unwrap_or_default(),
+                String::new(),
             ],
+            acp_agent: settings.acp_agent.clone(),
+            acp_command: settings.acp_command.clone().unwrap_or_default(),
+            acp_note: None,
             effort: Effort::from_setting(settings.claude_effort.as_deref()),
             restricted_bash: settings.restricted_bash,
             streaming: settings.streaming_output,
@@ -353,6 +369,7 @@ impl SettingsState {
         *self = Self {
             tab: self.tab,
             locate: std::mem::take(&mut self.locate),
+            acp_note: self.acp_note.take(),
             ..fresh
         };
     }
@@ -380,6 +397,28 @@ impl SettingsState {
                 self.custom_paths[engine_index(*kind)] = path.clone()
             }
             Message::Model(kind, model) => self.models[engine_index(*kind)] = model.clone(),
+            Message::AcpAgent(id) => {
+                self.acp_agent = id.clone();
+                self.locate[engine_index(AgentKind::Acp)].begin();
+            }
+            Message::AcpCommand(line) => {
+                self.acp_command = line.clone();
+                self.locate[engine_index(AgentKind::Acp)] = LocateState::Unknown;
+                self.acp_note = None;
+            }
+            Message::AcpChecked(result) => {
+                let slot = engine_index(AgentKind::Acp);
+                match result {
+                    Ok(found) => {
+                        self.locate[slot].resolve(Some(found.clone()));
+                        self.acp_note = None;
+                    }
+                    Err(note) => {
+                        self.locate[slot].resolve(None);
+                        self.acp_note = Some(note.clone());
+                    }
+                }
+            }
             Message::Effort(effort) => self.effort = *effort,
             Message::RestrictedBash(on) => self.restricted_bash = *on,
             Message::PythonCheck | Message::PythonReinstall => {}
@@ -419,6 +458,12 @@ pub enum Message {
     CustomPath(AgentKind, String),
     /// The per-engine model field.
     Model(AgentKind, String),
+    /// The other-agent picker: a preset id or "custom".
+    AcpAgent(String),
+    /// The custom ACP command line.
+    AcpCommand(String),
+    /// An ACP check finished: the located command, or why it cannot start.
+    AcpChecked(Result<AgentPath, String>),
     /// The effort picker.
     Effort(Effort),
     /// The claude-only restricted-bash toggle.
@@ -447,6 +492,7 @@ pub fn persists(message: &Message) -> bool {
         | Message::PythonCheck
         | Message::PythonReinstall
         | Message::Verify(_)
+        | Message::AcpChecked(_)
         | Message::Located(_, _) => false,
         Message::LocationChosen(_)
         | Message::Language(_)
@@ -454,6 +500,8 @@ pub fn persists(message: &Message) -> bool {
         | Message::Engine(_)
         | Message::CustomPath(_, _)
         | Message::Model(_, _)
+        | Message::AcpAgent(_)
+        | Message::AcpCommand(_)
         | Message::Effort(_)
         | Message::RestrictedBash(_)
         | Message::Streaming(_)
@@ -473,7 +521,10 @@ pub fn stage(message: &Message, settings: &mut Settings) {
         | Message::PythonCheck
         | Message::PythonReinstall
         | Message::Verify(_)
+        | Message::AcpChecked(_)
         | Message::Located(_, _) => {}
+        Message::AcpAgent(id) => settings.acp_agent = id.clone(),
+        Message::AcpCommand(line) => settings.acp_command = trimmed(line),
         Message::LocationChosen(path) => {
             settings.default_project_location = path.clone();
         }
@@ -489,6 +540,7 @@ pub fn stage(message: &Message, settings: &mut Settings) {
             settings.agent_engine = match engine {
                 AgentKind::Claude => "claude".to_string(),
                 AgentKind::Codex => "codex".to_string(),
+                AgentKind::Acp => "acp".to_string(),
             };
         }
         Message::CustomPath(kind, path) => {
@@ -670,6 +722,13 @@ fn view_agent(state: &SettingsState) -> Vec<Element<'_, Message>> {
         Length::Fill,
     ))
     .width(Length::Fixed(ENGINE_PICKER_WIDTH));
+    if state.engine == AgentKind::Acp {
+        return vec![
+            form::section(vec![form::row(fl!("agente-2"), picker)]),
+            form::footer(fl!("acp-footer")),
+            acp_section(state),
+        ];
+    }
     let effort_titles = Effort::ALL.iter().map(|e| e.title()).collect::<Vec<_>>();
     let effort_row = Effort::ALL
         .iter()
@@ -710,6 +769,84 @@ fn view_agent(state: &SettingsState) -> Vec<Element<'_, Message>> {
         )]));
     }
     parts
+}
+
+/// The agent ids the other-agent picker lists, then "custom".
+fn acp_choices() -> Vec<(String, String)> {
+    let mut choices: Vec<(String, String)> = engine::agent::acp::command::PRESETS
+        .iter()
+        .map(|preset| (preset.id.to_string(), preset.label.to_string()))
+        .collect();
+    choices.push((
+        engine::agent::acp::command::CUSTOM.to_string(),
+        fl!("acp-custom-option"),
+    ));
+    choices
+}
+
+/// The other-agent section: which agent, its command when custom, and
+/// whether it can start.
+fn acp_section(state: &SettingsState) -> Element<'_, Message> {
+    let choices = acp_choices();
+    let selected = choices
+        .iter()
+        .position(|(id, _)| *id == state.acp_agent)
+        .unwrap_or(choices.len() - 1);
+    let titles = choices.iter().map(|(_, title)| title.clone()).collect();
+    let ids: Vec<String> = choices.into_iter().map(|(id, _)| id).collect();
+    let status: Element<'_, Message> = match &state.locate[engine_index(AgentKind::Acp)] {
+        LocateState::Found { path, version } => path_text(
+            format!("{} {version}", path.display())
+                .trim_end()
+                .to_string(),
+        )
+        .into(),
+        LocateState::Checking => cosmic::widget::progress_bar::indeterminate_circular()
+            .size(16.0)
+            .into(),
+        LocateState::Unknown => value_text(fl!("settings-none")).into(),
+        LocateState::Missing => body(
+            state
+                .acp_note
+                .clone()
+                .unwrap_or_else(|| fl!("non-trovato-2")),
+        )
+        .class(Tone::Danger.text(Backdrop::Plain))
+        .into(),
+    };
+    let checking = matches!(
+        state.locate[engine_index(AgentKind::Acp)],
+        LocateState::Checking
+    );
+    let mut rows = vec![form::row(
+        fl!("agente-2"),
+        ui::picker::picker(titles, Some(selected), move |index| {
+            Message::AcpAgent(ids[index].clone())
+        }),
+    )];
+    if state.acp_agent == engine::agent::acp::command::CUSTOM
+        || engine::agent::acp::command::preset(&state.acp_agent).is_none()
+    {
+        rows.push(form::styled_row(
+            form::label_text(fl!("acp-command-label")).font(cosmic::font::mono()),
+            form::field(
+                fl!("acp-command-placeholder"),
+                state.acp_command.as_str(),
+                true,
+                Message::AcpCommand,
+            ),
+        ));
+    }
+    rows.push(form::row(fl!("acp-status-label"), status));
+    rows.push(form::full_row(
+        Row::new()
+            .push(Space::new().width(Length::Fill))
+            .push(ui::button::push(
+                fl!("verifica"),
+                (!checking).then_some(Message::Verify(AgentKind::Acp)),
+            )),
+    ));
+    form::section(rows)
 }
 
 /// One engine's section (AgentEngineSection,
@@ -934,6 +1071,73 @@ pub fn abbreviate_with_tilde(path: &Path, home: &str) -> String {
 mod tests {
     use super::*;
 
+    /// Choosing the other-agent engine and one of its agents persists both,
+    /// and a typed command is stored trimmed, an empty one as absent.
+    #[test]
+    fn the_other_agent_choice_and_command_persist() {
+        let mut settings = Settings::default();
+        stage(&Message::Engine(AgentKind::Acp), &mut settings);
+        stage(&Message::AcpAgent("custom".into()), &mut settings);
+        stage(
+            &Message::AcpCommand("  my-agent --acp  ".into()),
+            &mut settings,
+        );
+        assert_eq!(settings.agent_engine, "acp");
+        assert_eq!(settings.agent_kind(), AgentKind::Acp);
+        assert_eq!(settings.acp_agent, "custom");
+        assert_eq!(settings.acp_command.as_deref(), Some("my-agent --acp"));
+        stage(&Message::AcpCommand("   ".into()), &mut settings);
+        assert_eq!(settings.acp_command, None);
+        assert!(persists(&Message::AcpAgent("gemini".into())));
+        assert!(persists(&Message::AcpCommand(String::new())));
+        assert!(!persists(&Message::AcpChecked(Err("x".into()))));
+    }
+
+    /// A check that finds nothing shows the reason; changing the command
+    /// clears a verdict that no longer applies; a found agent clears the
+    /// reason.
+    #[test]
+    fn the_other_agent_row_shows_why_it_cannot_start() {
+        let slot = engine_index(AgentKind::Acp);
+        let mut state = SettingsState::new(&Settings::default());
+        state.update(&Message::AcpChecked(Err(
+            "Gemini CLI is not installed.".into()
+        )));
+        assert_eq!(state.locate[slot], LocateState::Missing);
+        assert_eq!(
+            state.acp_note.as_deref(),
+            Some("Gemini CLI is not installed.")
+        );
+        state.update(&Message::AcpCommand("other".into()));
+        assert_eq!(state.locate[slot], LocateState::Unknown);
+        assert_eq!(state.acp_note, None);
+        state.update(&Message::AcpAgent("gemini".into()));
+        assert_eq!(state.locate[slot], LocateState::Checking);
+        state.update(&Message::AcpChecked(Ok(AgentPath {
+            path: "/usr/bin/gemini".into(),
+            version: "--experimental-acp".into(),
+        })));
+        assert_eq!(
+            state.locate[slot],
+            LocateState::Found {
+                path: "/usr/bin/gemini".into(),
+                version: "--experimental-acp".into()
+            }
+        );
+        assert_eq!(state.acp_note, None);
+        // the seeded mirror reads the stored choice
+        let stored = Settings {
+            acp_agent: "codex-acp".into(),
+            acp_command: Some("x y".into()),
+            ..Settings::default()
+        };
+        let seeded = SettingsState::new(&stored);
+        assert_eq!(
+            (seeded.acp_agent.as_str(), seeded.acp_command.as_str()),
+            ("codex-acp", "x y")
+        );
+    }
+
     /// The window follows the content like upstream's Settings scene:
     /// each tab its own height, in upstream's order (Python shortest,
     /// Agent tallest), and the Agent tab shrinks when Codex drops the
@@ -969,8 +1173,18 @@ mod tests {
         assert!(!state.restricted_bash);
         assert!(state.streaming, "streaming defaults on (object ?? true)");
         assert!(state.isolates, "isolation defaults on (object ?? true)");
-        assert_eq!(state.custom_paths, [String::new(), String::new()]);
-        assert_eq!(state.locate, [LocateState::Unknown, LocateState::Unknown]);
+        assert_eq!(
+            state.custom_paths,
+            [String::new(), String::new(), String::new()]
+        );
+        assert_eq!(
+            state.locate,
+            [
+                LocateState::Unknown,
+                LocateState::Unknown,
+                LocateState::Unknown
+            ]
+        );
 
         let codex = Settings {
             agent_engine: "codex".into(),
@@ -999,11 +1213,19 @@ mod tests {
         assert!(!state.isolates);
         assert_eq!(
             state.custom_paths,
-            ["/opt/claude".to_string(), "~/.cargo/bin/codex".to_string()]
+            [
+                "/opt/claude".to_string(),
+                "~/.cargo/bin/codex".to_string(),
+                String::new()
+            ]
         );
         assert_eq!(
             state.models,
-            ["opus".to_string(), "gpt-5.2-codex".to_string()]
+            [
+                "opus".to_string(),
+                "gpt-5.2-codex".to_string(),
+                String::new()
+            ]
         );
         assert_eq!(state.printer_type, PrinterType::Resin);
         assert_eq!(state.printer_model, "P1S");
@@ -1246,7 +1468,14 @@ mod tests {
         let mut state = SettingsState::new(&Settings::default());
         state.update(&Message::Engine(AgentKind::Codex));
         state.update(&Message::Verify(AgentKind::Codex));
-        assert_eq!(state.locate, [LocateState::Unknown, LocateState::Checking]);
+        assert_eq!(
+            state.locate,
+            [
+                LocateState::Unknown,
+                LocateState::Checking,
+                LocateState::Unknown
+            ]
+        );
 
         state.update(&Message::Located(
             AgentKind::Codex,

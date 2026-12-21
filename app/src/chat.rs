@@ -146,6 +146,8 @@ impl ChatState {
             } => {
                 self.complete_tool(id, output, *is_error);
             }
+            // the window asks the question; the transcript has no row for it
+            EngineEvent::PermissionRequested(_) => {}
             EngineEvent::System { row } => {
                 self.append_row(Role::System, system_row_text(*row));
             }
@@ -397,7 +399,10 @@ impl ChatState {
                 auth,
                 exit_code,
             } => {
-                let text = if *auth {
+                // an ACP agent signs in its own way: its message says how, and
+                // there is no login command to open a terminal for
+                let signed_out = *auth && self.engine != AgentKind::Acp;
+                let text = if signed_out {
                     fl!(
                         "non-autenticato-apri-il-terminale-ed-esegui-per-effettuare-l-accesso",
                         agent = self.engine.display_name(),
@@ -434,7 +439,7 @@ impl ChatState {
                     } else {
                         None
                     },
-                    action: auth.then_some(Action::OpenTerminal),
+                    action: signed_out.then_some(Action::OpenTerminal),
                     attachments: Vec::new(),
                 });
             }
@@ -525,6 +530,7 @@ fn system_row_text(row: SystemRow) -> String {
         SystemRow::BusyFreshContext => fl!(
             "la-sessione-precedente-ancora-in-uso-da-un-altro-processo-il-contesto-della-conversazione-ripartito-ma-il-model-py-esistente-resta-la-base-del-lavoro"
         ),
+        SystemRow::AgentRestarted => fl!("acp-restarted"),
         SystemRow::MissingSession => fl!(
             "la-sessione-precedente-non-stata-trovata-il-contesto-della-conversazione-ripartito-ma-il-model-py-esistente-resta-la-base-del-lavoro"
         ),
@@ -994,6 +1000,27 @@ mod tests {
         state.apply_at(&started(), t0);
         state.apply_at(&success(""), t0);
         assert_eq!(state.messages.len(), 2);
+    }
+
+    /// An ACP agent that is not signed in gets its own message as the row's
+    /// detail under the plain error row, and no terminal button: there is no
+    /// login command to run for an agent the app knows nothing about.
+    #[test]
+    fn an_acp_auth_failure_shows_the_agents_message_without_a_terminal_button() {
+        let _lang = crate::localize::pin_en();
+        let mut state = ChatState::new(Vec::new());
+        state.engine = AgentKind::Acp;
+        state.apply_at(
+            &failed("Sign in with the agent's own CLI first.", true, None),
+            Instant::now(),
+        );
+        assert_eq!(row_text(&state), ["ACP agent ended with an error."]);
+        let row = &state.messages[0];
+        assert_eq!(row.action, None);
+        assert_eq!(
+            row.detail.as_deref(),
+            Some("Sign in with the agent's own CLI first.")
+        );
     }
 
     /// The auth failure row carries the login command text and the
