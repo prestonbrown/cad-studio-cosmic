@@ -530,6 +530,7 @@ fn system_row_text(row: SystemRow) -> String {
         SystemRow::BusyFreshContext => fl!(
             "la-sessione-precedente-ancora-in-uso-da-un-altro-processo-il-contesto-della-conversazione-ripartito-ma-il-model-py-esistente-resta-la-base-del-lavoro"
         ),
+        SystemRow::AgentRestarted => fl!("acp-restarted"),
         SystemRow::MissingSession => fl!(
             "la-sessione-precedente-non-stata-trovata-il-contesto-della-conversazione-ripartito-ma-il-model-py-esistente-resta-la-base-del-lavoro"
         ),

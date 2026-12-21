@@ -465,3 +465,100 @@ async fn log_noise_on_stdout_does_not_disturb_the_turn() {
     let (events, _, _) = run("noise").await;
     assert!(matches!(outcome(&events), TurnOutcome::Success { text, .. } if text == "Hello"));
 }
+
+fn request(prompt: &str) -> TurnRequest {
+    TurnRequest {
+        prompt: prompt.into(),
+        references: Vec::new(),
+        images: Vec::new(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_keeps_one_agent_and_one_session_across_turns() {
+    let root = mk_project();
+    let log = root.join("received.jsonl");
+    let mut session =
+        Session::new(fake_settings("text", &log)).with_system_template("SYSTEM RULES");
+    let mut first = session.send(&root, &request("make a box"));
+    collect_until_finished(&mut first).await;
+    let first_pid = first.pid();
+    let mut second = session.send(&root, &request("now a lid"));
+    let events = collect_until_finished(&mut second).await;
+
+    assert!(
+        matches!(outcome(&events), TurnOutcome::Success { .. }),
+        "{events:?}"
+    );
+    assert_eq!(second.pid(), first_pid, "the agent process is kept");
+    let messages = received(&log);
+    assert_eq!(method_of(&messages, "initialize").len(), 1);
+    assert_eq!(method_of(&messages, "session/new").len(), 1);
+    let prompts = method_of(&messages, "session/prompt");
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(prompts[1]["params"]["sessionId"], "fake-session-1");
+    let text = prompts[1]["params"]["prompt"][0]["text"].as_str().unwrap();
+    assert!(text.starts_with("now a lid"), "{text}");
+    assert!(
+        !text.contains("SYSTEM RULES"),
+        "rules go with the first prompt only"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::System { .. })),
+        "nothing was restarted"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crashed_agent_is_replaced_and_the_chat_says_so() {
+    let root = mk_project();
+    let log = root.join("received.jsonl");
+    let mut session = Session::new(fake_settings("crashlater", &log));
+    let mut first = session.send(&root, &request("one"));
+    let events = collect_until_finished(&mut first).await;
+    assert!(
+        matches!(outcome(&events), TurnOutcome::Success { .. }),
+        "{events:?}"
+    );
+    // the fake exits right after answering the first prompt's turn
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut second = session.send(&root, &request("two"));
+    let events = collect_until_finished(&mut second).await;
+    assert!(
+        events.contains(&EngineEvent::System {
+            row: engine::agent::session::SystemRow::AgentRestarted
+        }),
+        "{events:?}"
+    );
+    assert!(
+        matches!(outcome(&events), TurnOutcome::Success { .. }),
+        "{events:?}"
+    );
+    assert_eq!(method_of(&received(&log), "initialize").len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn changing_the_agent_command_replaces_the_process_and_says_so() {
+    let root = mk_project();
+    let log = root.join("received.jsonl");
+    let file = root.join("settings.json");
+    fake_settings("text", &log).save(&file).unwrap();
+    let mut session = Session::new(Settings::default()).with_settings_file(file.clone());
+    let mut first = session.send(&root, &request("one"));
+    collect_until_finished(&mut first).await;
+    let first_pid = first.pid();
+    let other = root.join("other.jsonl");
+    fake_settings("text", &other).save(&file).unwrap();
+    let mut second = session.send(&root, &request("two"));
+    let events = collect_until_finished(&mut second).await;
+    assert!(
+        events.contains(&EngineEvent::System {
+            row: engine::agent::session::SystemRow::AgentRestarted
+        }),
+        "{events:?}"
+    );
+    assert_ne!(second.pid(), first_pid);
+    assert_eq!(method_of(&received(&other), "initialize").len(), 1);
+}

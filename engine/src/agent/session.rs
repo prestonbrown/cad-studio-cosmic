@@ -129,6 +129,8 @@ pub enum SystemRow {
     BusyFreshContext,
     /// The stored session is gone; the turn restarted fresh.
     MissingSession,
+    /// The ACP agent's process was replaced, so it may not remember the chat.
+    AgentRestarted,
 }
 
 /// One event of a running turn, in arrival order. Rows are identified by ids
@@ -320,6 +322,9 @@ pub struct Session {
     /// Idle compaction state, shared by every clone of this session.
     compactor: Arc<Compactor>,
     compact_policy: CompactPolicy,
+    /// The ACP agent this session keeps running between turns, shared by
+    /// every clone.
+    acp: Arc<Mutex<acp::run::Slot>>,
 }
 
 impl Session {
@@ -331,6 +336,7 @@ impl Session {
             retry_delay: RETRY_DELAY,
             compactor: Arc::default(),
             compact_policy: CompactPolicy::default(),
+            acp: Arc::default(),
         }
     }
 
@@ -411,6 +417,7 @@ impl Session {
             retry_delay: self.retry_delay,
             compactor: Arc::clone(&self.compactor),
             compact_policy: self.compact_policy,
+            acp: Arc::clone(&self.acp),
             events: events_tx,
             cancel: cancel_rx,
             answers: answers_rx,
@@ -462,6 +469,7 @@ struct TurnCtx {
     retry_delay: Duration,
     compactor: Arc<Compactor>,
     compact_policy: CompactPolicy,
+    acp: Arc<Mutex<acp::run::Slot>>,
     events: mpsc::Sender<EngineEvent>,
     cancel: watch::Receiver<bool>,
     answers: mpsc::Receiver<PermissionAnswer>,
@@ -833,7 +841,9 @@ async fn run_acp_attempt(
     let env = command_env();
     let mut metadata = driver.metadata;
     let root = ctx.root.clone();
+    let mut slot = std::mem::take(&mut *ctx.acp.lock().unwrap_or_else(|e| e.into_inner()));
     let result = acp::run::run(
+        &mut slot,
         acp::run::AcpTurn {
             root: &ctx.root,
             argv: &argv,
@@ -856,6 +866,7 @@ async fn run_acp_attempt(
         },
     )
     .await;
+    *ctx.acp.lock().unwrap_or_else(|e| e.into_inner()) = slot;
     Attempt {
         outcome: result.outcome,
         turn_result: None,

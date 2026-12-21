@@ -5,7 +5,7 @@ stdio and plays one scripted scenario. It never contacts a network or model.
 Usage: fake_acp.py SCENARIO [--log FILE]
   --log FILE  every JSON message received is appended to FILE, one per line.
 
-Scenarios: text, tools, permission, cancel, crash, refuse, authreq, load,
+Scenarios: crashlater (text, then exit after the first prompt), text, tools, permission, cancel, crash, refuse, authreq, load,
            noise, fsprobe, maxtokens
 """
 import json
@@ -82,10 +82,12 @@ while True:
                 "code": -32002, "message": "Session not found"}})
     elif method == "session/prompt":
         sid = msg["params"]["sessionId"]
-        if scenario in ("text", "load", "noise"):
+        if scenario in ("text", "load", "noise", "crashlater"):
             chunk(sid, "Hel")
             chunk(sid, "lo")
             send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+            if scenario == "crashlater":
+                sys.exit(0)
         elif scenario == "tools":
             update(sid, {"sessionUpdate": "agent_thought_chunk",
                          "content": {"type": "text", "text": "thinking"}})

@@ -16,7 +16,9 @@ use tokio::sync::{mpsc, watch};
 
 use crate::agent::acp::rpc::{self, Incoming, METHOD_NOT_FOUND, RpcError, RpcId};
 use crate::agent::acp::translate::{UpdateTranslator, permission_request};
-use crate::agent::session::{EngineEvent, PermissionAnswer, TurnOutcome, is_authentication_error};
+use crate::agent::session::{
+    EngineEvent, PermissionAnswer, SystemRow, TurnOutcome, is_authentication_error,
+};
 use crate::processes::{Line, RunningProcess, spawn_streaming_piped};
 
 /// How long a cancelled prompt may take to answer before the process is
@@ -52,6 +54,32 @@ pub struct AcpTurn<'a> {
     pub log: Option<std::fs::File>,
 }
 
+/// A running agent and the conversation open in it.
+struct Connection {
+    proc: RunningProcess,
+    stdin: ChildStdin,
+    next_id: i64,
+    session_id: String,
+    can_load: bool,
+    /// What the process was started with; a different launch needs a new one.
+    key: String,
+}
+
+/// The agent a chat keeps between turns.
+#[derive(Default)]
+pub struct Slot {
+    conn: Option<Connection>,
+    /// A process that was running is gone: the next turn says so.
+    lost: bool,
+}
+
+impl Slot {
+    /// Whether an agent process is being kept.
+    pub fn is_open(&self) -> bool {
+        self.conn.is_some()
+    }
+}
+
 /// How the turn ended, and the session it ran in.
 pub struct AcpResult {
     pub outcome: TurnOutcome,
@@ -79,24 +107,67 @@ enum Step {
 
 /// Run one turn. `save_session` is called with each session id the moment it
 /// is known.
-pub async fn run(mut turn: AcpTurn<'_>, mut save_session: impl FnMut(&str)) -> AcpResult {
-    let (mut proc, mut stdin) = match spawn_streaming_piped(turn.argv, turn.root, turn.env) {
-        Ok(spawned) => spawned,
-        Err(error) => {
-            return AcpResult {
-                outcome: TurnOutcome::StartFailed {
-                    error: error.to_string(),
-                },
-                session_id: None,
-                stderr: String::new(),
-            };
+pub async fn run(
+    slot: &mut Slot,
+    mut turn: AcpTurn<'_>,
+    mut save_session: impl FnMut(&str),
+) -> AcpResult {
+    let key = format!("{}\u{0}{}", turn.argv.join("\u{1}"), turn.root.display());
+    let mut reused = None;
+    if let Some(mut conn) = slot.conn.take() {
+        // a receiver that already has the exit status must not be polled again
+        let exited = !matches!(
+            conn.proc.exit_status.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        );
+        slot.lost = true;
+        if exited {
+            drop(conn);
+        } else if conn.key == key {
+            slot.lost = false;
+            reused = Some(conn);
+        } else {
+            end_connection(conn).await;
         }
+    }
+    if reused.is_none() && std::mem::take(&mut slot.lost) {
+        let _ = turn
+            .events
+            .send(EngineEvent::System {
+                row: SystemRow::AgentRestarted,
+            })
+            .await;
+    }
+    let resumed = reused.is_some();
+    let (mut proc, mut stdin, mut next_id, mut session_id, mut can_load) = match reused {
+        Some(conn) => {
+            let Connection {
+                mut proc,
+                stdin,
+                next_id,
+                session_id,
+                can_load,
+                ..
+            } = conn;
+            // anything the agent said between turns belongs to no prompt
+            while proc.lines.try_recv().is_ok() {}
+            (proc, stdin, next_id, Some(session_id), can_load)
+        }
+        None => match spawn_streaming_piped(turn.argv, turn.root, turn.env) {
+            Ok((proc, stdin)) => (proc, stdin, 1, None, false),
+            Err(error) => {
+                return AcpResult {
+                    outcome: TurnOutcome::StartFailed {
+                        error: error.to_string(),
+                    },
+                    session_id: None,
+                    stderr: String::new(),
+                };
+            }
+        },
     };
     *turn.pid.lock().unwrap_or_else(|e| e.into_inner()) = Some(proc.pid);
 
-    let mut next_id: i64 = 1;
-    let mut session_id: Option<String> = None;
-    let mut can_load = false;
     let mut translator = UpdateTranslator::default();
     // permission request id → the agent's rpc id
     let mut pending: HashMap<String, RpcId> = HashMap::new();
@@ -105,22 +176,51 @@ pub async fn run(mut turn: AcpTurn<'_>, mut save_session: impl FnMut(&str)) -> A
     let mut grace: Option<tokio::time::Instant> = None;
     let mut outcome: Option<TurnOutcome> = None;
     let mut failure: Option<(String, bool)> = None;
+    // the process is still fit for another prompt
+    let mut healthy = true;
 
-    let init = rpc::request(
-        next_id,
-        "initialize",
-        json!({
-            "protocolVersion": PROTOCOL_VERSION,
-            "clientCapabilities": {},
-            "clientInfo": {"name": "cad-studio", "title": "CAD Studio", "version": env!("CARGO_PKG_VERSION")},
-        }),
-    );
-    let mut phase = Phase::Initializing(next_id);
-    next_id += 1;
-    let mut alive = send(&mut stdin, &mut turn.log, &init).await;
-    if *turn.cancel.borrow() {
-        cancel_requested = true;
-        proc.interrupt();
+    let mut alive = true;
+    let mut phase;
+    if resumed {
+        let sid = session_id.clone().unwrap_or_default();
+        let _ = turn
+            .events
+            .send(EngineEvent::Started {
+                session_id: Some(sid.clone()),
+            })
+            .await;
+        phase = Phase::Prompting(next_id);
+        let line = rpc::request(
+            next_id,
+            "session/prompt",
+            json!({"sessionId": sid, "prompt": prompt_blocks(&turn, false)}),
+        );
+        next_id += 1;
+        alive = send(&mut stdin, &mut turn.log, &line).await;
+        if *turn.cancel.borrow() {
+            // the stop came before the prompt could go
+            healthy = false;
+            cancel_requested = true;
+            proc.interrupt();
+        }
+    } else {
+        let init = rpc::request(
+            next_id,
+            "initialize",
+            json!({
+                "protocolVersion": PROTOCOL_VERSION,
+                "clientCapabilities": {},
+                "clientInfo": {"name": "cad-studio", "title": "CAD Studio", "version": env!("CARGO_PKG_VERSION")},
+            }),
+        );
+        phase = Phase::Initializing(next_id);
+        next_id += 1;
+        alive = send(&mut stdin, &mut turn.log, &init).await;
+        if *turn.cancel.borrow() {
+            healthy = false;
+            cancel_requested = true;
+            proc.interrupt();
+        }
     }
 
     while alive {
@@ -137,10 +237,17 @@ pub async fn run(mut turn: AcpTurn<'_>, mut save_session: impl FnMut(&str)) -> A
             Step::CancelClosed => cancel_alive = false,
             Step::Grace => {
                 grace = None;
+                healthy = false;
                 proc.interrupt();
             }
             Step::Cancel => {
-                if !*turn.cancel.borrow_and_update() || cancel_requested {
+                if !*turn.cancel.borrow_and_update() {
+                    continue;
+                }
+                if cancel_requested {
+                    // a second Stop: the agent had its chance
+                    healthy = false;
+                    proc.kill();
                     continue;
                 }
                 cancel_requested = true;
@@ -157,7 +264,10 @@ pub async fn run(mut turn: AcpTurn<'_>, mut save_session: impl FnMut(&str)) -> A
                         }
                         grace = Some(tokio::time::Instant::now() + CANCEL_GRACE);
                     }
-                    _ => proc.interrupt(),
+                    _ => {
+                        healthy = false;
+                        proc.interrupt();
+                    }
                 }
             }
             Step::Answer(None) => {}
@@ -313,30 +423,23 @@ pub async fn run(mut turn: AcpTurn<'_>, mut save_session: impl FnMut(&str)) -> A
         }
     }
 
-    // a finished or broken conversation: close the agent's input and reap it
-    drop(stdin);
-    let RunningProcess {
-        exit_status,
-        stderr_text,
-        ..
-    } = proc;
-    let status = match tokio::time::timeout(EXIT_GRACE, exit_status).await {
-        Ok(Ok(status)) => Some(status),
-        _ => {
-            crate::processes::terminate_pid(
-                turn.pid
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .unwrap_or(0),
-            );
-            None
-        }
+    let kept = healthy && alive && failure.is_none() && outcome.is_some() && session_id.is_some();
+    let sid = session_id.clone();
+    let (status, stderr) = if kept {
+        slot.conn = Some(Connection {
+            proc,
+            stdin,
+            next_id,
+            session_id: sid.clone().unwrap_or_default(),
+            can_load,
+            key,
+        });
+        (None, String::new())
+    } else {
+        // a broken or interrupted conversation: reap the agent
+        slot.lost = resumed || sid.is_some();
+        reap(proc, stdin).await
     };
-    let stderr = tokio::time::timeout(EXIT_GRACE, stderr_text)
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .unwrap_or_default();
 
     let outcome = if cancel_requested || *turn.cancel.borrow() {
         TurnOutcome::Cancelled
@@ -374,6 +477,37 @@ pub async fn run(mut turn: AcpTurn<'_>, mut save_session: impl FnMut(&str)) -> A
         session_id,
         stderr,
     }
+}
+
+/// Close the agent's input and wait for it, then end it if it lingers.
+async fn reap(
+    proc: RunningProcess,
+    stdin: ChildStdin,
+) -> (Option<std::process::ExitStatus>, String) {
+    drop(stdin);
+    let RunningProcess {
+        pid,
+        exit_status,
+        stderr_text,
+        ..
+    } = proc;
+    let status = match tokio::time::timeout(EXIT_GRACE, exit_status).await {
+        Ok(Ok(status)) => Some(status),
+        _ => {
+            crate::processes::terminate_pid(pid);
+            None
+        }
+    };
+    let stderr = tokio::time::timeout(EXIT_GRACE, stderr_text)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+    (status, stderr)
+}
+
+async fn end_connection(conn: Connection) {
+    reap(conn.proc, conn.stdin).await;
 }
 
 async fn sleep_until(at: Option<tokio::time::Instant>) {

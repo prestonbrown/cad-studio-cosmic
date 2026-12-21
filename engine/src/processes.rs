@@ -82,6 +82,11 @@ impl RunningProcess {
             }
         });
     }
+
+    /// SIGKILL now: the end for a child that ignored an interrupt.
+    pub fn kill(&self) {
+        let _ = host::signal(self.pid, "-KILL", self.pid_space);
+    }
 }
 
 /// Spawn `argv` (program first) in `cwd`, streaming stdout and stderr as

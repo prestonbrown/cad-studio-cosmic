@@ -395,3 +395,4 @@ acp-command-placeholder = my-agent --acp
 acp-status-label = Status
 acp-permission-title = Der Agent bittet um Erlaubnis
 acp-permission-waiting = Der Durchlauf wartet auf Ihre Antwort.
+acp-restarted = Der Agent wurde neu gestartet und erinnert sich möglicherweise nicht an diesen Chat.
