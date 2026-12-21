@@ -325,6 +325,7 @@ pub struct Session {
     /// The ACP agent this session keeps running between turns, shared by
     /// every clone.
     acp: Arc<Mutex<acp::run::Slot>>,
+    acp_handshake: Duration,
 }
 
 impl Session {
@@ -337,7 +338,15 @@ impl Session {
             compactor: Arc::default(),
             compact_policy: CompactPolicy::default(),
             acp: Arc::default(),
+            acp_handshake: acp::run::HANDSHAKE_TIMEOUT,
         }
+    }
+
+    /// How long an ACP agent may take to start and open its session; the
+    /// test seam for a silent agent.
+    pub fn with_acp_handshake_timeout(mut self, limit: Duration) -> Self {
+        self.acp_handshake = limit;
+        self
     }
 
     /// Sets when idle sessions are compacted (production default:
@@ -418,6 +427,7 @@ impl Session {
             compactor: Arc::clone(&self.compactor),
             compact_policy: self.compact_policy,
             acp: Arc::clone(&self.acp),
+            acp_handshake: self.acp_handshake,
             events: events_tx,
             cancel: cancel_rx,
             answers: answers_rx,
@@ -470,6 +480,7 @@ struct TurnCtx {
     compactor: Arc<Compactor>,
     compact_policy: CompactPolicy,
     acp: Arc<Mutex<acp::run::Slot>>,
+    acp_handshake: Duration,
     events: mpsc::Sender<EngineEvent>,
     cancel: watch::Receiver<bool>,
     answers: mpsc::Receiver<PermissionAnswer>,
@@ -857,6 +868,7 @@ async fn run_acp_attempt(
             cancel: &mut ctx.cancel,
             answers: &mut ctx.answers,
             pid: &ctx.pid,
+            handshake_timeout: ctx.acp_handshake,
             log: open_log(&ctx.root),
         },
         |session_id| {

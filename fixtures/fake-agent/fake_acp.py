@@ -5,7 +5,7 @@ stdio and plays one scripted scenario. It never contacts a network or model.
 Usage: fake_acp.py SCENARIO [--log FILE]
   --log FILE  every JSON message received is appended to FILE, one per line.
 
-Scenarios: ignorecancel, permafter, badversion, crashlater (text, then exit after the first prompt), text, tools, permission, cancel, crash, refuse, authreq, load,
+Scenarios: silent (never answers initialize), ignorecancel, permafter, badversion, crashlater (text, then exit after the first prompt), text, tools, permission, cancel, crash, refuse, authreq, load,
            noise, fsprobe, maxtokens
 """
 import json
@@ -57,6 +57,9 @@ while True:
     msg = read()
     method = msg.get("method")
     rid = msg.get("id")
+    if method == "initialize" and scenario == "silent":
+        while True:
+            time.sleep(60)
     if method == "initialize":
         if scenario == "noise":
             sys.stdout.write("starting up, not json\n")

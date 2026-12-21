@@ -418,3 +418,36 @@ fn a_request_that_says_nothing_still_says_so_and_lists_the_files_it_names() {
     assert_eq!(located.title, "Change files");
     assert_eq!(located.detail, "/p/model.py\n/p/b.py");
 }
+
+#[test]
+fn a_gemini_that_never_answers_help_ends_with_a_plain_message_and_is_killed() {
+    let temp = tempfile::tempdir().unwrap();
+    let program = temp.path().join("gemini");
+    let started = temp.path().join("started");
+    std::fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\n: > {}\nwhile :; do :; done\n",
+            started.display()
+        ),
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&program).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+    std::fs::set_permissions(&program, perms).unwrap();
+    let env =
+        std::collections::HashMap::from([("PATH".to_string(), temp.path().display().to_string())]);
+    let began = std::time::Instant::now();
+    let error = command::resolve_with(
+        &settings_with("gemini", None),
+        &env,
+        std::time::Duration::from_millis(400),
+    )
+    .unwrap_err();
+    assert!(started.exists(), "the probe did run");
+    assert!(began.elapsed() < std::time::Duration::from_secs(5));
+    assert_eq!(
+        error.0,
+        "Gemini CLI did not answer \"gemini --help\" within 1 second."
+    );
+}

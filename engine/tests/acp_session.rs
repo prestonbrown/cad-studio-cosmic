@@ -701,3 +701,26 @@ async fn an_agent_speaking_another_protocol_version_fails_with_a_sentence() {
         other => panic!("{other:?}"),
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_that_never_answers_the_handshake_fails_with_a_plain_message() {
+    let root = mk_project();
+    let log = root.join("received.jsonl");
+    let mut session = Session::new(fake_settings("silent", &log))
+        .with_acp_handshake_timeout(Duration::from_millis(500));
+    let started = std::time::Instant::now();
+    let mut handle = session.send(&root, &request("hello"));
+    let events = collect_until_finished(&mut handle).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(6),
+        "{:?}",
+        started.elapsed()
+    );
+    match outcome(&events) {
+        TurnOutcome::Failed { error, auth, .. } => {
+            assert_eq!(error, "python3 did not finish starting within 1 second.");
+            assert!(!auth);
+        }
+        other => panic!("{other:?}"),
+    }
+}

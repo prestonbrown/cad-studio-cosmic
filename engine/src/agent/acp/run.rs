@@ -28,6 +28,9 @@ const CANCEL_GRACE: Duration = Duration::from_secs(5);
 /// How long the agent gets to exit after its input closes.
 const EXIT_GRACE: Duration = Duration::from_secs(2);
 
+/// How long an agent gets to start and open its session.
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// The protocol version this client speaks.
 const PROTOCOL_VERSION: i64 = 1;
 
@@ -51,6 +54,8 @@ pub struct AcpTurn<'a> {
     pub cancel: &'a mut watch::Receiver<bool>,
     pub answers: &'a mut mpsc::Receiver<PermissionAnswer>,
     pub pid: &'a Mutex<Option<u32>>,
+    /// How long `initialize` and `session/new` may take together.
+    pub handshake_timeout: Duration,
     pub log: Option<std::fs::File>,
 }
 
@@ -103,6 +108,7 @@ enum Step {
     CancelClosed,
     Answer(Option<PermissionAnswer>),
     Grace,
+    Handshake,
 }
 
 /// Run one turn. `save_session` is called with each session id the moment it
@@ -180,6 +186,7 @@ pub async fn run(
     let mut healthy = true;
 
     let mut alive = true;
+    let mut handshake: Option<tokio::time::Instant> = None;
     let mut phase;
     if resumed {
         let sid = session_id.clone().unwrap_or_default();
@@ -214,6 +221,7 @@ pub async fn run(
             }),
         );
         phase = Phase::Initializing(next_id);
+        handshake = Some(tokio::time::Instant::now() + turn.handshake_timeout);
         next_id += 1;
         alive = send(&mut stdin, &mut turn.log, &init).await;
         if *turn.cancel.borrow() {
@@ -232,9 +240,23 @@ pub async fn run(
             },
             answer = turn.answers.recv(), if !pending.is_empty() => Step::Answer(answer),
             _ = sleep_until(grace), if grace.is_some() => Step::Grace,
+            _ = sleep_until(handshake), if handshake.is_some() => Step::Handshake,
         };
         match step {
             Step::CancelClosed => cancel_alive = false,
+            Step::Handshake => {
+                let secs = turn.handshake_timeout.as_secs().max(1);
+                let unit = if secs == 1 { "second" } else { "seconds" };
+                failure = Some((
+                    format!(
+                        "{} did not finish starting within {secs} {unit}.",
+                        turn.agent_name
+                    ),
+                    false,
+                ));
+                healthy = false;
+                break;
+            }
             Step::Grace => {
                 grace = None;
                 healthy = false;
@@ -381,6 +403,7 @@ pub async fn run(
                                     })
                                     .await;
                                 phase = Phase::Prompting(next_id);
+                                handshake = None;
                                 to_send.push((
                                     "session/prompt".to_string(),
                                     json!({

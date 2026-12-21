@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::agent::locator;
 use crate::settings::Settings;
@@ -81,6 +82,18 @@ pub fn resolve_in(
     settings: &Settings,
     env: &HashMap<String, String>,
 ) -> Result<Vec<String>, Unavailable> {
+    resolve_with(settings, env, HELP_TIMEOUT)
+}
+
+/// How long `<agent> --help` may take.
+const HELP_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// [`resolve_in`] with a chosen limit for the `--help` probe.
+pub fn resolve_with(
+    settings: &Settings,
+    env: &HashMap<String, String>,
+    help_timeout: Duration,
+) -> Result<Vec<String>, Unavailable> {
     let (argv, install) = match preset(&settings.acp_agent) {
         Some(preset) => (
             preset.argv.iter().map(|part| part.to_string()).collect(),
@@ -109,9 +122,18 @@ pub fn resolve_in(
             resolved.extend(rest.iter().cloned());
             if let Some(legacy) = preset(&settings.acp_agent).and_then(|p| p.legacy_flag)
                 && let Some(flag) = resolved.last().cloned()
-                && !help_mentions(&path, &flag, env)
             {
-                *resolved.last_mut().expect("not empty") = legacy.to_string();
+                match help_mentions(&path, &flag, env, help_timeout) {
+                    Some(true) => {}
+                    Some(false) => *resolved.last_mut().expect("not empty") = legacy.to_string(),
+                    None => {
+                        let secs = help_timeout.as_secs().max(1);
+                        let unit = if secs == 1 { "second" } else { "seconds" };
+                        return Err(Unavailable(format!(
+                            "{name} did not answer \"{program} --help\" within {secs} {unit}."
+                        )));
+                    }
+                }
             }
             Ok(resolved)
         }
@@ -124,18 +146,40 @@ pub fn resolve_in(
     }
 }
 
-/// Whether `program --help` lists `flag`.
-fn help_mentions(program: &Path, flag: &str, env: &HashMap<String, String>) -> bool {
-    crate::host::HostCommand::new(program)
+/// Whether `program --help` lists `flag`; `None` when it does not finish in
+/// `limit`, in which case the process is killed.
+fn help_mentions(
+    program: &Path,
+    flag: &str,
+    env: &HashMap<String, String>,
+    limit: Duration,
+) -> Option<bool> {
+    use std::process::Stdio;
+    let mut command = crate::host::HostCommand::new(program)
         .arg("--help")
         .envs(env)
-        .into_std()
-        .output()
-        .map(|out| {
+        .into_std();
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = command.spawn().ok()?;
+    let pid = child.id();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output());
+    });
+    match rx.recv_timeout(limit) {
+        Ok(Ok(out)) => Some(
             String::from_utf8_lossy(&out.stdout).contains(flag)
-                || String::from_utf8_lossy(&out.stderr).contains(flag)
-        })
-        .unwrap_or(false)
+                || String::from_utf8_lossy(&out.stderr).contains(flag),
+        ),
+        Ok(Err(_)) => Some(false),
+        Err(_) => {
+            let _ = crate::host::signal(pid, "-KILL", crate::host::PidSpace::Local);
+            None
+        }
+    }
 }
 
 /// The program as an executable file: a path as given (`~` expanded), else
