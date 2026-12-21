@@ -795,9 +795,12 @@ fn acp_section(state: &SettingsState) -> Element<'_, Message> {
     let titles = choices.iter().map(|(_, title)| title.clone()).collect();
     let ids: Vec<String> = choices.into_iter().map(|(id, _)| id).collect();
     let status: Element<'_, Message> = match &state.locate[engine_index(AgentKind::Acp)] {
-        LocateState::Found { path, version } => {
-            path_text(format!("{} {version}", path.display()).trim_end().to_string()).into()
-        }
+        LocateState::Found { path, version } => path_text(
+            format!("{} {version}", path.display())
+                .trim_end()
+                .to_string(),
+        )
+        .into(),
         LocateState::Checking => cosmic::widget::progress_bar::indeterminate_circular()
             .size(16.0)
             .into(),
@@ -1075,7 +1078,10 @@ mod tests {
         let mut settings = Settings::default();
         stage(&Message::Engine(AgentKind::Acp), &mut settings);
         stage(&Message::AcpAgent("custom".into()), &mut settings);
-        stage(&Message::AcpCommand("  my-agent --acp  ".into()), &mut settings);
+        stage(
+            &Message::AcpCommand("  my-agent --acp  ".into()),
+            &mut settings,
+        );
         assert_eq!(settings.agent_engine, "acp");
         assert_eq!(settings.agent_kind(), AgentKind::Acp);
         assert_eq!(settings.acp_agent, "custom");
@@ -1094,9 +1100,14 @@ mod tests {
     fn the_other_agent_row_shows_why_it_cannot_start() {
         let slot = engine_index(AgentKind::Acp);
         let mut state = SettingsState::new(&Settings::default());
-        state.update(&Message::AcpChecked(Err("Gemini CLI is not installed.".into())));
+        state.update(&Message::AcpChecked(Err(
+            "Gemini CLI is not installed.".into()
+        )));
         assert_eq!(state.locate[slot], LocateState::Missing);
-        assert_eq!(state.acp_note.as_deref(), Some("Gemini CLI is not installed."));
+        assert_eq!(
+            state.acp_note.as_deref(),
+            Some("Gemini CLI is not installed.")
+        );
         state.update(&Message::AcpCommand("other".into()));
         assert_eq!(state.locate[slot], LocateState::Unknown);
         assert_eq!(state.acp_note, None);
@@ -1121,9 +1132,11 @@ mod tests {
             ..Settings::default()
         };
         let seeded = SettingsState::new(&stored);
-        assert_eq!((seeded.acp_agent.as_str(), seeded.acp_command.as_str()), ("codex-acp", "x y"));
+        assert_eq!(
+            (seeded.acp_agent.as_str(), seeded.acp_command.as_str()),
+            ("codex-acp", "x y")
+        );
     }
-
 
     /// The window follows the content like upstream's Settings scene:
     /// each tab its own height, in upstream's order (Python shortest,

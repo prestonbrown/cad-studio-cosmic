@@ -17,7 +17,8 @@ fn chunk(text: &str) -> serde_json::Value {
 
 #[test]
 fn a_response_with_an_error_object_keeps_its_code_and_message() {
-    let parsed = rpc::parse_line(r#"{"jsonrpc":"2.0","id":4,"error":{"code":-32000,"message":"sign in"}}"#);
+    let parsed =
+        rpc::parse_line(r#"{"jsonrpc":"2.0","id":4,"error":{"code":-32000,"message":"sign in"}}"#);
     assert_eq!(
         parsed,
         Some(Incoming::Response {
@@ -59,11 +60,16 @@ fn log_noise_is_not_a_message() {
 #[test]
 fn outgoing_lines_end_in_a_newline_and_echo_the_request_id() {
     let line = rpc::response(&json!("a1"), json!({"ok": true}));
-    assert_eq!(line, "{\"id\":\"a1\",\"jsonrpc\":\"2.0\",\"result\":{\"ok\":true}}\n");
-    let line = rpc::request(7, "session/new", json!({}));
+    assert!(line.ends_with('\n') && line.matches('\n').count() == 1);
     assert_eq!(
-        line,
-        "{\"id\":7,\"jsonrpc\":\"2.0\",\"method\":\"session/new\",\"params\":{}}\n"
+        serde_json::from_str::<serde_json::Value>(&line).unwrap(),
+        json!({"jsonrpc": "2.0", "id": "a1", "result": {"ok": true}})
+    );
+    let line = rpc::request(7, "session/new", json!({}));
+    assert!(line.ends_with('\n') && line.matches('\n').count() == 1);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&line).unwrap(),
+        json!({"jsonrpc": "2.0", "id": 7, "method": "session/new", "params": {}})
     );
 }
 
@@ -78,11 +84,15 @@ fn message_chunks_accumulate_and_confirm_when_the_turn_finishes() {
     );
     assert_eq!(
         t.update(&chunk("lo")),
-        vec![EngineEvent::TextStreaming { text: "Hello".into() }]
+        vec![EngineEvent::TextStreaming {
+            text: "Hello".into()
+        }]
     );
     assert_eq!(
         t.finish(),
-        vec![EngineEvent::TextConfirmed { text: "Hello".into() }]
+        vec![EngineEvent::TextConfirmed {
+            text: "Hello".into()
+        }]
     );
     assert_eq!(t.last_text(), "Hello");
     assert!(t.finish().is_empty(), "nothing left to confirm");
@@ -96,7 +106,12 @@ fn a_tool_call_confirms_the_text_before_it_and_starts_the_next_message_fresh() {
         "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Read model.py",
         "kind": "read", "status": "pending"}));
     assert_eq!(events.len(), 2);
-    assert_eq!(events[0], EngineEvent::TextConfirmed { text: "Look. ".into() });
+    assert_eq!(
+        events[0],
+        EngineEvent::TextConfirmed {
+            text: "Look. ".into()
+        }
+    );
     match &events[1] {
         EngineEvent::ToolStarted { id, name, title } => {
             assert_eq!(id, "t1");
@@ -107,7 +122,9 @@ fn a_tool_call_confirms_the_text_before_it_and_starts_the_next_message_fresh() {
     }
     assert_eq!(
         t.update(&chunk("Done")),
-        vec![EngineEvent::TextStreaming { text: "Done".into() }]
+        vec![EngineEvent::TextStreaming {
+            text: "Done".into()
+        }]
     );
 }
 
@@ -116,9 +133,11 @@ fn a_tool_update_finishes_the_row_with_its_text_or_marks_it_failed() {
     let mut t = UpdateTranslator::default();
     t.update(&json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "kind": "read"}));
     assert!(
-        t.update(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1",
-                         "status": "in_progress"}))
-            .is_empty(),
+        t.update(
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1",
+                         "status": "in_progress"})
+        )
+        .is_empty(),
         "progress needs no event"
     );
     let done = t.update(&json!({
@@ -176,8 +195,16 @@ fn thinking_opens_once_and_closes_when_the_message_starts() {
 #[test]
 fn updates_the_chat_has_no_row_for_produce_no_events() {
     let mut t = UpdateTranslator::default();
-    for kind in ["plan", "available_commands_update", "usage_update", "mystery"] {
-        assert!(t.update(&json!({"sessionUpdate": kind})).is_empty(), "{kind}");
+    for kind in [
+        "plan",
+        "available_commands_update",
+        "usage_update",
+        "mystery",
+    ] {
+        assert!(
+            t.update(&json!({"sessionUpdate": kind})).is_empty(),
+            "{kind}"
+        );
     }
 }
 
@@ -201,9 +228,21 @@ fn a_permission_request_becomes_a_question_with_the_command_in_full() {
     assert_eq!(
         request.choices,
         vec![
-            PermissionChoice { id: "a".into(), label: "Allow once".into(), allows: true },
-            PermissionChoice { id: "b".into(), label: "Always".into(), allows: true },
-            PermissionChoice { id: "c".into(), label: "Reject".into(), allows: false },
+            PermissionChoice {
+                id: "a".into(),
+                label: "Allow once".into(),
+                allows: true
+            },
+            PermissionChoice {
+                id: "b".into(),
+                label: "Always".into(),
+                allows: true
+            },
+            PermissionChoice {
+                id: "c".into(),
+                label: "Reject".into(),
+                allows: false
+            },
         ]
     );
 }
@@ -242,10 +281,7 @@ fn settings_with(agent: &str, command: Option<&str>) -> Settings {
 #[test]
 fn a_custom_command_that_is_not_installed_says_so_plainly() {
     let env = std::collections::HashMap::from([("PATH".to_string(), "/nonexistent".to_string())]);
-    let result = command::resolve_in(
-        &settings_with("custom", Some("no-such-agent --acp")),
-        &env,
-    );
+    let result = command::resolve_in(&settings_with("custom", Some("no-such-agent --acp")), &env);
     assert_eq!(
         result,
         Err(Unavailable(
@@ -293,6 +329,9 @@ fn the_gemini_preset_runs_with_its_acp_flag_only() {
     let argv = command::resolve_in(&settings_with("gemini", None), &env).unwrap();
     assert_eq!(
         argv,
-        vec![program.display().to_string(), "--experimental-acp".to_string()]
+        vec![
+            program.display().to_string(),
+            "--experimental-acp".to_string()
+        ]
     );
 }

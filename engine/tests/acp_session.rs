@@ -69,10 +69,7 @@ fn received(log: &Path) -> Vec<Value> {
 }
 
 fn method_of<'a>(messages: &'a [Value], method: &str) -> Vec<&'a Value> {
-    messages
-        .iter()
-        .filter(|m| m["method"] == method)
-        .collect()
+    messages.iter().filter(|m| m["method"] == method).collect()
 }
 
 fn outcome(events: &[EngineEvent]) -> &TurnOutcome {
@@ -100,8 +97,12 @@ async fn streamed_text_arrives_as_one_message_and_the_turn_succeeds() {
                 session_id: Some("fake-session-1".into())
             },
             EngineEvent::TextStreaming { text: "Hel".into() },
-            EngineEvent::TextStreaming { text: "Hello".into() },
-            EngineEvent::TextConfirmed { text: "Hello".into() },
+            EngineEvent::TextStreaming {
+                text: "Hello".into()
+            },
+            EngineEvent::TextConfirmed {
+                text: "Hello".into()
+            },
             EngineEvent::TurnFinished(TurnOutcome::Success {
                 session_id: Some("fake-session-1".into()),
                 text: "Hello".into()
@@ -162,11 +163,18 @@ async fn thinking_and_tool_calls_become_chat_rows_in_order() {
     let finished: Vec<_> = events
         .iter()
         .filter_map(|event| match event {
-            EngineEvent::ToolFinished { id, output, is_error } => Some((id.as_str(), output.as_str(), *is_error)),
+            EngineEvent::ToolFinished {
+                id,
+                output,
+                is_error,
+            } => Some((id.as_str(), output.as_str(), *is_error)),
             _ => None,
         })
         .collect();
-    assert_eq!(finished, [("t1", "file body", false), ("t2", "exit 1", true)]);
+    assert_eq!(
+        finished,
+        [("t1", "file body", false), ("t2", "exit 1", true)]
+    );
     assert_eq!(
         outcome(&events),
         &TurnOutcome::Success {
@@ -374,7 +382,10 @@ async fn a_stored_session_is_loaded_and_its_replayed_history_stays_out_of_the_ch
     assert_eq!(load[0]["params"]["sessionId"], "known-session");
     let prompt = method_of(&messages, "session/prompt");
     let text = prompt[0]["params"]["prompt"][0]["text"].as_str().unwrap();
-    assert!(!text.contains("SYSTEM RULES"), "a loaded session already has them");
+    assert!(
+        !text.contains("SYSTEM RULES"),
+        "a loaded session already has them"
+    );
     assert_eq!(
         outcome(&events),
         &TurnOutcome::Success {

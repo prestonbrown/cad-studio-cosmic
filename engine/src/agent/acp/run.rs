@@ -186,11 +186,12 @@ pub async fn run(mut turn: AcpTurn<'_>, mut save_session: impl FnMut(&str)) -> A
                         // a loaded session replays its history first; the
                         // chat already holds it
                         let live = matches!(phase, Phase::Prompting(_));
-                        if method == "session/update" && live {
-                            if let Some(update) = params.get("update") {
-                                for event in translator.update(update) {
-                                    let _ = turn.events.send(event).await;
-                                }
+                        if method == "session/update"
+                            && live
+                            && let Some(update) = params.get("update")
+                        {
+                            for event in translator.update(update) {
+                                let _ = turn.events.send(event).await;
                             }
                         }
                     }
@@ -240,14 +241,21 @@ pub async fn run(mut turn: AcpTurn<'_>, mut save_session: impl FnMut(&str)) -> A
                                 let loading =
                                     can_load && turn.resume_sid.is_some() && session_id.is_none();
                                 let (method, mut params) = (
-                                    if loading { "session/load" } else { "session/new" },
+                                    if loading {
+                                        "session/load"
+                                    } else {
+                                        "session/new"
+                                    },
                                     json!({"cwd": turn.root, "mcpServers": []}),
                                 );
                                 if loading {
                                     params["sessionId"] = json!(turn.resume_sid);
                                     session_id = turn.resume_sid.map(str::to_string);
                                 }
-                                phase = Phase::Opening { id: next_id, loading };
+                                phase = Phase::Opening {
+                                    id: next_id,
+                                    loading,
+                                };
                                 to_send.push((method.to_string(), params));
                             }
                             Response::Opened { fresh } => {
@@ -316,7 +324,10 @@ pub async fn run(mut turn: AcpTurn<'_>, mut save_session: impl FnMut(&str)) -> A
         Ok(Ok(status)) => Some(status),
         _ => {
             crate::processes::terminate_pid(
-                turn.pid.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or(0),
+                turn.pid
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .unwrap_or(0),
             );
             None
         }
@@ -383,7 +394,11 @@ async fn send(stdin: &mut ChildStdin, log: &mut Option<std::fs::File>, line: &st
 /// The prompt's content blocks: the text, then a link per attachment.
 fn prompt_blocks(turn: &AcpTurn<'_>, fresh: bool) -> Value {
     let text = if fresh && !turn.system_prompt.trim().is_empty() {
-        format!("{}\n\n---\n\n{}", turn.system_prompt.trim_end(), turn.prompt)
+        format!(
+            "{}\n\n---\n\n{}",
+            turn.system_prompt.trim_end(),
+            turn.prompt
+        )
     } else {
         turn.prompt.to_string()
     };
@@ -414,12 +429,17 @@ enum Response {
     /// `initialize` is done: open the session.
     Open,
     /// The session is ready; `fresh` when it is new.
-    Opened { fresh: bool },
+    Opened {
+        fresh: bool,
+    },
     /// `session/load` was refused: open a new one.
     LoadFailed,
     /// The prompt answered with this stop reason.
     Stopped(String),
-    Failed { message: String, auth: bool },
+    Failed {
+        message: String,
+        auth: bool,
+    },
 }
 
 fn on_response(
@@ -436,7 +456,13 @@ fn on_response(
                 .unwrap_or(false);
             Response::Open
         }
-        (Phase::Opening { id: expected, loading }, Ok(value)) if *expected == id => {
+        (
+            Phase::Opening {
+                id: expected,
+                loading,
+            },
+            Ok(value),
+        ) if *expected == id => {
             if *loading {
                 Response::Opened { fresh: false }
             } else {
@@ -452,7 +478,13 @@ fn on_response(
                 }
             }
         }
-        (Phase::Opening { id: expected, loading: true }, Err(_)) if *expected == id => {
+        (
+            Phase::Opening {
+                id: expected,
+                loading: true,
+            },
+            Err(_),
+        ) if *expected == id => {
             let _ = ctx.resume_sid;
             Response::LoadFailed
         }
@@ -481,7 +513,11 @@ fn failed(error: RpcError) -> Response {
 }
 
 /// The turn outcome for a prompt's stop reason.
-fn stop_outcome(reason: &str, session_id: &Option<String>, translator: &UpdateTranslator) -> TurnOutcome {
+fn stop_outcome(
+    reason: &str,
+    session_id: &Option<String>,
+    translator: &UpdateTranslator,
+) -> TurnOutcome {
     match reason {
         "cancelled" => TurnOutcome::Cancelled,
         "refusal" => TurnOutcome::Failed {

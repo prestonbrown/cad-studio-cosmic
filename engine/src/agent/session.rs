@@ -72,10 +72,10 @@ use time::OffsetDateTime;
 use time::macros::format_description;
 use tokio::sync::{mpsc, watch};
 
+use crate::agent::acp;
 use crate::agent::claude::{
     PromptCtx, TurnRequest, build_args, build_prompt, environment_bullets, render_system_prompt,
 };
-use crate::agent::acp;
 use crate::agent::codex::{self, CodexTranslator};
 use crate::agent::compact::{CompactPolicy, Compactor, Job};
 use crate::agent::locator::{self, AgentKind, AgentPath};
@@ -820,7 +820,8 @@ async fn run_acp_attempt(
         }
     };
     let prompt = turn_prompt(ctx, settings);
-    let system_prompt = render_system_prompt(&ctx.system_template, &prompt_ctx(&ctx.root, settings));
+    let system_prompt =
+        render_system_prompt(&ctx.system_template, &prompt_ctx(&ctx.root, settings));
     let agent_name = acp::command::display_name(settings);
     let env = command_env();
     let mut metadata = driver.metadata;
@@ -1160,10 +1161,11 @@ impl TurnDriver {
                 }
                 // the session's size for idle compaction; an engine that
                 // reports none clears the previous turn's figure
-                self.metadata.session_context = result.context_tokens.map(|tokens| SessionContext {
-                    tokens,
-                    at: OffsetDateTime::now_utc(),
-                });
+                self.metadata.session_context =
+                    result.context_tokens.map(|tokens| SessionContext {
+                        tokens,
+                        at: OffsetDateTime::now_utc(),
+                    });
                 let _ = save_metadata(&self.root, &self.metadata);
                 self.state.turn_result = Some(result);
             }

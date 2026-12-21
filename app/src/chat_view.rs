@@ -1112,19 +1112,17 @@ fn input_bar<'a>(
 /// command or input in full, and one button per answer, the allowing ones
 /// on the accent face.
 fn permission_card(request: &PermissionRequest) -> Element<'_, Message> {
-    let mut body = Column::new()
-        .spacing(6)
-        .push(
-            Row::new()
-                .spacing(6)
-                .align_y(Alignment::Center)
-                .push(sf_icon(Symbol::PauseCircle, 13, Tone::Secondary))
-                .push(styled_text(
-                    fl!("acp-permission-title"),
-                    CAPTION,
-                    Tone::Secondary,
-                )),
-        );
+    let mut body = Column::new().spacing(6).push(
+        Row::new()
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .push(sf_icon(Symbol::PauseCircle, 13, Tone::Secondary))
+            .push(styled_text(
+                fl!("acp-permission-title"),
+                CAPTION,
+                Tone::Secondary,
+            )),
+    );
     if !request.title.is_empty() {
         body = body.push(styled_text(request.title.as_str(), CALLOUT, Tone::Primary));
     }

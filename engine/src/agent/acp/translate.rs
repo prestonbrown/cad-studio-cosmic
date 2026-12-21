@@ -142,7 +142,10 @@ fn text_of(block: Option<&Value>) -> Option<String> {
     if block.get("type").and_then(Value::as_str) != Some("text") {
         return None;
     }
-    block.get("text").and_then(Value::as_str).map(str::to_string)
+    block
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::to_string)
 }
 
 /// A finished tool call's output: its text content, one line per diff, else
