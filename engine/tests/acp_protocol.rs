@@ -316,16 +316,39 @@ fn a_preset_that_is_missing_names_its_install_step() {
     );
 }
 
-#[test]
-fn the_gemini_preset_runs_with_its_acp_flag_only() {
+/// A `gemini` stub whose `--help` prints `help`, on its own PATH.
+fn gemini_with_help(
+    help: &str,
+) -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    std::collections::HashMap<String, String>,
+) {
     let temp = tempfile::tempdir().unwrap();
-    let dir = temp.path().to_path_buf();
-    let program = dir.join("gemini");
-    std::fs::write(&program, "#!/bin/sh\n").unwrap();
+    let program = temp.path().join("gemini");
+    std::fs::write(&program, format!("#!/bin/sh\necho '{help}'\n")).unwrap();
     let mut perms = std::fs::metadata(&program).unwrap().permissions();
     std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
     std::fs::set_permissions(&program, perms).unwrap();
-    let env = std::collections::HashMap::from([("PATH".to_string(), dir.display().to_string())]);
+    let env =
+        std::collections::HashMap::from([("PATH".to_string(), temp.path().display().to_string())]);
+    (temp, program, env)
+}
+
+#[test]
+fn the_gemini_preset_uses_acp_when_help_lists_it() {
+    let (_temp, program, env) =
+        gemini_with_help("  --acp  Start in ACP mode  --experimental-acp  old");
+    let argv = command::resolve_in(&settings_with("gemini", None), &env).unwrap();
+    assert_eq!(
+        argv,
+        vec![program.display().to_string(), "--acp".to_string()]
+    );
+}
+
+#[test]
+fn the_gemini_preset_falls_back_to_the_experimental_flag_when_help_lacks_acp() {
+    let (_temp, program, env) = gemini_with_help("  --experimental-acp  Start in ACP mode");
     let argv = command::resolve_in(&settings_with("gemini", None), &env).unwrap();
     assert_eq!(
         argv,

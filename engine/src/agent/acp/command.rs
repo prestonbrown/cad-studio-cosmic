@@ -15,6 +15,9 @@ pub struct Preset {
     pub id: &'static str,
     pub label: &'static str,
     pub argv: &'static [&'static str],
+    /// An older spelling of the ACP flag: the last argument is swapped for it
+    /// when `--help` does not mention the current one.
+    pub legacy_flag: Option<&'static str>,
     /// What the user installs when the program is missing.
     pub install: &'static str,
 }
@@ -24,19 +27,22 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "gemini",
         label: "Gemini CLI",
-        argv: &["gemini", "--experimental-acp"],
+        argv: &["gemini", "--acp"],
+        legacy_flag: Some("--experimental-acp"),
         install: "Install it with npm install -g @google/gemini-cli",
     },
     Preset {
         id: "claude-acp",
         label: "Claude Code (ACP adapter)",
         argv: &["npx", "-y", "@agentclientprotocol/claude-agent-acp"],
+        legacy_flag: None,
         install: "Install Node.js, which provides npx",
     },
     Preset {
         id: "codex-acp",
         label: "Codex (ACP adapter)",
         argv: &["npx", "-y", "@agentclientprotocol/codex-acp"],
+        legacy_flag: None,
         install: "Install Node.js, which provides npx",
     },
 ];
@@ -101,6 +107,12 @@ pub fn resolve_in(
         Some(path) => {
             let mut resolved = vec![path.to_string_lossy().into_owned()];
             resolved.extend(rest.iter().cloned());
+            if let Some(legacy) = preset(&settings.acp_agent).and_then(|p| p.legacy_flag)
+                && let Some(flag) = resolved.last().cloned()
+                && !help_mentions(&path, &flag, env)
+            {
+                *resolved.last_mut().expect("not empty") = legacy.to_string();
+            }
             Ok(resolved)
         }
         None if install.is_empty() => Err(Unavailable(format!(
@@ -110,6 +122,20 @@ pub fn resolve_in(
             "{name} is not installed: \"{program}\" was not found. {install}."
         ))),
     }
+}
+
+/// Whether `program --help` lists `flag`.
+fn help_mentions(program: &Path, flag: &str, env: &HashMap<String, String>) -> bool {
+    crate::host::HostCommand::new(program)
+        .arg("--help")
+        .envs(env)
+        .into_std()
+        .output()
+        .map(|out| {
+            String::from_utf8_lossy(&out.stdout).contains(flag)
+                || String::from_utf8_lossy(&out.stderr).contains(flag)
+        })
+        .unwrap_or(false)
 }
 
 /// The program as an executable file: a path as given (`~` expanded), else
