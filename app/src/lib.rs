@@ -59,6 +59,7 @@ pub mod attachments;
 pub mod bridge;
 pub mod chat;
 pub mod chat_view;
+pub mod cli;
 pub mod compare_pane;
 pub mod drive;
 pub mod engine_text;

@@ -3,7 +3,7 @@
 cad\-studio \- describe a part, get a printable model
 .SH SYNOPSIS
 .B cad\-studio
-.RB [ \-V | \-\-version ]
+.RB [ \-h | \-\-help | \-V | \-\-version ]
 .SH DESCRIPTION
 .B cad\-studio
 opens CAD Studio, which turns a written description into a 3D\-printable part.
@@ -17,9 +17,13 @@ Claude Code runs commands without asking unless Restricted Bash is on in
 Settings.
 .SH OPTIONS
 .TP
+.BR \-h ", " \-\-help
+Show the options and exit.
+.TP
 .BR \-V ", " \-\-version
 Print the version and exit.
-This is read only as the first argument.
+.PP
+Any other option prints an error and exits with status 2.
 .SH FILES
 .TP
 .I ~/.config/cad\-studio/settings.json

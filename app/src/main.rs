@@ -3,14 +3,27 @@
 //! project window sizes its own `window::open` (upstream
 //! `.defaultSize(1320, 840)`, CADStudioApp.swift:25).
 
+use app::cli::Invocation;
 use cosmic::app as cosmic_app;
 use cosmic::iced::Size;
 
 fn main() -> cosmic::iced::Result {
-    // Packaging checks run the binary on hosts without a display.
-    if matches!(std::env::args().nth(1).as_deref(), Some("--version" | "-V")) {
-        println!("cad-studio {}", env!("CARGO_PKG_VERSION"));
-        return Ok(());
+    // Answered before any window opens: packaging checks run the binary on
+    // hosts without a display.
+    match app::cli::parse(std::env::args_os().skip(1)) {
+        Invocation::Launch => {}
+        Invocation::Help => {
+            print!("{}", app::cli::HELP);
+            return Ok(());
+        }
+        Invocation::Version => {
+            println!("cad-studio {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Invocation::UnknownOption(option) => {
+            eprintln!("cad-studio: unknown option '{option}'\nTry 'cad-studio --help'.");
+            std::process::exit(2);
+        }
     }
     // The persisted language override applies at THIS launch boundary —
     // upstream's `AppleLanguages` next-launch semantics: select before any

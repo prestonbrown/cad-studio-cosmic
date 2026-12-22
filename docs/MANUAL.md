@@ -335,7 +335,14 @@ Ctrl+? shows this list in the app.
 
 ## Command line
 
-`cad-studio` starts the app. `cad-studio --version` (or `-V`) prints the version. There are no other options.
+`cad-studio` starts the app.
+
+| Option | What it does |
+|---|---|
+| `-h`, `--help` | Lists the options |
+| `-V`, `--version` | Prints the version |
+
+Any other option prints an error and exits with status 2.
 
 ## Troubleshooting
 
