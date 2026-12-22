@@ -14,9 +14,7 @@
 //! picker :87-96; claude-only restricted-bash :97-103; codex-only sandbox
 //! note :104-109), Python :171-215 (interpreter, build123d by state,
 //! Verifica + Reinstalla…, packages footer), Avanzate :217-242 (streaming
-//! picker, isolate toggle + apiKeyHelper footer). About
-//! (Commands.swift:141-152): the credits paragraph is the catalog's
-//! literal-\n key (one of the two), the version the crate's own.
+//! picker, isolate toggle + apiKeyHelper footer).
 //!
 //! A quirk note: upstream's engine-picker footer says existing
 //! projects "continue with the agent chosen here", but the code re-reads
@@ -36,7 +34,6 @@ use std::path::{Path, PathBuf};
 use cosmic::Element;
 use cosmic::iced::Alignment;
 use cosmic::iced::Length;
-use cosmic::iced::font::Weight;
 use cosmic::iced::widget::text::Wrapping;
 use cosmic::widget::{Column, Row, Space, container, scrollable};
 use engine::agent::locator::{AgentKind, AgentPath};
@@ -66,22 +63,6 @@ pub fn height(tab: Tab, engine: AgentKind) -> f32 {
         (Tab::Advanced, _) => 360.0,
     }
 }
-
-/// The upstream cad-studio release this port is based on; About and the
-/// metainfo description both state it.
-pub const UPSTREAM_BASE: &str = "1.2.0";
-
-/// The About window's width: AppKit's standard About panel, 284 wide
-/// (shots/upstream/about.png).
-pub const ABOUT_WIDTH: f32 = 284.0;
-/// The About window's height: the header, then the content as tall as its
-/// text runs: the upstream-base line, the two-line port credit and the
-/// three-line copyright block (both LICENSE holders and the license name),
-/// none of which the 284 px width holds on one line.
-pub const ABOUT_HEIGHT: f32 = 350.0;
-/// The About content's top inset under the header: the icon's frame
-/// starts 8 px below the titlebar, as under AppKit's.
-const ABOUT_TOP: f32 = 8.0;
 
 /// The engines, picker order (AgentEngine.allCases, then the ACP agents).
 pub const ENGINES: [AgentKind; 3] = [AgentKind::Claude, AgentKind::Codex, AgentKind::Acp];
@@ -984,51 +965,6 @@ fn view_advanced(state: &SettingsState) -> Vec<Element<'_, Message>> {
     ]
 }
 
-// ─── About ──────────────────────────────────────────────────────────────────
-
-/// The About window (upstream `showAboutPanel`,
-/// Commands.swift:141-152, AppKit's standard About panel): the 64 px app
-/// icon, the bold name, the version, the credits paragraph centered in
-/// the small system font and secondary, and the copyright line. Nothing
-/// is interactive, so the element is generic over the host's message type.
-pub fn view_about<Message: 'static>() -> Element<'static, Message> {
-    let small = |label: String| {
-        body(label)
-            .size(typography::SMALL_CONTROL)
-            .align_x(cosmic::iced::alignment::Horizontal::Center)
-    };
-    let column = Column::new()
-        .width(Length::Fill)
-        .align_x(Alignment::Center)
-        .push(ui::icon::app(64.0))
-        .push(Space::new().height(6))
-        .push(
-            body(fl!("cad-studio"))
-                .size(typography::TITLE3)
-                .font(crate::typography::font(Weight::Bold))
-                .class(Tone::Primary.text(Backdrop::Plain)),
-        )
-        .push(Space::new().height(6))
-        .push(
-            small(fl!("versione-linux", version = env!("CARGO_PKG_VERSION")))
-                .class(Tone::Primary.text(Backdrop::Plain)),
-        )
-        .push(
-            small(fl!("about-upstream-base", base = UPSTREAM_BASE))
-                .class(Tone::Secondary.text(Backdrop::Plain)),
-        )
-        .push(Space::new().height(6))
-        .push(small(fl!("about-credit")).class(Tone::Secondary.text(Backdrop::Plain)))
-        .push(Space::new().height(6))
-        .push(small(fl!("about-copyright")).class(Tone::Primary.text(Backdrop::Plain)));
-    container(column)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding([ABOUT_TOP, 20.0, 24.0, 20.0])
-        .class(cosmic::theme::Container::WindowBackground)
-        .into()
-}
-
 // ─── view helpers ───────────────────────────────────────────────────────────
 
 /// A `LabeledContent` value: secondary, as a grouped Form draws it.
@@ -1563,7 +1499,7 @@ mod tests {
     /// construction is load-bearing — a widget tree that cannot build
     /// cannot be fixed by review), over the states that switch its
     /// branches: both engines' Agente sections, every python state, both
-    /// streaming positions, and About.
+    /// streaming positions.
     #[test]
     fn every_tab_constructs_over_its_branches() {
         let _lang = crate::localize::pin_en();
@@ -1609,9 +1545,6 @@ mod tests {
         let _ = view(&state, &EnvState::Unknown);
         state.update(&Message::Streaming(false));
         let _ = view(&state, &EnvState::Unknown);
-
-        // About
-        let _: Element<'static, ()> = view_about();
     }
 
     /// The interpreter line shows the venv's python under `~`, not the

@@ -169,6 +169,8 @@ pub mod new_project {
 pub enum Message {
     NewProject,
     OpenExisting,
+    /// The About link under the buttons.
+    About,
     OpenRecent(PathBuf),
     RevealRecent(PathBuf),
     RemoveRecent(PathBuf),
@@ -246,7 +248,7 @@ impl Welcome {
             )
             .push(
                 container(
-                    text(fl!("versione", version = env!("CARGO_PKG_VERSION")))
+                    text(crate::windows::about::version_text())
                         .class(Tone::Secondary.text(Backdrop::Plain)),
                 )
                 .padding([2, 0, 0, 0]),
@@ -264,6 +266,14 @@ impl Welcome {
                 Message::OpenExisting,
             ))
             .push(Space::new().height(Length::Fill))
+            .push(ui::button::text(
+                crate::windows::about::entry_label(),
+                typography::CALLOUT,
+                Tone::Secondary,
+                Backdrop::Plain,
+                Some(Message::About),
+            ))
+            .push(Space::new().height(12))
             .width(Length::Fill)
             .align_x(Alignment::Center);
 

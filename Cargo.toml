@@ -8,7 +8,7 @@ version = "1.0.3"
 license = "MIT"
 
 [workspace.dependencies]
-libcosmic = { git = "https://github.com/pop-os/libcosmic.git", rev = "dbc62f2d899cdbfbe43d170689ddc0290db663f4", features = ["wgpu"] }
+libcosmic = { git = "https://github.com/pop-os/libcosmic.git", rev = "dbc62f2d899cdbfbe43d170689ddc0290db663f4", features = ["wgpu", "about"] }
 # iced is vendored inside the libcosmic repository (workspace-excluded path dep),
 # so it is pinned through the same git source and rev as libcosmic — the same
 # crate instance app sees through libcosmic, keeping viewer's iced types

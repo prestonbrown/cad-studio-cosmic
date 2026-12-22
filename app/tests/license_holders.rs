@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use app::windows::settings::UPSTREAM_BASE;
+use app::windows::about::UPSTREAM_BASE;
 
 const HOLDERS: [&str; 2] = ["Filippo Finke", "Preston Brown"];
 

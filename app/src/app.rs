@@ -36,7 +36,8 @@ use crate::fl;
 use crate::recents::{self, Recents};
 use crate::settings_store::SettingsStore;
 use crate::sheets;
-use crate::shortcuts::{Context, KeyBind, bare, ctrl};
+use crate::shortcuts::{Context, KeyBind, bare, ctrl, ctrl_shift};
+use crate::windows::about;
 use crate::windows::project::{self, ProjectWindow};
 use crate::windows::settings::{self, SettingsState};
 use crate::windows::welcome::{self, Welcome};
@@ -49,7 +50,9 @@ pub enum WindowKind {
     /// separate non-modal window, not a body-replacing sheet).
     Settings(SettingsState),
     /// The About window (upstream `orderFrontStandardAboutPanel`).
-    About,
+    About(Box<cosmic::widget::about::About>),
+    /// The list of every key the app answers to.
+    Shortcuts,
     /// A project window whose load failed, holding the error text
     /// (ProjectWindow.swift:16-22).
     LoadError(String),
@@ -73,8 +76,10 @@ pub enum AppCommand {
     /// Open the settings window (upstream's Settings scene; the port's
     /// placement is the File root — there is no app menu to hold it).
     Settings,
-    /// Open the About window (upstream's app-info command group,
-    /// Commands.swift:10-14; same placement note as Settings).
+    /// Open or close the Keyboard shortcuts window.
+    Shortcuts,
+    /// Open or close the About window (upstream's app-info command group,
+    /// Commands.swift:10-14).
     About,
     /// Close the window the key landed in (the window's File menu).
     CloseWindow,
@@ -127,9 +132,12 @@ pub enum Message {
     /// Open (or focus) the settings window at one tab — the ⌘, command,
     /// the File-menu item, and the drive harness's route.
     OpenSettings(settings::Tab),
-    /// Open (or focus) the About window — the app-info command group
-    /// (Commands.swift:10-14).
-    OpenAbout,
+    /// Open the About window, or close it when it is open.
+    ToggleAbout,
+    /// Open the Keyboard shortcuts window, or close it when it is open.
+    ToggleShortcuts,
+    /// A link in the About window.
+    OpenUrl(String),
     /// A settings-tab locate finished for one engine.
     SettingsLocated(locator::AgentKind, Option<locator::AgentPath>),
     /// The other-agent check finished: the command, or why it cannot start.
@@ -337,7 +345,14 @@ impl Application for CadStudio {
             Message::PythonSheet(msg) => self.update_python_sheet(msg),
             Message::Settings(id, msg) => self.update_settings(id, msg),
             Message::OpenSettings(tab) => self.open_settings(tab),
-            Message::OpenAbout => self.open_about(),
+            Message::ToggleAbout => self.toggle_about(),
+            Message::ToggleShortcuts => self.toggle_shortcuts(),
+            Message::OpenUrl(url) => {
+                if let Err(e) = std::process::Command::new("xdg-open").arg(&url).spawn() {
+                    eprintln!("cad-studio: cannot open {url}: {e}");
+                }
+                Task::none()
+            }
             Message::SettingsAcpChecked(result) => {
                 self.fold_settings_state(&settings::Message::AcpChecked(result));
                 Task::none()
@@ -530,10 +545,14 @@ impl Application for CadStudio {
                 // Settings scene does
                 self.decorate(id, focused, body, &state.tab.title())
             }
-            Some(WindowKind::About) => {
+            Some(WindowKind::About(info)) => {
                 // AppKit's About panel: a titlebar with no title
-                let body: cosmic::Element<'_, Message> = settings::view_about();
+                let body = about::view(info, |url| Message::OpenUrl(url.to_string()));
                 self.decorate(id, focused, body, "")
+            }
+            Some(WindowKind::Shortcuts) => {
+                let title = fl!("shortcuts-title");
+                self.decorate(id, focused, about::view_shortcuts(), &title)
             }
             Some(WindowKind::LoadError(error)) => {
                 self.decorate(id, focused, view_load_error(error), &fl!("cad-studio"))
@@ -642,6 +661,7 @@ impl CadStudio {
         match msg {
             welcome::Message::NewProject => self.new_project(),
             welcome::Message::OpenExisting => choose_existing(),
+            welcome::Message::About => self.toggle_about(),
             welcome::Message::OpenRecent(path) => self.open_project(path),
             welcome::Message::RevealRecent(path) => Task::future(async move {
                 reveal_path(path).await;
@@ -827,15 +847,12 @@ impl CadStudio {
             project::AppRequest::PresentAgentSheet => self.update(Message::PresentAgentSheet),
             // the recents submenu's rows ride by index; the store this
             // resolves against is the same list the menu was built from
-            project::AppRequest::OpenRecentIndex(index) => match self
-                .recents
-                .paths()
-                .get(index)
-                .cloned()
-            {
-                Some(path) => self.open_project(path),
-                None => Task::none(),
-            },
+            project::AppRequest::OpenRecentIndex(index) => {
+                match self.recents.paths().get(index).cloned() {
+                    Some(path) => self.open_project(path),
+                    None => Task::none(),
+                }
+            }
             // Commands.swift:36-40 `recents.clear()`
             project::AppRequest::ClearRecents => {
                 self.recents.clear();
@@ -852,7 +869,8 @@ impl CadStudio {
             AppCommand::OpenProject => choose_existing(),
             AppCommand::Welcome => self.show_welcome(),
             AppCommand::Settings => self.open_settings(settings::Tab::General),
-            AppCommand::About => self.open_about(),
+            AppCommand::Shortcuts => self.toggle_shortcuts(),
+            AppCommand::About => self.toggle_about(),
             AppCommand::CloseWindow => self.close_window(id),
             AppCommand::Quit => {
                 engine::processes::terminate_all();
@@ -1095,22 +1113,56 @@ impl CadStudio {
             .map(move |found| Action::App(Message::SettingsLocated(kind, found)))
     }
 
-    /// Open (or focus) the About window (upstream's app-info command).
-    fn open_about(&mut self) -> Task<Action<Message>> {
-        if let Some((id, _)) = self
+    /// Open the About window, or close it when it is open.
+    fn toggle_about(&mut self) -> Task<Action<Message>> {
+        let open = self
             .windows
             .iter()
-            .find(|(_, kind)| matches!(kind, WindowKind::About))
-        {
-            let focus = *id;
-            return window::gain_focus(focus).map(Action::App);
+            .find(|(_, kind)| matches!(kind, WindowKind::About(_)));
+        if let Some((&id, _)) = open {
+            return self.close_panel(id);
         }
+        let title = fl!("informazioni-su-cad-studio");
+        self.open_panel(
+            WindowKind::About(Box::new(about::info())),
+            about::SIZE,
+            title,
+        )
+    }
+
+    /// Open the Keyboard shortcuts window, or close it when it is open.
+    fn toggle_shortcuts(&mut self) -> Task<Action<Message>> {
+        let open = self
+            .windows
+            .iter()
+            .find(|(_, kind)| matches!(kind, WindowKind::Shortcuts));
+        if let Some((&id, _)) = open {
+            return self.close_panel(id);
+        }
+        let title = fl!("shortcuts-title");
+        self.open_panel(WindowKind::Shortcuts, about::SHORTCUTS_SIZE, title)
+    }
+
+    /// Forgets the window at once, so the same entry pressed again opens a
+    /// new one.
+    fn close_panel(&mut self, id: window::Id) -> Task<Action<Message>> {
+        let task = self.close_window(id);
+        self.windows.remove(&id);
+        task
+    }
+
+    fn open_panel(
+        &mut self,
+        kind: WindowKind,
+        size: (f32, f32),
+        title: String,
+    ) -> Task<Action<Message>> {
         let (id, spawn) = window::open(Self::window_settings(
-            cosmic::iced::Size::new(settings::ABOUT_WIDTH, settings::ABOUT_HEIGHT),
+            cosmic::iced::Size::new(size.0, size.1),
             None,
         ));
-        self.windows.insert(id, WindowKind::About);
-        let title = self.set_window_title(fl!("informazioni-su-cad-studio"), id);
+        self.windows.insert(id, kind);
+        let title = self.set_window_title(title, id);
         Task::batch([spawn.map(|_id| Action::App(Message::Noop)), title])
     }
 
@@ -1279,7 +1331,10 @@ impl CadStudio {
                 Some(Message::Welcome(welcome::Message::NewSheet(msg)))
             }
             WindowKind::Project(_) => self.modal_sheet_key(role),
-            WindowKind::Settings(_) | WindowKind::About | WindowKind::LoadError(_) => None,
+            WindowKind::About(_) | WindowKind::Shortcuts => {
+                (role == SheetKey::Cancel).then_some(Message::CloseWindow(id))
+            }
+            WindowKind::Settings(_) | WindowKind::LoadError(_) => None,
         }
     }
 
@@ -1677,11 +1732,14 @@ fn release_focus() -> Task<Action<Message>> {
 
 /// The app-level bindings (upstream's global commands; ⌘→Ctrl, ⌘, the
 /// standard Settings scene's binding).
-static APP_BINDINGS: LazyLock<Vec<(KeyBind, AppCommand)>> = LazyLock::new(|| {
+pub static APP_BINDINGS: LazyLock<Vec<(KeyBind, AppCommand)>> = LazyLock::new(|| {
     vec![
         (ctrl("n"), AppCommand::NewProject),
         (ctrl("o"), AppCommand::OpenProject),
         (ctrl(","), AppCommand::Settings),
+        (ctrl("?"), AppCommand::Shortcuts),
+        (ctrl_shift("?"), AppCommand::Shortcuts),
+        (ctrl_shift("/"), AppCommand::Shortcuts),
         (ctrl("w"), AppCommand::CloseWindow),
         (ctrl("q"), AppCommand::Quit),
         (bare("F11"), AppCommand::ToggleFullscreen),
@@ -1700,9 +1758,15 @@ pub fn app_shortcut(
         .map(|(_, command)| *command)
 }
 
-/// The File menu's accelerator map: every app binding.
+/// The menus' accelerator map: each app command's first binding.
 pub fn app_key_binds() -> HashMap<KeyBind, AppCommand> {
-    APP_BINDINGS.iter().cloned().collect()
+    let mut binds: HashMap<KeyBind, AppCommand> = HashMap::new();
+    for (key, command) in APP_BINDINGS.iter() {
+        if !binds.values().any(|bound| bound == command) {
+            binds.insert(key.clone(), *command);
+        }
+    }
+    binds
 }
 
 /// Route the shell-level events the focused window's widgets did not
@@ -2098,15 +2162,16 @@ mod tests {
         );
     }
 
-    /// The File menu's accelerators are exactly the app bindings.
+    /// The menus' accelerators are the app bindings, one for each command.
     #[test]
-    fn the_file_menu_key_binds_are_the_app_bindings() {
+    fn the_menu_key_binds_are_each_app_commands_first_binding() {
         let binds = app_key_binds();
-        assert_eq!(binds.len(), APP_BINDINGS.len());
-        for (key, command) in APP_BINDINGS.iter() {
-            assert_eq!(binds.get(key), Some(command));
+        assert_eq!(binds.len(), 7, "one accelerator for each bound command");
+        for (key, command) in &binds {
+            assert!(APP_BINDINGS.contains(&(key.clone(), *command)));
         }
         assert_eq!(binds.get(&ctrl("q")), Some(&AppCommand::Quit));
+        assert_eq!(binds.get(&ctrl("?")), Some(&AppCommand::Shortcuts));
         assert!(!binds.values().any(|c| *c == AppCommand::About));
     }
 
@@ -2368,6 +2433,52 @@ mod shell_behavior {
         let _ = f.app.update(unfocused);
         assert!(!pan(&f.app, ids[0]), "the unfocused window released");
         assert!(pan(&f.app, ids[1]), "the other window kept its state");
+    }
+
+    fn about_windows(app: &CadStudio) -> usize {
+        app.windows
+            .values()
+            .filter(|kind| matches!(kind, WindowKind::About(_)))
+            .count()
+    }
+
+    /// The View menu's entry and the welcome window's link each open About,
+    /// and each closes it again.
+    #[tokio::test]
+    async fn about_opens_and_closes_from_the_menu_and_the_welcome_window() {
+        use cosmic::widget::menu::action::MenuAction;
+        let mut f = fixture();
+        let welcome = || Message::Welcome(welcome::Message::About);
+        let _ = f.app.update(welcome());
+        assert_eq!(about_windows(&f.app), 1);
+        let _ = f.app.update(welcome());
+        assert_eq!(about_windows(&f.app), 0);
+
+        let project = open_real_project(&mut f, "about");
+        let menu = || Message::Project(project, project::Command::App(AppCommand::About).message());
+        let _ = f.app.update(menu());
+        assert_eq!(about_windows(&f.app), 1);
+        let _ = f.app.update(menu());
+        assert_eq!(about_windows(&f.app), 0);
+    }
+
+    #[tokio::test]
+    async fn escape_closes_the_about_and_shortcuts_windows() {
+        let mut f = fixture();
+        for message in [Message::ToggleAbout, Message::ToggleShortcuts] {
+            let before: Vec<_> = f.app.windows.keys().copied().collect();
+            let _ = f.app.update(message);
+            let opened = *f
+                .app
+                .windows
+                .keys()
+                .find(|id| !before.contains(id))
+                .expect("a window opened");
+            assert!(matches!(
+                f.app.sheet_key_message(opened, SheetKey::Cancel),
+                Some(Message::CloseWindow(id)) if id == opened
+            ));
+        }
     }
 
     /// Two project windows: an editor-unfocused Space tagged with one

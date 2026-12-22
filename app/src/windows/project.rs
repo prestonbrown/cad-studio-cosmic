@@ -181,6 +181,8 @@ pub enum Command {
     Export,
     Reveal,
     OpenInSlicer,
+    /// An app command listed in the View menu.
+    App(AppCommand),
 }
 
 /// The File root's menu action: an app command, or one of the recents
@@ -209,7 +211,10 @@ impl MenuAction for Command {
     type Message = Message;
 
     fn message(&self) -> Message {
-        Message::Command(*self)
+        match self {
+            Command::App(command) => Message::App(AppRequest::Command(*command)),
+            command => Message::Command(*command),
+        }
     }
 }
 
@@ -1255,6 +1260,7 @@ impl ProjectWindow {
 
     fn update_command(&mut self, command: Command) -> Task<Message> {
         match command {
+            Command::App(command) => Task::done(Message::App(AppRequest::Command(command))),
             Command::ShowChat => {
                 self.chat_visible = !self.chat_visible;
                 self.rebuild_grid();
@@ -1939,28 +1945,16 @@ impl ProjectWindow {
             ),
             Item::Divider,
             Item::Button(
-                fl!("settings"),
-                None,
-                FileAction::App(AppCommand::Settings),
-            ),
-            Item::Button(
-                fl!("informazioni-su-cad-studio"),
-                None,
-                FileAction::App(AppCommand::About),
-            ),
-            Item::Divider,
-            Item::Button(
                 fl!("chiudi-finestra"),
                 None,
                 FileAction::App(AppCommand::CloseWindow),
             ),
             Item::Button(fl!("esci"), None, FileAction::App(AppCommand::Quit)),
         ];
-        let file_binds: std::collections::HashMap<_, FileAction> =
-            crate::app::app_key_binds()
-                .into_iter()
-                .map(|(key, command)| (key, FileAction::App(command)))
-                .collect();
+        let file_binds: std::collections::HashMap<_, FileAction> = crate::app::app_key_binds()
+            .into_iter()
+            .map(|(key, command)| (key, FileAction::App(command)))
+            .collect();
         let file_tree = cosmic::widget::menu::Tree::with_children(
             {
                 let root_button: Element<'_, Message> = root(fl!("menu-file")).into();
@@ -1979,7 +1973,12 @@ impl ProjectWindow {
         );
 
         let entries = self.view_entries();
-        let key_binds = menu_key_binds();
+        let mut key_binds = menu_key_binds();
+        key_binds.extend(
+            crate::app::app_key_binds()
+                .into_iter()
+                .map(|(key, command)| (key, Command::App(command))),
+        );
         let root_button: Element<'_, Message> = root(fl!("menu-view")).into();
         let tree =
             cosmic::widget::menu::Tree::with_children(root_button, items(&key_binds, entries));
@@ -2118,6 +2117,23 @@ impl ProjectWindow {
                     Item::Divider,
                     gate(has_svg, fl!("adatta-alla-finestra"), Command::SchematicFit),
                 ],
+            ),
+            Item::Divider,
+            Item::Button(
+                format!("{}…", fl!("settings")),
+                None,
+                Command::App(AppCommand::Settings),
+            ),
+            Item::Button(
+                format!("{}…", fl!("shortcuts-title")),
+                None,
+                Command::App(AppCommand::Shortcuts),
+            ),
+            Item::Divider,
+            Item::Button(
+                crate::windows::about::entry_label(),
+                None,
+                Command::App(AppCommand::About),
             ),
         ]
     }
@@ -2357,6 +2373,13 @@ pub fn binding(command: Command) -> KeyBind {
     bindings(command)
         .next()
         .unwrap_or_else(|| panic!("{command:?} has no binding"))
+}
+
+/// Every project-window binding with its command, table order.
+pub fn key_table() -> impl Iterator<Item = (KeyBind, Command)> {
+    PROJECT_BINDINGS
+        .iter()
+        .map(|(key, command, _)| (key.clone(), *command))
 }
 
 /// The menu bar's accelerator map: each command's primary binding, the one
@@ -3266,6 +3289,24 @@ mod tests {
         assert!(
             !enabled(&view_bare, Command::SchematicFit),
             "no SVG: Schematica gated"
+        );
+        let tail: Vec<_> = view_bare[view_bare.len() - 5..]
+            .iter()
+            .map(|(label, action, _)| (label.as_str(), *action))
+            .collect();
+        assert_eq!(
+            tail,
+            [
+                ("-", None),
+                ("Settings…", Some(Command::App(AppCommand::Settings))),
+                (
+                    "Keyboard Shortcuts…",
+                    Some(Command::App(AppCommand::Shortcuts))
+                ),
+                ("-", None),
+                ("About CAD Studio…", Some(Command::App(AppCommand::About))),
+            ],
+            "the View menu ends as COSMIC's does"
         );
         assert!(view_bare.iter().any(|(label, action, _)| {
             *action == Some(Command::WriteMessage) && label == "Write a Message"

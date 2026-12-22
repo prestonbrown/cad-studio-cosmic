@@ -314,7 +314,6 @@ verifica-dell-installazione = Installation wird geprüft …
 versione = Version {$version}
 versione-lld = Version {$version}
 versione-lld-ripristinata = Version {$version} wiederhergestellt
-versione-linux = Linux-Version {$version}
 versione-lld-2 = Version {$version} · {$summary}
 versione-2 = Version:
 versioni = Versionen
@@ -376,6 +375,24 @@ version-month-nov = Nov.
 version-month-dec = Dez.
 
 # About window
+about-repository = Repository
+about-support = Support
+about-summary = CAD Studio für COSMIC: Beschreibe ein Teil und erhalte ein druckbares Modell
+shortcuts-title = Tastenkürzel
+shortcuts-group-app = Programm
+shortcuts-group-project = Projektfenster
+shortcuts-group-viewer = 3D-Ansicht
+shortcuts-group-chat = Chat
+shortcuts-group-dialogs = Dialoge
+shortcuts-parameters = Parameter ein- oder ausblenden
+shortcuts-actual-size = Zeichnung in Originalgröße
+shortcuts-fullscreen = Vollbild
+shortcuts-play = Animation abspielen oder anhalten
+shortcuts-clear-measure = Messung löschen
+shortcuts-send = Senden
+shortcuts-newline = Neue Zeile
+shortcuts-paste = Text oder Dateien einfügen
+shortcuts-confirm = Bestätigen
 about-upstream-base = Basiert auf cad-studio {$base}
 about-copyright =
     © 2024 Filippo Finke

@@ -41,7 +41,8 @@
 //!                                 # at Generale/Agente/Python/Avanzate —
 //!                                 # the ⌘, route without a keyboard
 //!                                 # (the :99 frame pass's per-tab capture)
-//! about                           # open the About window
+//! about                           # open or close the About window
+//! shortcuts                       # open or close the Keyboard shortcuts window
 //! permit <option id>              # answer the agent's open permission
 //!                                 # question with that option
 //! restore <n>                     # the version card's Ripristina on
@@ -348,7 +349,8 @@ pub fn parse(script: &str) -> Result<Vec<Step>, String> {
                 };
                 Step::Msg(Message::OpenSettings(tab))
             }
-            "about" => Step::Msg(Message::OpenAbout),
+            "about" => Step::Msg(Message::ToggleAbout),
+            "shortcuts" => Step::Msg(Message::ToggleShortcuts),
             "permit" => project_msg(project::Message::DrivePermit(
                 required(rest, number, "permit wants an option id")?.to_string(),
             )),
@@ -571,7 +573,7 @@ mod tests {
             steps[0],
             Step::Msg(Message::OpenSettings(crate::windows::settings::Tab::Agent))
         ));
-        assert!(matches!(steps[1], Step::Msg(Message::OpenAbout)));
+        assert!(matches!(steps[1], Step::Msg(Message::ToggleAbout)));
         assert!(matches!(
             steps[2],
             Step::Msg(Message::OpenSettings(
