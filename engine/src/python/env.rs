@@ -396,8 +396,9 @@ pub fn command_probe() -> Probe {
 /// runs through `spawn` — success sets the shared cell, failure clears it
 /// and reports [`EnvFailure::CheckFailed`]. The terminal `Finished` is
 /// preceded by what the details disclosure shows: the verification run's
-/// own output when it failed (python's import error), or the expected
-/// interpreter path when the venv is missing — without them the sheet's
+/// own output when it failed (python's import error), the installed
+/// versions when build123d is too new, or the expected interpreter path when
+/// the venv is missing — without them the sheet's
 /// "Show Details" opens on an empty log.
 pub fn check(dir: &Path, spawn: &Spawn) -> EnvHandle {
     let (events, handle) = channel();
@@ -452,7 +453,7 @@ fn channel() -> (mpsc::Sender<EnvEvent>, EnvHandle) {
 
 /// The check's outcome plus, on failure, the log line the setup sheet's
 /// details show: the verification run's captured output (its stderr names
-/// the missing module) or `None` when there is nothing to show.
+/// the missing module), the versions line, or `None` when there is nothing to show.
 type CheckOutcome = Result<EnvReady, (EnvFailure, Option<String>)>;
 
 async fn check_run(dir: &Path, spawn: &Spawn) -> CheckOutcome {
@@ -477,9 +478,9 @@ async fn check_run(dir: &Path, spawn: &Spawn) -> CheckOutcome {
         .and_then(|(ok, stdout, _)| ok.then_some(stdout.clone()))
         .and_then(|stdout| parse_verification(&stdout));
     match verified {
-        Some((version, _)) if !is_supported_build123d(&version) => {
+        Some((version, versions)) if !is_supported_build123d(&version) => {
             set_shared_versions(None);
-            Err((EnvFailure::Build123dTooNew { version }, None))
+            Err((EnvFailure::Build123dTooNew { version }, Some(versions)))
         }
         Some((build123d_version, versions)) => {
             set_shared_versions(Some(versions.clone()));

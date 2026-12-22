@@ -308,10 +308,14 @@ async fn check_reports_a_build123d_that_is_too_new() {
     set_shared_versions(Some("stale versions line".into()));
     let events = drain(env::check(&dir, &spawn)).await;
     assert_eq!(
-        events.last(),
-        Some(&EnvEvent::Finished(Err(EnvFailure::Build123dTooNew {
-            version: "0.15.0".into()
-        })))
+        events,
+        [
+            EnvEvent::Log(EnvLog::Text("Python 3.12.4, build123d 0.15.0".into())),
+            EnvEvent::Finished(Err(EnvFailure::Build123dTooNew {
+                version: "0.15.0".into()
+            })),
+        ],
+        "Show Details has the installed versions"
     );
     assert_eq!(versions_display(), VERSIONS_FALLBACK);
     set_shared_versions(None);
