@@ -16,7 +16,7 @@
       <li>Keep a version history and compare versions</li>
       <li>Export the files or open the print plate in your slicer</li>
     </ul>
-    <p>You need an agent and your own account with its maker. What you type and attach is sent to that service. With Claude Code, the agent runs commands on your computer without asking unless you restrict it. The first start downloads about 200 MB of Python packages.</p>
+    <p>You need an agent and your own account with its maker. What you type and attach is sent to that service. With Claude Code, the agent runs commands on your computer without asking; a setting limits which commands. The first start downloads about 200 MB of Python packages.</p>
     <p>Based on cad-studio 1.2.0 by Filippo Finke.</p>
   </description>
   <developer id="net.brownhouse">
@@ -57,11 +57,11 @@
     <release version="@CARGO_PKG_VERSION@" date="2026-12-22">
       <description>
         <ul>
-          <li>Use Gemini CLI or another ACP agent; it asks before it acts</li>
+          <li>Use Gemini CLI or another ACP agent, and answer its permission questions in the chat</li>
           <li>Keyboard Shortcuts window (Ctrl+?)</li>
           <li>About and Keyboard Shortcuts are at the end of the View menu</li>
           <li>Fixes a possible crash when quitting</li>
-          <li>Setup now installs a version of build123d that CAD Studio works with. Environments made since December 18 may have a newer one, which can make drawings fail or slow; the app offers to install it again.</li>
+          <li>Setup now installs a version of build123d that CAD Studio works with. Environments made since December 4 may have a newer one, which can make drawings fail or slow; the app offers to replace it.</li>
         </ul>
       </description>
     </release>

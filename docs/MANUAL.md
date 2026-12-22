@@ -39,9 +39,9 @@ A setup sheet asks how you print:
 
 Click **Continue**. You can change all three later in Settings.
 
-CAD Studio then looks for its Python environment. If there is none, it offers to install one with build123d
-(a version below 0.14, which CAD Studio works with), matplotlib and numpy. The installation downloads about 200 MB from PyPI and takes about 750 MB on disk. It goes
-in `~/.local/share/cad-studio/venv`.
+CAD Studio then looks for its Python environment. If there is none, it offers to install one with build123d,
+matplotlib and numpy. The installation downloads about 200 MB from PyPI and takes about 750 MB on disk, in
+`~/.local/share/cad-studio/venv`. CAD Studio needs a build123d older than 0.14 and installs one.
 
 - With [`uv`](https://docs.astral.sh/uv/) installed, the environment uses Python 3.12, which `uv` downloads if
   you do not have it.
@@ -68,17 +68,27 @@ Pick the agent in **Settings > Agent**. Claude Code and Codex have their own ent
 
 ![The Agent tab of Settings: executable, version, model, effort and Restricted Bash](images/settings-agent.png)
 
-Each request costs what it costs on your plan with that service. CAD Studio sends:
+### What is sent
+
+Each message goes to the agent, and from there to its maker's service:
 
 - what you type, and the chat so far;
-- the files you attach, when the agent reads them;
+- the files you attach: Codex gets images with the message, and other files are sent when the agent reads them;
 - instructions describing how to write the model, with the project folder's name, your units, printer type
-  and printer model;
+  and printer model, and the path of the app's Python, which contains your user name;
 - the Python package versions, and the names of the files in the project's `output/` and `references/`;
-- whatever the agent reads while it works, including `model.py` and error messages.
+- whatever the agent reads while it works, including `model.py` and error messages;
+- what the agent adds itself, such as the project's path and your operating system.
 
-With Claude Code, if a long conversation sits idle for 55 minutes while the app is open, CAD Studio asks Claude
-Code to compact it. This is a request on your account that you did not type.
+### What it costs
+
+Each message uses your plan or credit with that service. So do the buttons that write a message for you: the
+examples in an empty chat, **Create animation** and **Ask the agent to fix it**. Sliders and **Build Model** do
+not use the agent.
+
+Claude Code also gets one kind of request you did not type. When a conversation has grown past 150,000 tokens
+and has been idle for 55 minutes, CAD Studio asks Claude Code to compact it, so that your next message costs
+less. This happens while the project is open, or as soon as you open it again.
 
 ## What the agent can do on your computer
 
@@ -86,13 +96,14 @@ The agent is a program running as you. How far it can go depends on which one yo
 
 | Agent | Commands and files |
 |---|---|
-| Claude Code | Runs commands and edits files without asking. It is told to stay in the project folder, but nothing enforces that for commands. |
-| Claude Code with **Restricted Bash** | Commands are limited to the app's Python and `ls`, `cat`, `head`, `tail`, `wc`, `file`, `test`, `pwd`, `stat`. Python can still do anything you can. |
-| Codex | Runs in Codex's sandbox: it can write only in the project folder and has no network access. |
-| ACP agent | Asks before it acts, according to its own rules. |
+| Claude Code | Runs commands and edits files without asking. It is told to stay in the project folder, but nothing enforces that. |
+| Claude Code with **Restricted Bash** | Runs only the app's Python, commands that read files (such as `ls` and `cat`) and, in the project folder, commands that change files (such as `cp`, `mv` and `rm`). This is not a sandbox: Python can do anything you can. |
+| Codex | Runs without asking, in Codex's sandbox: its commands can write only in the project folder and the temporary folders, and have no network access. They can read your other files. |
+| ACP agent | Follows its own rules. When it asks for permission, CAD Studio shows you the question. It may do some things without asking. |
 
-The app also runs the project's `model.py` itself, as you, when you build or move a slider. Only open project
-folders from people you trust.
+Only open project folders from people you trust. The app runs the project's `model.py` as you when you build or
+move a slider, and Claude Code runs the hooks and MCP servers that a project folder's own `.claude/` and
+`.mcp.json` set up.
 
 ## Projects
 
@@ -175,7 +186,7 @@ The bar under the model has, from the left:
 - the grid and wireframe switches;
 - **Measure**: click two points to read the distance and its X, Y and Z parts. Escape clears it;
 - **Section**: cuts the model along X, Y or Z, with a slider for the position;
-- **Animation**, or **Create animation** when the model has none;
+- **Animation**, or **Create animation** when a model of several parts has none;
 - the model's size.
 
 ![The model cut open along X, with the axis buttons and position slider](images/section.png)
@@ -196,7 +207,7 @@ Double-click a part's name to show it alone.
 ## Animation
 
 When the model has a motion study (`output/animation.json`), the animation button plays it. Ask for one in the
-chat, or click **Create animation**.
+chat, or click **Create animation** under a model of several parts.
 
 ![A lid lifting in an animation, with the timeline, speed and values](images/animation.png)
 
@@ -218,6 +229,10 @@ The drawing pane shows the pages the script drew: the whole object, then one pag
 
 Every turn or build that changes `model.py` is saved as a version. The clock button in the header lists them.
 Click one to restore its script, its output files and the chat as it was.
+
+Restoring replaces `model.py`, everything in `output/` and the chat, without asking. Later versions stay in the
+list, so you can go back to them. Not kept: edits to `model.py` that you have not built, and messages sent after
+the newest version.
 
 ![The version list with two versions](images/versions.png)
 
@@ -359,8 +374,10 @@ configuration**.
 
 ### An ACP agent does not start
 
-**Settings > Agent > Check** says why. A message that the program "was not found" means it is not on your
-`PATH`; the two adapter presets need Node.js. The app gives the agent 30 seconds to answer when it starts.
+The chat says why. A message that the program "was not found" means it is not on your `PATH`; the two adapter
+presets need Node.js. The app gives the agent 30 seconds to answer when it starts, which can be too short while
+`npx` downloads an adapter for the first time: send the message again. **Settings > Agent > Check** tests only
+that the program is installed.
 
 ### "Neither uv nor Python 3.10–3.13 was found"
 
@@ -369,8 +386,9 @@ Install `uv`, or a Python in that range, then use **Settings > Python > Reinstal
 
 ### "The Python environment has build123d X, which CAD Studio can't use yet. Install it again to get a version that works."
 
-The environment has build123d 0.14 or later, which can make drawings fail or slow. Click **Install** on the
-setup sheet. It replaces the environment with one CAD Studio works with.
+Click **Install** on the setup sheet. It deletes the environment and installs a new one with an older
+build123d. Until then you cannot build models or send messages. If you closed the sheet, use
+**Settings > Python > Reinstall…**. Your projects are not changed.
 
 ### The build123d installation fails, or "build123d or matplotlib can't be imported"
 

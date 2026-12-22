@@ -26,8 +26,7 @@ It is a Rust port of [cad-studio](https://github.com/filippofinke/cad-studio) by
 - With Claude Code, the agent runs commands on your computer as you, without asking first. You can
   [restrict this](docs/MANUAL.md#what-the-agent-can-do-on-your-computer).
 - On first start the app installs its own Python environment: about 200 MB to download, about 750 MB on disk.
-  It uses [`uv`](https://docs.astral.sh/uv/) if present, otherwise Python 3.10 to 3.13 with `venv`. Setup installs
-  a build123d version the app works with.
+  It uses [`uv`](https://docs.astral.sh/uv/) if present, otherwise Python 3.10 to 3.13 with `venv`.
 
 ## Install
 
@@ -63,7 +62,8 @@ Ctrl+? lists every key. `cad-studio --help` lists the command line options.
 | `~/.cache/cad-studio/` | Cached drawing views |
 | `~/.config/cosmic/net.brownhouse.CadStudio/` | Recent projects and window state |
 
-The Flatpak keeps the first three under `~/.var/app/net.brownhouse.CadStudio/`.
+The Flatpak keeps the settings, the Python environment and the cache under
+`~/.var/app/net.brownhouse.CadStudio/`.
 
 ## What it connects to
 
