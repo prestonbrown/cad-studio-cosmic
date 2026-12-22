@@ -35,7 +35,7 @@ use engine::watch::{ReloadKind, watch_directory};
 static ENV_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
     std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 
-const SLICE_SID: &str = "bdd2e831-7c7c-422f-b50a-fc22b182bae3";
+const SLICE_SID: &str = "5e551000-0000-4000-8000-000000000004";
 const WRITE_ID: &str = "toolu_013uZKwucpApefxH7dUCMw1L";
 const BASH_ID: &str = "toolu_01PiSki6C6xfd2exZn7nabus";
 const PROMPT: &str = "Make a box with a lid";
@@ -421,14 +421,14 @@ async fn prompt_to_rendered_model() {
     drop(guard);
 }
 
-/// The offscreen render of the slice's final scene — Preston's screenshot.
-/// Thelio-only (GPU surfaceless context; the laptop test policy): run with
+/// The offscreen render of the slice's final scene — for a screenshot.
+/// Needs a GPU surfaceless context: run with
 /// `cargo test -p app --test prompt_to_model -- --ignored` and read the PNG
 /// path it prints. Renders the scene the pane actually staged (the same
 /// `ModelScene` the reload path rebuilt) through the viewer's headless
 /// harness — the render_headless.rs pattern.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "thelio-only: surfaceless GPU render, writes the screenshot PNG"]
+#[ignore = "needs a GPU: surfaceless GPU render, writes the screenshot PNG"]
 async fn slice_offscreen_render() {
     use viewer::render::{Frame, MeshPipeline, Options, PartAppearance, default_camera};
 

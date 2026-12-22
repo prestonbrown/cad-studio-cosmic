@@ -1,12 +1,12 @@
 //! The real-agent smoke — GATED, never run by the suite: it
 //! spawns the REAL claude executable the locator discovers (no
-//! `CAD_TEST_CLAUDE` override), spending one real turn of Preston's
-//! authenticated account. Only Preston runs it, against a throwaway
+//! `CAD_TEST_CLAUDE` override), spending one real turn of the runner's
+//! authenticated account. Only run it by hand, against a throwaway
 //! project root passed in `CAD_SMOKE_ROOT` (a fresh mktemp directory with
 //! an empty `output/`; never a real project):
 //!
 //! ```text
-//! ssh thelio 'bash -lc "P=\$(mktemp -d /tmp/cad-smoke-XXXXXX); mkdir -p \$P/output; cd ~/Code/cad-studio-cosmic && CAD_SMOKE_ROOT=\$P cargo test -p engine --test real_smoke -- --ignored --nocapture; rm -rf \$P"'
+//! ssh buildhost 'bash -lc "P=\$(mktemp -d /tmp/cad-smoke-XXXXXX); mkdir -p \$P/output; cd ~/Code/cad-studio-cosmic && CAD_SMOKE_ROOT=\$P cargo test -p engine --test real_smoke -- --ignored --nocapture; rm -rf \$P"'
 //! ```
 
 use std::path::PathBuf;
@@ -21,7 +21,7 @@ use engine::settings::Settings;
 /// only assertion is that the dance terminates within the bound without a
 /// `Failed` outcome.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "spawns the real authenticated claude; Preston gates the run"]
+#[ignore = "spawns the real authenticated claude; run it by hand"]
 async fn real_agent_pong() {
     let root = PathBuf::from(
         std::env::var("CAD_SMOKE_ROOT").expect("CAD_SMOKE_ROOT must name the fresh smoke project"),

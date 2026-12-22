@@ -26,8 +26,8 @@ use common::*;
 static ENV_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
     std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 
-const PONG_SID: &str = "94fcba3f-44f9-4003-b32d-c469499dc529";
-const FORK_SID: &str = "283df95a-9a62-4620-9a04-73d1e3209968";
+const PONG_SID: &str = "5e551000-0000-4000-8000-000000000003";
+const FORK_SID: &str = "5e551000-0000-4000-8000-000000000001";
 const WRITE_ID: &str = "toolu_013uZKwucpApefxH7dUCMw1L";
 const READ_ID: &str = "toolu_01PiSki6C6xfd2exZn7nabus";
 

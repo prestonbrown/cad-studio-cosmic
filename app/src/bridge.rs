@@ -1528,7 +1528,7 @@ mod tests {
     }
 
     /// The crash-recovery shape a mid-turn app crash leaves behind
-    /// (/tmp/crash-repro-jar on thelio, 2026-10-28): metadata holding the
+    /// (/tmp/crash-repro-jar): metadata holding the
     /// dead turn's session id and version pointer, a chat whose LAST row is
     /// the dead turn's user message, a recorded version, and stale turn
     /// logs — no busy flag anywhere, which is what the test asserts against.

@@ -38,7 +38,7 @@ async fn create() -> GpuContext {
         })
         .await
         .expect(
-            "surfaceless wgpu adapter (Metal on macOS, Vulkan on thelio; \
+            "surfaceless wgpu adapter (Metal on macOS, Vulkan on Linux; \
              if none: check WGPU_BACKEND / Vulkan ICDs in this session)",
         );
     let info = adapter.get_info();

@@ -1,6 +1,6 @@
 setup Continue
 sleep 1200
-recent /home/pbrown/fixtures-cap/box-fixture
+recent /home/user/fixtures-cap/box-fixture
 sleep 5000
 viewer Parameters
 sleep 1200

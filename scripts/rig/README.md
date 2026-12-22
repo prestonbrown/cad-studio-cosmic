@@ -1,12 +1,12 @@
 # Build/test/capture host
 
 Builds, tests and captures run on a Linux host, never on the Mac: `rig.sh`
-(run on mercury) syncs a worktree to `RIG_HOST` (default `thelio`) and runs
+(run on the development machine) syncs a worktree to `RIG_HOST` (default `buildhost`) and runs
 commands there with a per-worktree target dir. Captures run under Xvfb with
 no window manager (`cap.sh`, `capall.sh`), so the host needs Xvfb, xdotool
 and ImageMagick.
 
-- `rig.sh` (run on mercury): per-worktree sync / run / capture. See its header.
+- `rig.sh` (run on the development machine): per-worktree sync / run / capture. See its header.
 - `cap.sh` (runs on the host): one Xvfb per capture, no window manager.
 - `open-box.drive`: completes first run and opens the matched-state fixture.
 - Matched-state fixture: `fixtures/matched-state/make-box-fixture.sh ~/fixtures`

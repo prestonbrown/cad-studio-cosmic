@@ -1,5 +1,5 @@
 setup Continue
 sleep 1500
-recent /home/pbrown/fixtures/box-fixture
+recent /home/user/fixtures/box-fixture
 sleep 1000
 noop

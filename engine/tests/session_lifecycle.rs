@@ -29,7 +29,7 @@ use common::*;
 static ENV_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
     std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 
-const PONG_SID: &str = "94fcba3f-44f9-4003-b32d-c469499dc529";
+const PONG_SID: &str = "5e551000-0000-4000-8000-000000000003";
 const BUSY_SID: &str = "11111111-2222-3333-4444-555555555555";
 
 /// AgentSession.swift:79-82's and :89-91's system rows — the engine emits

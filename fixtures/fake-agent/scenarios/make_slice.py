@@ -13,11 +13,11 @@ import json
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SID = "bdd2e831-7c7c-422f-b50a-fc22b182bae3"
+SID = "5e551000-0000-4000-8000-000000000004"
 WRITE_ID = "toolu_013uZKwucpApefxH7dUCMw1L"
 BASH_ID = "toolu_01PiSki6C6xfd2exZn7nabus"
-MSG1 = "msg_011CfwREpWzVSGbrJUZ2daL6"
-MSG2 = "msg_011CfwREzZqVSGbrJUZ2daL6"
+MSG1 = "msg_fake_0003"
+MSG2 = "msg_fake_0005"
 
 SOURCE = [json.loads(l) for l in (HERE / "tool-use.jsonl").read_text().splitlines()]
 

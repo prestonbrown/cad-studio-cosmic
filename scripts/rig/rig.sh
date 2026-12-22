@@ -1,9 +1,9 @@
 #!/bin/bash
-# Runs on mercury. Drives the build/test/capture host (RIG_HOST, default
-# thelio). Each worktree gets its own source dir
+# Runs on the development machine. Drives the build/test/capture host (RIG_HOST, default
+# buildhost). Each worktree gets its own source dir
 # (~/wt/<name>) and target dir (~/targets/<name>) on the host, so several
 # worktrees build in parallel without sharing a cargo lock. Nothing is ever
-# committed on the rig: source of record stays on mercury.
+# committed on the rig: source of record stays on the development machine.
 #
 #   rig.sh sync <name> [worktree-dir]    rsync the worktree (default: cwd) up
 #   rig.sh run  <name> <command...>      run in ~/wt/<name> with its target dir
@@ -15,7 +15,7 @@
 # A drive or xdo file given as a local path is copied up first.
 set -eu
 cmd=$1; name=$2; shift 2
-host=${RIG_HOST:-thelio}
+host=${RIG_HOST:-buildhost}
 case "$cmd" in
   sync)
     src=${1:-$PWD}
