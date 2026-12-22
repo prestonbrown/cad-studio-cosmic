@@ -135,7 +135,10 @@ async fn turn(session: &mut Session, root: &Path) -> TurnOutcome {
 async fn an_idle_large_session_compacts_and_the_next_turn_resumes_the_fork() {
     let _env = ENV_LOCK.lock().await;
     let root = project(200_000, Duration::from_secs(2 * 3600));
-    let argv_out = point_fake_at(&root, &scenario_dir(&root, &["compact.jsonl", "pong.jsonl"]));
+    let argv_out = point_fake_at(
+        &root,
+        &scenario_dir(&root, &["compact.jsonl", "pong.jsonl"]),
+    );
     let mut session = session(policy(Duration::from_secs(55 * 60), 150_000));
 
     session.arm_idle_compaction(&root);
@@ -143,14 +146,21 @@ async fn an_idle_large_session_compacts_and_the_next_turn_resumes_the_fork() {
         load_metadata(&root).unwrap().session_id.as_deref() == Some(COMPACT_SID)
     })
     .await;
-    assert!(compacted, "the compacted fork's id is stored: {:?}", spawns(&argv_out));
+    assert!(
+        compacted,
+        "the compacted fork's id is stored: {:?}",
+        spawns(&argv_out)
+    );
     assert_eq!(
         load_metadata(&root).unwrap().session_context,
         None,
         "a compacted session has no large context left to compact again"
     );
 
-    assert!(matches!(turn(&mut session, &root).await, TurnOutcome::Success { .. }));
+    assert!(matches!(
+        turn(&mut session, &root).await,
+        TurnOutcome::Success { .. }
+    ));
     let argv = spawns(&argv_out);
     assert_eq!(argv.len(), 2, "one compaction, one turn: {argv:?}");
     let (compaction, next) = (&argv[0], &argv[1]);
@@ -159,7 +169,10 @@ async fn an_idle_large_session_compacts_and_the_next_turn_resumes_the_fork() {
         "the compaction runs the agent's compact command: {compaction:?}"
     );
     assert_eq!(value_after(compaction, "--resume"), Some(OLD_SID));
-    assert!(compaction.iter().any(|arg| arg == "--fork-session"), "the original stays intact");
+    assert!(
+        compaction.iter().any(|arg| arg == "--fork-session"),
+        "the original stays intact"
+    );
     assert_eq!(
         value_after(compaction, "--append-system-prompt"),
         value_after(next, "--append-system-prompt"),
@@ -180,8 +193,14 @@ async fn small_or_recent_sessions_are_left_alone() {
         let session = session(policy(Duration::from_secs(55 * 60), 150_000));
         session.arm_idle_compaction(&root);
         tokio::time::sleep(Duration::from_millis(400)).await;
-        assert!(spawns(&argv_out).is_empty(), "{tokens} tokens idle {idle_for:?}: nothing runs");
-        assert_eq!(load_metadata(&root).unwrap().session_id.as_deref(), Some(OLD_SID));
+        assert!(
+            spawns(&argv_out).is_empty(),
+            "{tokens} tokens idle {idle_for:?}: nothing runs"
+        );
+        assert_eq!(
+            load_metadata(&root).unwrap().session_id.as_deref(),
+            Some(OLD_SID)
+        );
     }
 }
 
@@ -189,8 +208,10 @@ async fn small_or_recent_sessions_are_left_alone() {
 async fn a_turn_preempts_a_running_compaction_and_resumes_the_original() {
     let _env = ENV_LOCK.lock().await;
     let root = project(200_000, Duration::from_secs(2 * 3600));
-    let argv_out =
-        point_fake_at(&root, &scenario_dir(&root, &["compact-slow.jsonl", "pong.jsonl"]));
+    let argv_out = point_fake_at(
+        &root,
+        &scenario_dir(&root, &["compact-slow.jsonl", "pong.jsonl"]),
+    );
     let mut session = session(policy(Duration::from_secs(55 * 60), 150_000));
 
     session.arm_idle_compaction(&root);
@@ -199,50 +220,84 @@ async fn a_turn_preempts_a_running_compaction_and_resumes_the_original() {
         "the compaction started"
     );
     let started = std::time::Instant::now();
-    assert!(matches!(turn(&mut session, &root).await, TurnOutcome::Success { .. }));
-    assert!(started.elapsed() < Duration::from_secs(8), "the turn did not wait out the compaction");
+    assert!(matches!(
+        turn(&mut session, &root).await,
+        TurnOutcome::Success { .. }
+    ));
+    assert!(
+        started.elapsed() < Duration::from_secs(8),
+        "the turn did not wait out the compaction"
+    );
 
     let argv = spawns(&argv_out);
-    assert_eq!(value_after(&argv[1], "--resume"), Some(OLD_SID), "the original session resumes");
+    assert_eq!(
+        value_after(&argv[1], "--resume"),
+        Some(OLD_SID),
+        "the original session resumes"
+    );
     let metadata = load_metadata(&root).unwrap();
-    assert_eq!(metadata.session_id.as_deref(), Some(PONG_SID), "the turn's fork is stored");
+    assert_eq!(
+        metadata.session_id.as_deref(),
+        Some(PONG_SID),
+        "the turn's fork is stored"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_records_its_context_and_arms_the_idle_timer() {
     let _env = ENV_LOCK.lock().await;
     let root = project(0, Duration::ZERO);
-    let argv_out = point_fake_at(&root, &scenario_dir(&root, &["pong.jsonl", "compact.jsonl"]));
+    let argv_out = point_fake_at(
+        &root,
+        &scenario_dir(&root, &["pong.jsonl", "compact.jsonl"]),
+    );
     let mut session = session(policy(Duration::from_millis(300), 10_000));
 
     let before = OffsetDateTime::now_utc();
-    assert!(matches!(turn(&mut session, &root).await, TurnOutcome::Success { .. }));
+    assert!(matches!(
+        turn(&mut session, &root).await,
+        TurnOutcome::Success { .. }
+    ));
     let context = load_metadata(&root).unwrap().session_context;
     let context = context.expect("the turn records its context");
-    assert_eq!(context.tokens, PONG_CONTEXT, "the last API call's whole input");
-    assert!(context.at >= before - Duration::from_secs(1), "stamped at the turn's end");
+    assert_eq!(
+        context.tokens, PONG_CONTEXT,
+        "the last API call's whole input"
+    );
+    assert!(
+        context.at >= before - Duration::from_secs(1),
+        "stamped at the turn's end"
+    );
 
     let compacted = eventually(Duration::from_secs(5), || {
         load_metadata(&root).unwrap().session_id.as_deref() == Some(COMPACT_SID)
     })
     .await;
     assert!(compacted, "the idle timer fired: {:?}", spawns(&argv_out));
-    assert_eq!(value_after(&spawns(&argv_out)[1], "--resume"), Some(PONG_SID));
+    assert_eq!(
+        value_after(&spawns(&argv_out)[1], "--resume"),
+        Some(PONG_SID)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_compaction_keeps_the_session_and_does_not_retry() {
     let _env = ENV_LOCK.lock().await;
     let root = project(200_000, Duration::from_secs(2 * 3600));
-    let argv_out =
-        point_fake_at(&root, &scenario_dir(&root, &["compact-failed.jsonl", "compact.jsonl"]));
+    let argv_out = point_fake_at(
+        &root,
+        &scenario_dir(&root, &["compact-failed.jsonl", "compact.jsonl"]),
+    );
     let session = session(policy(Duration::from_secs(55 * 60), 150_000));
 
     session.arm_idle_compaction(&root);
     assert!(eventually(Duration::from_secs(5), || spawns(&argv_out).len() == 1).await);
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(spawns(&argv_out).len(), 1, "one attempt per idle stretch");
-    assert_eq!(load_metadata(&root).unwrap().session_id.as_deref(), Some(OLD_SID));
+    assert_eq!(
+        load_metadata(&root).unwrap().session_id.as_deref(),
+        Some(OLD_SID)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -260,6 +315,12 @@ async fn codex_sessions_are_never_compacted() {
 
     session.arm_idle_compaction(&root);
     tokio::time::sleep(Duration::from_millis(400)).await;
-    assert!(spawns(&argv_out).is_empty(), "codex has no compaction entry point");
-    assert_eq!(load_metadata(&root).unwrap().session_id.as_deref(), Some(OLD_SID));
+    assert!(
+        spawns(&argv_out).is_empty(),
+        "codex has no compaction entry point"
+    );
+    assert_eq!(
+        load_metadata(&root).unwrap().session_id.as_deref(),
+        Some(OLD_SID)
+    );
 }

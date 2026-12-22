@@ -683,7 +683,10 @@ async fn restricted_allowlist_and_child_env_name_the_app_venv() {
     assert_eq!(invocation["env"]["MPLBACKEND"], "Agg", "{line}");
     // a model.py run slower than Claude Code's default 2 min Bash timeout
     // must finish in the foreground, never be moved to the background
-    assert_eq!(invocation["env"]["BASH_DEFAULT_TIMEOUT_MS"], "600000", "{line}");
+    assert_eq!(
+        invocation["env"]["BASH_DEFAULT_TIMEOUT_MS"], "600000",
+        "{line}"
+    );
     assert_eq!(invocation["env"]["BASH_MAX_TIMEOUT_MS"], "600000", "{line}");
     assert_eq!(invocation["env"]["PYTHONUNBUFFERED"], "1", "{line}");
 }

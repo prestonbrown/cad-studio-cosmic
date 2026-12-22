@@ -62,8 +62,8 @@ use engine::project::parameters::{
 use engine::project::store::{self, Action, ChatMessage, ProjectMetadata, Role};
 use engine::project::versions::{self, ProjectVersion};
 use engine::python::env::{EnvState, interpreter_path, venv_dir};
-use engine::python::warm::WarmBuilder;
 use engine::python::model::{BuildEvent, BuildHandle, BuildOutcome, run_model};
+use engine::python::warm::WarmBuilder;
 use engine::settings::{Settings, settings_path};
 use time::OffsetDateTime;
 use tokio::sync::mpsc::error::TryRecvError;
@@ -747,7 +747,8 @@ impl Bridge {
                 let interpreter = self.interpreter.clone();
                 let pipeline = Arc::clone(&self.pipeline);
                 tokio::spawn(async move {
-                    let started = WarmBuilder::start(&interpreter, &engine::python::warm::work_dir()).await;
+                    let started =
+                        WarmBuilder::start(&interpreter, &engine::python::warm::work_dir()).await;
                     let mut guard = pipeline.lock().unwrap_or_else(|e| e.into_inner());
                     guard.warm_starting = false;
                     if let Ok(warm) = started {
@@ -2090,7 +2091,9 @@ mod tests {
         let root = std::env::temp_dir().join(format!("cad-bridge-stopb-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let (mut drive, _cmd_tx, _messages) = harness(&root);
-        drive.queue.push_back(QueuedSend::new("later".into(), Vec::new()));
+        drive
+            .queue
+            .push_back(QueuedSend::new("later".into(), Vec::new()));
         let phase = drive.finish_build(BuildEnd::Finished(BuildOutcome::Interrupted), None);
         assert!(matches!(phase, Phase::Idle));
         assert!(drive.paused);

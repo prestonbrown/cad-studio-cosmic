@@ -19,7 +19,6 @@ const MINIMAL_ENV: &[(&str, &str)] = &[("PATH", "/usr/bin:/bin")];
 // file even once the lock is released.
 static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-
 /// Orphan adoption check: the dead wrapper's child re-parents to init, or —
 /// under `systemd --user`, where the session manager is a subreaper — to
 /// that systemd. The engine's own `orphaned()` accepts both adopters; the

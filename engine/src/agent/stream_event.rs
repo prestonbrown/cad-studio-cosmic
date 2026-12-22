@@ -210,9 +210,11 @@ fn last_call_context<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<i6
         cache_creation_input_tokens: i64,
     }
     let usage = Option::<Usage>::deserialize(d)?;
-    Ok(usage.and_then(|usage| usage.iterations.last().map(|call| {
-        call.input_tokens + call.cache_read_input_tokens + call.cache_creation_input_tokens
-    })))
+    Ok(usage.and_then(|usage| {
+        usage.iterations.last().map(|call| {
+            call.input_tokens + call.cache_read_input_tokens + call.cache_creation_input_tokens
+        })
+    }))
 }
 
 /// Decodes one JSONL line. `None` means "not an event" (process noise) —

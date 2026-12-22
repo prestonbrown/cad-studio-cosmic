@@ -73,12 +73,12 @@ use time::macros::format_description;
 use tokio::sync::{mpsc, watch};
 
 use crate::agent::acp;
-use crate::agent::guard;
 use crate::agent::claude::{
     PromptCtx, TurnRequest, build_args, build_prompt, environment_bullets, render_system_prompt,
 };
 use crate::agent::codex::{self, CodexTranslator};
 use crate::agent::compact::{CompactPolicy, Compactor, Job};
+use crate::agent::guard;
 use crate::agent::locator::{self, AgentKind, AgentPath};
 use crate::agent::stream_event::{
     ContentBlock, Delta, InnerEvent, ResultEvent, StreamEvent, SystemKind, ToolResultContent,

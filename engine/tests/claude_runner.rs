@@ -344,7 +344,8 @@ fn prompt_assembly_with_attachments_and_missing_note() {
         "parts_count>1 note flows through"
     );
     // the environment note closes every message, after the missing note
-    let env_note = "\n\nEnvironment (checked by CAD Studio right before this message):\n- output/: empty";
+    let env_note =
+        "\n\nEnvironment (checked by CAD Studio right before this message):\n- output/: empty";
     assert!(p.ends_with(env_note), "{p}");
     assert!(p2.ends_with(env_note), "{p2}");
 }

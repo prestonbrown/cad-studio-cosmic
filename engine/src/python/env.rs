@@ -387,9 +387,10 @@ pub fn check(dir: &Path, spawn: &Spawn) -> EnvHandle {
     tokio::spawn(async move {
         let outcome = check_run(&dir, &spawn).await;
         if let Err((failure, detail)) = &outcome {
-            let line = detail
-                .clone()
-                .or_else(|| matches!(failure, EnvFailure::Missing).then(|| interpreter_path(&dir).display().to_string()));
+            let line = detail.clone().or_else(|| {
+                matches!(failure, EnvFailure::Missing)
+                    .then(|| interpreter_path(&dir).display().to_string())
+            });
             if let Some(text) = line.filter(|text| !text.trim().is_empty()) {
                 let _ = events.send(EnvEvent::Log(EnvLog::Text(text))).await;
             }

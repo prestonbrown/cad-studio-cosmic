@@ -446,7 +446,10 @@ pub fn ensure_available() -> io::Result<()> {
 /// that refuse work without running the probe themselves. `None` once a
 /// probe has succeeded or before any failed.
 pub fn unavailable_reason() -> Option<String> {
-    LAST_FAILURE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    LAST_FAILURE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
 }
 
 static LAST_FAILURE: Mutex<Option<String>> = Mutex::new(None);
