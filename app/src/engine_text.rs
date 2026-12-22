@@ -55,6 +55,10 @@ pub fn env_failure(failure: &EnvFailure) -> String {
         EnvFailure::CheckFailed => {
             fl!("l-ambiente-python-esiste-ma-build123d-o-matplotlib-non-si-importano")
         }
+        EnvFailure::Build123dTooNew { version } => fl!(
+            "python-environment-build123d-too-new",
+            version = version.as_str()
+        ),
         EnvFailure::InstallFailed(error) => install_error(error),
         EnvFailure::HostUnavailable(message) => message.clone(),
     }
@@ -187,6 +191,12 @@ mod tests {
             "The command “uv” failed. Check the log for details."
         );
         assert_eq!(env_failure(&EnvFailure::Missing), "");
+        assert_eq!(
+            env_failure(&EnvFailure::Build123dTooNew {
+                version: "0.15.0".into()
+            }),
+            "The Python environment has build123d 0.15.0, which CAD Studio can’t use yet. Install it again to get a version that works."
+        );
         assert_eq!(
             env_failure(&EnvFailure::HostUnavailable("grant it".into())),
             "grant it"
