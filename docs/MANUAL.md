@@ -249,7 +249,7 @@ Open with Ctrl+comma.
 
 | Setting | Default | What it does |
 |---|---|---|
-| New projects location | Documents | Where the folder chooser starts |
+| New projects location | Documents, or your home folder without one | Where the folder chooser starts |
 | Language | System Language | English, German, French or Italian. Applies at the next start. |
 | Printer type, Model, Units | FDM, empty, millimeters | As in the setup sheet |
 

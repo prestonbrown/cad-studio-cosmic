@@ -27,11 +27,8 @@ fn defaults_match_upstream() {
 }
 
 fn documents_dir() -> PathBuf {
-    directories::UserDirs::new()
-        .unwrap()
-        .document_dir()
-        .unwrap()
-        .to_path_buf()
+    let user = directories::UserDirs::new().unwrap();
+    user.document_dir().unwrap_or(user.home_dir()).to_path_buf()
 }
 
 #[test]
@@ -210,4 +207,16 @@ fn agent_engine_readers_route_per_kind() {
     assert_eq!(s.codex_model, None);
     s.set_agent_model(AgentKind::Claude, Some("opus".into()));
     assert_eq!(s.claude_model.as_deref(), Some("opus"));
+}
+
+#[test]
+fn a_saved_root_location_reads_as_the_default() {
+    let path = tmp_dir().join("settings.json");
+    std::fs::write(&path, r#"{"defaultProjectLocation":"/"}"#).unwrap();
+    let loaded = Settings::load(&path).unwrap();
+    assert_eq!(
+        loaded.default_project_location,
+        Settings::default().default_project_location
+    );
+    assert_ne!(loaded.default_project_location, PathBuf::from("/"));
 }

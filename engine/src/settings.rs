@@ -186,7 +186,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            default_project_location: documents_dir().unwrap_or_else(|| PathBuf::from("/")),
+            default_project_location: default_projects_dir(),
             agent_engine: "claude".into(),
             claude_path: None,
             codex_path: None,
@@ -212,10 +212,19 @@ impl Default for Settings {
     }
 }
 
-fn documents_dir() -> Option<PathBuf> {
-    directories::UserDirs::new()?
-        .document_dir()
-        .map(Path::to_path_buf)
+fn default_projects_dir() -> PathBuf {
+    let user = directories::UserDirs::new();
+    projects_dir(
+        user.as_ref()
+            .and_then(|u| u.document_dir())
+            .map(Path::to_path_buf),
+        user.as_ref().map(|u| u.home_dir().to_path_buf()),
+    )
+}
+
+/// Where new projects start: Documents, or the home folder without one.
+fn projects_dir(documents: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
+    documents.or(home).unwrap_or_else(|| PathBuf::from("."))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -273,7 +282,14 @@ impl Settings {
 
     pub fn load(path: &Path) -> Result<Self, SettingsError> {
         match std::fs::read_to_string(path) {
-            Ok(json) => Ok(serde_json::from_str(&json)?),
+            Ok(json) => {
+                let mut settings: Self = serde_json::from_str(&json)?;
+                // Projects cannot be made in the filesystem root.
+                if settings.default_project_location == Path::new("/") {
+                    settings.default_project_location = default_projects_dir();
+                }
+                Ok(settings)
+            }
             // A missing settings file is a fresh install, not an error.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e.into()),
@@ -289,4 +305,21 @@ impl Settings {
 
 pub fn settings_path() -> PathBuf {
     crate::storage::config_dir().join("settings.json")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_projects_go_to_documents_and_without_it_to_home() {
+        let documents = Some(PathBuf::from("/home/user/Documents"));
+        let home = Some(PathBuf::from("/home/user"));
+        assert_eq!(
+            projects_dir(documents, home.clone()),
+            PathBuf::from("/home/user/Documents")
+        );
+        assert_eq!(projects_dir(None, home), PathBuf::from("/home/user"));
+        assert_eq!(projects_dir(None, None), PathBuf::from("."));
+    }
 }
