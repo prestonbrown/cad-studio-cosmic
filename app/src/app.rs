@@ -463,7 +463,7 @@ impl Application for CadStudio {
             Message::SigTerm => {
                 // upstream's handler: terminateAll() then exit(0)
                 engine::processes::terminate_all();
-                cosmic::iced::exit()
+                leave()
             }
             Message::Noop => Task::none(),
         };
@@ -1558,7 +1558,7 @@ impl CadStudio {
         self.windows.remove(&id);
         if self.windows.is_empty() {
             engine::processes::terminate_all();
-            return cosmic::iced::exit();
+            leave();
         }
         Task::none()
     }
@@ -1869,6 +1869,13 @@ fn python_events(handle: EnvHandle) -> Task<Action<Message>> {
         },
     ))
     .map(Action::App)
+}
+
+/// Ends the process, once the engine's children are terminated. Closing the toolkit's event loop instead frees the
+/// Wayland connection while the toolkit's own Wayland thread may still be destroying its popups and cursors on it,
+/// which crashes.
+fn leave() -> ! {
+    std::process::exit(0)
 }
 
 /// The SIGTERM watcher (CADStudioApp.swift:42-49's dispatch source).
