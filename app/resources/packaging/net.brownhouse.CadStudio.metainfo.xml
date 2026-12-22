@@ -61,6 +61,7 @@
           <li>Keyboard Shortcuts window (Ctrl+?)</li>
           <li>About and Keyboard Shortcuts are at the end of the View menu</li>
           <li>Fixes a possible crash when quitting</li>
+          <li>Setup now installs a version of build123d that CAD Studio works with. Environments made since December 18 may have a newer one, which can make drawings fail or slow; the app offers to install it again.</li>
         </ul>
       </description>
     </release>

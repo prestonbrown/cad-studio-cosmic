@@ -32,7 +32,8 @@ gzip -9n < "$root/app/resources/packaging/cad-studio.1" > "$share/man/man1/cad-s
 # package); it sits beside usr/, outside the installed tree. Its entries are
 # the list items of the metainfo's newest release.
 notes=$(awk '/<\/release>/{exit} /<release /{on=1} on && /<li>/' \
-    "$share/metainfo/$app_id.metainfo.xml" | sed 's|.*<li>|  * |; s|</li>.*||')
+    "$share/metainfo/$app_id.metainfo.xml" | sed 's|.*<li>|  * |; s|</li>.*||' |
+    fold -s -w 76 | sed 's/ *$//; s/^[^ ]/    &/')
 printf '%s\n' "cad-studio-cosmic ($version-1) unstable; urgency=medium" "" \
     "${notes:-  * Release $version.}" "" \
     " -- Preston Brown <pbrown@brown-house.net>  $(date -R)" > "$dest/changelog"

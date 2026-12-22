@@ -39,8 +39,8 @@ A setup sheet asks how you print:
 
 Click **Continue**. You can change all three later in Settings.
 
-CAD Studio then looks for its Python environment. If there is none, it offers to install one with build123d,
-matplotlib and numpy. The installation downloads about 200 MB from PyPI and takes about 750 MB on disk. It goes
+CAD Studio then looks for its Python environment. If there is none, it offers to install one with build123d
+(a version below 0.14, which CAD Studio works with), matplotlib and numpy. The installation downloads about 200 MB from PyPI and takes about 750 MB on disk. It goes
 in `~/.local/share/cad-studio/venv`.
 
 - With [`uv`](https://docs.astral.sh/uv/) installed, the environment uses Python 3.12, which `uv` downloads if
@@ -366,6 +366,11 @@ configuration**.
 
 Install `uv`, or a Python in that range, then use **Settings > Python > Reinstall…**. On Debian and Ubuntu the
 `venv` module is in the `python3-venv` package.
+
+### "The Python environment has build123d X, which CAD Studio can't use yet. Install it again to get a version that works."
+
+The environment has build123d 0.14 or later, which can make drawings fail or slow. Click **Install** on the
+setup sheet. It replaces the environment with one CAD Studio works with.
 
 ### The build123d installation fails, or "build123d or matplotlib can't be imported"
 

@@ -26,7 +26,8 @@ It is a Rust port of [cad-studio](https://github.com/filippofinke/cad-studio) by
 - With Claude Code, the agent runs commands on your computer as you, without asking first. You can
   [restrict this](docs/MANUAL.md#what-the-agent-can-do-on-your-computer).
 - On first start the app installs its own Python environment: about 200 MB to download, about 750 MB on disk.
-  It uses [`uv`](https://docs.astral.sh/uv/) if present, otherwise Python 3.10 to 3.13 with `venv`.
+  It uses [`uv`](https://docs.astral.sh/uv/) if present, otherwise Python 3.10 to 3.13 with `venv`. Setup installs
+  a build123d version the app works with.
 
 ## Install
 
@@ -50,7 +51,7 @@ The Flatpak is not a sandbox: it starts your agent and Python on the host. See
 3. Click **Create New Project…**, name it and choose where its folder goes.
 4. Type what you want, for example "a 40 × 40 × 3 mm L bracket with two M4 holes", and press Enter.
 
-Ctrl+? lists every key.
+Ctrl+? lists every key. `cad-studio --help` lists the command line options.
 
 ## Where data is stored
 
