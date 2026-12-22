@@ -80,7 +80,7 @@ compilazione-interrotta = Build stopped
 compilazione-manuale-di-model-py = Manual build of model.py
 componenti-installati = Components installed
 comprimi-i-parametri = Collapse parameters
-con-bash-limitato-l-agente-pu-eseguire-solo-l-interprete-python-dell-ambiente-di-cad-studio-e-alcuni-comandi-di-sola-lettura-ls-cat-head-pi-sicuro-ma-l-agente-ha-meno-autonomia-per-diagnosticare-i-problemi-e-alcuni-tentativi-potrebbero-essere-rifiutati = With restricted Bash the agent can only run the Python interpreter of the CAD Studio environment and a few read-only commands (ls, cat, head…). It’s safer, but the agent has less freedom to diagnose problems and some attempts may be denied.
+con-bash-limitato-l-agente-pu-eseguire-solo-l-interprete-python-dell-ambiente-di-cad-studio-e-alcuni-comandi-di-sola-lettura-ls-cat-head-pi-sicuro-ma-l-agente-ha-meno-autonomia-per-diagnosticare-i-problemi-e-alcuni-tentativi-potrebbero-essere-rifiutati = With restricted Bash the agent can only run the Python interpreter of the CAD Studio environment, commands that read files (ls, cat, head…) and commands that change files in the project folder (cp, mv, rm…). Python can still do anything you can. The agent has less freedom to diagnose problems and some attempts may be denied.
 configura-l-agente = Set up the agent…
 confronta-con = Compare with
 continua = Continue
@@ -407,7 +407,7 @@ chiudi-finestra = Close Window
 esci = Quit
 
 # Other agents (ACP)
-acp-footer = Runs any coding agent that speaks the Agent Client Protocol. The agent asks before it acts.
+acp-footer = Runs any coding agent that speaks the Agent Client Protocol. The agent decides which actions it asks you about first.
 acp-custom-option = Custom command
 acp-command-label = Command
 acp-command-placeholder = my-agent --acp
