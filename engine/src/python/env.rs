@@ -92,7 +92,7 @@ pub enum EnvStep {
 /// errors ProcessRunner throws). Named, not worded: the app localizes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallError {
-    /// `non-stato-trovato-n-uv-n-un-python-3-10-3-13-…` (pythonNotFound).
+    /// `python-not-found` (pythonNotFound).
     PythonNotFound,
     /// `il-comando-non-riuscito-controlla-il-log-per-i-dettagli`
     /// (commandFailed) — `command` is the program's last path component.

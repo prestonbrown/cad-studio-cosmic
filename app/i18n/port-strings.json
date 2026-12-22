@@ -54,5 +54,13 @@
       "de": "Die Python-Umgebung enthält build123d %@, das CAD Studio noch nicht verwenden kann. Installiere sie erneut, um eine passende Version zu erhalten.",
       "fr": "L’environnement Python contient build123d %@, que CAD Studio ne peut pas encore utiliser. Réinstallez-le pour obtenir une version compatible."
     }
+  },
+  "python-not-found": {
+    "localizations": {
+      "en": "Neither uv nor Python 3.10–3.13 was found. Install uv, or Python 3.12 with the venv module, and try again.",
+      "it": "Non è stato trovato né uv né un Python 3.10–3.13. Installa uv, oppure Python 3.12 con il modulo venv, e riprova.",
+      "de": "Weder uv noch Python 3.10–3.13 wurde gefunden. Installiere uv oder Python 3.12 mit dem Modul venv und versuche es erneut.",
+      "fr": "Ni uv ni Python 3.10–3.13 n’ont été trouvés. Installez uv, ou Python 3.12 avec le module venv, et réessayez."
+    }
   }
 }

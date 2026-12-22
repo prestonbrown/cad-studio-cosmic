@@ -420,3 +420,5 @@ acp-permission-more =
         [one] Une autre question attend.
        *[other] { $count } autres questions attendent.
     }
+# Port addition (no upstream key).
+python-not-found = Ni uv ni Python 3.10–3.13 n’ont été trouvés. Installez uv, ou Python 3.12 avec le module venv, et réessayez.

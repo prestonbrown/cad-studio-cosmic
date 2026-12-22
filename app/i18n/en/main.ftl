@@ -420,3 +420,5 @@ acp-permission-more =
         [one] 1 more question is waiting.
        *[other] { $count } more questions are waiting.
     }
+# Port addition (no upstream key).
+python-not-found = Neither uv nor Python 3.10–3.13 was found. Install uv, or Python 3.12 with the venv module, and try again.

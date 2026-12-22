@@ -33,9 +33,7 @@ pub fn env_step(step: EnvStep) -> String {
 /// text after the program name, as ProcessRunner's thrown error reads.
 pub fn install_error(error: &InstallError) -> String {
     match error {
-        InstallError::PythonNotFound => fl!(
-            "non-stato-trovato-n-uv-n-un-python-3-10-3-13-installa-uv-brew-install-uv-oppure-python-3-12-e-riprova"
-        ),
+        InstallError::PythonNotFound => fl!("python-not-found"),
         InstallError::CommandFailed { command } => fl!(
             "il-comando-non-riuscito-controlla-il-log-per-i-dettagli",
             command = command
@@ -231,6 +229,25 @@ mod tests {
                 "„/tmp/Staffa.txt“ ist kein Ordner.",
                 "« /tmp/Staffa.txt » n’est pas un dossier.",
             ]
+        );
+    }
+
+    #[test]
+    fn a_missing_python_names_no_macos_installer_in_any_language() {
+        let _lang = crate::localize::pin_en();
+        let mut rendered = Vec::new();
+        for lang in ["en", "it", "de", "fr"] {
+            crate::localize::select(lang);
+            rendered.push(install_error(&InstallError::PythonNotFound));
+        }
+        crate::localize::select("en");
+        for text in &rendered {
+            assert!(!text.contains("brew"), "{text}");
+            assert!(text.contains("venv") && text.contains("3.12"), "{text}");
+        }
+        assert_eq!(
+            rendered[0],
+            "Neither uv nor Python 3.10–3.13 was found. Install uv, or Python 3.12 with the venv module, and try again."
         );
     }
 
