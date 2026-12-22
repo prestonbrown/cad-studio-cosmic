@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """Convert an Xcode String Catalog to fluent .ftl files.
 
-Usage: python3 scripts/extract_xcstrings.py fixtures/upstream/Localizable.xcstrings app/i18n
+Usage: python3 scripts/extract_xcstrings.py --overwrite-hand-edits \\
+           fixtures/upstream/Localizable.xcstrings app/i18n
+The catalogs in app/i18n hold edits made by hand that exist nowhere else, and
+this script replaces those files. Without the flag it writes nothing and exits
+with status 2. To change or add a string, edit app/i18n/<lang>/main.ftl.
+
 Writes <out>/<lang>/main.ftl for every localization present. Keys are sanitized
 to [a-z0-9-]; collisions get a -2 suffix. Port-added strings (no upstream key)
 merge in from <out>/port-strings.json so a re-vendor keeps them. A mapping
@@ -160,6 +165,10 @@ def render(key: str, raw_value: str, comments: list[str]) -> list[str]:
     return lines
 
 
+SCRIPT = "scripts/extract_xcstrings.py"
+OVERWRITE_FLAG = "--overwrite-hand-edits"
+
+
 def main(src: str, out: str) -> None:
     data = json.loads(Path(src).read_text())
     strings = data["strings"]
@@ -181,7 +190,7 @@ def main(src: str, out: str) -> None:
         used: set[str] = set()
         d = outp / lang
         d.mkdir(parents=True, exist_ok=True)
-        lines = [f"# Generated from {src} — do not edit by hand; source of record is en."]
+        lines = [f"# Generated from {src}, then edited by hand. {SCRIPT} overwrites this file."]
         renames = []
         for raw, value in pairs:
             key = ftl_key(raw, used)
@@ -206,4 +215,15 @@ def main(src: str, out: str) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2])
+    args = sys.argv[1:]
+    if OVERWRITE_FLAG not in args:
+        print(
+            f"{SCRIPT} replaces <out>/<lang>/main.ftl and every edit made there by hand.\n"
+            f"Nothing was written. To do it anyway, pass {OVERWRITE_FLAG}.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+    args.remove(OVERWRITE_FLAG)
+    if len(args) != 2:
+        sys.exit(f"usage: {SCRIPT} {OVERWRITE_FLAG} <xcstrings> <out>")
+    main(args[0], args[1])

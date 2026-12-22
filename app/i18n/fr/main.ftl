@@ -1,4 +1,4 @@
-# Generated from fixtures/upstream/Localizable.xcstrings — do not edit by hand; source of record is en.
+# Generated from fixtures/upstream/Localizable.xcstrings, then edited by hand. scripts/extract_xcstrings.py overwrites this file.
 motion-value-row = {$name} {$value}
 s = {$time} / {$duration} s
 ha-terminato-con-un-errore-codice-d = {$agent} s’est arrêté avec une erreur (code {$code}).
