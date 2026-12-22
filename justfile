@@ -21,6 +21,7 @@ app-id := "net.brownhouse.CadStudio"
 
 # Install user-local: the cad-studio binary to ~/.local/bin, the desktop
 # entry to ~/.local/share/applications, metainfo to ~/.local/share/metainfo,
+# the man page to ~/.local/share/man,
 # and the 128/256/512 hicolor icons to ~/.local/share/icons/hicolor
 # (libcosmic's icon lookup scans the theme directory, so no
 # gtk-update-icon-cache pass is needed). Builds the app binary first —
@@ -50,6 +51,7 @@ uninstall:
         $HOME/.local/share/applications/{{app-id}}.desktop \
         $HOME/.local/share/metainfo/{{app-id}}.metainfo.xml \
         $HOME/.local/share/licenses/cad-studio-cosmic/LICENSE \
+        $HOME/.local/share/man/man1/cad-studio.1.gz \
         $HOME/.local/share/icons/hicolor/128x128/apps/{{app-id}}.png \
         $HOME/.local/share/icons/hicolor/256x256/apps/{{app-id}}.png \
         $HOME/.local/share/icons/hicolor/512x512/apps/{{app-id}}.png

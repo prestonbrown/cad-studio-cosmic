@@ -9,18 +9,62 @@
   <metadata_license>MIT</metadata_license>
   <project_license>MIT</project_license>
   <description>
-    <p>Describe a part, get a printable model. CAD Studio drives your locally installed Claude Code (or Codex) and build123d to turn a description into a printable 3D model and its technical drawing.</p>
+    <p>CAD Studio turns a written description into a 3D-printable part. A coding agent installed on your computer (Claude Code, Codex, or another that speaks the Agent Client Protocol) writes a build123d script, and the app runs it and shows the model, its parameters and its technical drawing.</p>
+    <ul>
+      <li>Rebuild the model with parameter sliders</li>
+      <li>Measure, cut a section, lay parts on a print plate and play animations in 3D</li>
+      <li>Keep a version history and compare versions</li>
+      <li>Export the files or open the print plate in your slicer</li>
+    </ul>
+    <p>You need an agent and your own account with its maker. What you type and attach is sent to that service. With Claude Code, the agent runs commands on your computer without asking unless you restrict it. The first start downloads about 200 MB of Python packages.</p>
     <p>Based on cad-studio 1.2.0 by Filippo Finke.</p>
   </description>
   <developer id="net.brownhouse">
     <name>Preston Brown</name>
   </developer>
+  <screenshots>
+    <screenshot type="default">
+      <caption>A project with the chat, a two-part box in 3D and its drawing</caption>
+      <image>https://raw.githubusercontent.com/prestonbrown/cad-studio-cosmic/main/docs/images/project.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The parts laid out on the print plate</caption>
+      <image>https://raw.githubusercontent.com/prestonbrown/cad-studio-cosmic/main/docs/images/plate.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The model cut open with the section tool</caption>
+      <image>https://raw.githubusercontent.com/prestonbrown/cad-studio-cosmic/main/docs/images/section.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>An agent asking permission, with a queued message</caption>
+      <image>https://raw.githubusercontent.com/prestonbrown/cad-studio-cosmic/main/docs/images/permission.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The welcome window with recent projects</caption>
+      <image>https://raw.githubusercontent.com/prestonbrown/cad-studio-cosmic/main/docs/images/welcome.png</image>
+    </screenshot>
+  </screenshots>
   <url type="homepage">https://prestonbrown.github.io/cad-studio-cosmic/</url>
   <url type="vcs-browser">https://github.com/prestonbrown/cad-studio-cosmic</url>
+  <url type="bugtracker">https://github.com/prestonbrown/cad-studio-cosmic/issues</url>
+  <url type="help">https://github.com/prestonbrown/cad-studio-cosmic/blob/main/docs/MANUAL.md</url>
+  <provides>
+    <binary>cad-studio</binary>
+  </provides>
   <content_rating type="oars-1.1"/>
   <launchable type="desktop-id">net.brownhouse.CadStudio.desktop</launchable>
   <releases>
-    <release version="@CARGO_PKG_VERSION@" date="2026-12-19">
+    <release version="@CARGO_PKG_VERSION@" date="2026-12-22">
+      <description>
+        <ul>
+          <li>Use Gemini CLI or another ACP agent; it asks before it acts</li>
+          <li>Keyboard Shortcuts window (Ctrl+?)</li>
+          <li>About and Keyboard Shortcuts are at the end of the View menu</li>
+          <li>Fixes a possible crash when quitting</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.0.3" date="2026-12-19">
       <description>
         <ul>
           <li>Queued messages are sent together when Claude Code or Codex finishes</li>

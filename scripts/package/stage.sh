@@ -2,7 +2,7 @@
 # Lays the freedesktop part of a release package into <dest>/usr/share from
 # app/resources/packaging/ and the app rasters: the desktop entry with
 # @BIN@ -> $EXEC (default /usr/bin/cad-studio), the metainfo with the
-# workspace version, the 128/256/512 hicolor icons and the LICENSE. The binary itself is
+# workspace version, the 128/256/512 hicolor icons, the man page and the LICENSE. The binary itself is
 # placed by each packager. `just install` renders the same templates.
 #   stage.sh <dest>
 # VERSION overrides the version read from cargo (a build with no cargo index).
@@ -25,9 +25,14 @@ install -m 644 "$root/app/resources/app-icon-128.png" "$share/icons/hicolor/128x
 install -m 644 "$root/app/resources/app-icon.png" "$share/icons/hicolor/256x256/apps/$app_id.png"
 install -m 644 "$root/app/resources/app-icon@2x.png" "$share/icons/hicolor/512x512/apps/$app_id.png"
 install -D -m 644 "$root/LICENSE" "$share/licenses/cad-studio-cosmic/LICENSE"
+mkdir -p "$share/man/man1"
+gzip -9n < "$root/app/resources/packaging/cad-studio.1" > "$share/man/man1/cad-studio.1.gz"
 
 # Debian changelog for cargo-deb (lintian requires one for a non-native
-# package); it sits beside usr/, outside the installed tree.
+# package); it sits beside usr/, outside the installed tree. Its entries are
+# the list items of the metainfo's newest release.
+notes=$(awk '/<\/release>/{exit} /<release /{on=1} on && /<li>/' \
+    "$share/metainfo/$app_id.metainfo.xml" | sed 's|.*<li>|  * |; s|</li>.*||')
 printf '%s\n' "cad-studio-cosmic ($version-1) unstable; urgency=medium" "" \
-    "  * Release $version." "" \
+    "${notes:-  * Release $version.}" "" \
     " -- Preston Brown <pbrown@brown-house.net>  $(date -R)" > "$dest/changelog"

@@ -1,0 +1,389 @@
+# CAD Studio manual
+
+CAD Studio turns a written description into a 3D-printable part. For installing and for where data is stored,
+see the [README](../README.md).
+
+## Contents
+
+- [First start](#first-start)
+- [The agent](#the-agent)
+- [What the agent can do on your computer](#what-the-agent-can-do-on-your-computer)
+- [Projects](#projects)
+- [Writing a prompt](#writing-a-prompt)
+- [While the agent works](#while-the-agent-works)
+- [Changing parameters](#changing-parameters)
+- [The 3D viewer](#the-3d-viewer)
+- [Parts and the print plate](#parts-and-the-print-plate)
+- [Animation](#animation)
+- [The technical drawing](#the-technical-drawing)
+- [Versions](#versions)
+- [Printing and export](#printing-and-export)
+- [Arranging the window](#arranging-the-window)
+- [Settings](#settings)
+- [Flatpak](#flatpak)
+- [Keyboard reference](#keyboard-reference)
+- [Command line](#command-line)
+- [Troubleshooting](#troubleshooting)
+
+## First start
+
+A setup sheet asks how you print:
+
+| Field | Choices |
+|---|---|
+| Printer type | FDM (filament), Multi-material FDM, Resin, SLS (powder) |
+| Model | Optional, for example the name of your printer. The agent uses it for the build volume. |
+| Units | Millimeters, centimeters, meters, inches |
+
+![The setup sheet asking for printer type, model and units](images/setup.png)
+
+Click **Continue**. You can change all three later in Settings.
+
+CAD Studio then looks for its Python environment. If there is none, it offers to install one with build123d,
+matplotlib and numpy. The installation downloads about 200 MB from PyPI and takes about 750 MB on disk. It goes
+in `~/.local/share/cad-studio/venv`.
+
+- With [`uv`](https://docs.astral.sh/uv/) installed, the environment uses Python 3.12, which `uv` downloads if
+  you do not have it.
+- Without `uv`, you need Python 3.10 to 3.13 with the `venv` module.
+
+**Show Details** shows the installer's output. **Later** closes the sheet; building models stays unavailable
+until the environment is installed.
+
+## The agent
+
+CAD Studio does not include a model. It runs a coding agent that is installed on your computer, signed in with
+your own account:
+
+| Agent | Install | Sign in |
+|---|---|---|
+| Claude Code (the default) | `curl -fsSL https://claude.ai/install.sh \| bash` | run `claude` |
+| Codex | `npm install -g @openai/codex` | `codex login` |
+| Gemini CLI | `npm install -g @google/gemini-cli` | with its own command |
+| Another agent that speaks the Agent Client Protocol | as its maker describes | with its own command |
+
+Pick the agent in **Settings > Agent**. Claude Code and Codex have their own entries. The others are under
+**ACP agent**, with presets for Gemini CLI and for two adapters that run Claude Code and Codex through `npx`
+(these need Node.js, and `npx` downloads the adapter from npm).
+
+![The Agent tab of Settings: executable, version, model, effort and Restricted Bash](images/settings-agent.png)
+
+Each request costs what it costs on your plan with that service. CAD Studio sends:
+
+- what you type, and the chat so far;
+- the files you attach, when the agent reads them;
+- instructions describing how to write the model, with the project folder's name, your units, printer type
+  and printer model;
+- the Python package versions, and the names of the files in the project's `output/` and `references/`;
+- whatever the agent reads while it works, including `model.py` and error messages.
+
+With Claude Code, if a long conversation sits idle for 55 minutes while the app is open, CAD Studio asks Claude
+Code to compact it. This is a request on your account that you did not type.
+
+## What the agent can do on your computer
+
+The agent is a program running as you. How far it can go depends on which one you use.
+
+| Agent | Commands and files |
+|---|---|
+| Claude Code | Runs commands and edits files without asking. It is told to stay in the project folder, but nothing enforces that for commands. |
+| Claude Code with **Restricted Bash** | Commands are limited to the app's Python and `ls`, `cat`, `head`, `tail`, `wc`, `file`, `test`, `pwd`, `stat`. Python can still do anything you can. |
+| Codex | Runs in Codex's sandbox: it can write only in the project folder and has no network access. |
+| ACP agent | Asks before it acts, according to its own rules. |
+
+The app also runs the project's `model.py` itself, as you, when you build or move a slider. Only open project
+folders from people you trust.
+
+## Projects
+
+A project is a folder. The welcome window creates one or opens one, and lists recent projects. Right-click a
+recent project to open it, show it in Files or remove it from the list.
+
+![The welcome window: Create New Project, Open Existing Project and three recent projects](images/welcome.png)
+
+To create a project, click **Create New Project…**, type a name, click **Next** and choose where the folder
+goes. The name cannot start with a period or contain `/` or `:`.
+
+| In the folder | What it is |
+|---|---|
+| `model.py` | The build123d script that makes the part |
+| `output/` | 3MF, STL, STEP, print plate, drawings |
+| `references/` | Copies of the files you attached |
+| `.cadstudio/` | Chat, versions and the agent's raw logs |
+
+`.cadstudio/` holds your conversation. Leave it out if you share the folder and want the chat kept private. The
+folder layout is the one the macOS cad-studio uses.
+
+## Writing a prompt
+
+Type in the box under the chat and press Enter. Shift+Enter starts a new line. An empty chat offers four
+examples to click.
+
+Say what the part is for and give the sizes that matter:
+
+- "A wall hook for a 25 mm rail, holding 2 kg, with two countersunk M4 screws."
+- "Make the walls 3 mm and add a 6 mm cable hole on the left side."
+- "Split it into a base and a lid that snaps on."
+
+The agent writes or changes `model.py`, runs it, and the model and drawing appear. For parts that move, ask for
+an animation.
+
+To attach reference images or files, click the paperclip, drop them on the chat, or press Ctrl+V with files or
+an image on the clipboard. Sketches, photos, PDFs, STEP, STL and 3MF files are useful. A message with only
+attachments asks for a model based on them.
+
+## While the agent works
+
+The chat shows the agent's text and each step it takes. Open a step to see its input and output.
+
+You can keep typing. Messages sent during a turn are queued and go out together as one when the turn ends.
+Remove a queued message with its cross.
+
+To stop, click the stop button, or press Escape or Ctrl+period. Stopping, or an error, holds the queue: click
+**Send now**, or type the next message and the queued ones go with it.
+
+An ACP agent may ask permission before an action. The turn waits until you answer.
+
+![An agent asking permission to run a command, with a queued message below](images/permission.png)
+
+## Changing parameters
+
+The **Parameters** card over the model lists the numbers at the top of `model.py`. Drag a slider and release
+it, or click the value and type one. The app rewrites the line in `model.py` and rebuilds without the agent. A
+value that was a whole number stays whole while you drag.
+
+The same build runs with **Model > Build Model**, Ctrl+B or the play button, for example after you edit
+`model.py` in your own editor.
+
+If the script fails, the chat says so. **Details** shows the error and **Ask the agent to fix it** sends it to
+the agent.
+
+![A failed build in the chat, with a button to ask the agent to fix it](images/build-error.png)
+
+## The 3D viewer
+
+| To | Do |
+|---|---|
+| Orbit | Drag |
+| Pan | Right-drag, middle-drag, or Shift or Alt with drag or scroll |
+| Zoom | Scroll |
+| Fit the model | Ctrl+Shift+0, or F while the viewer has focus |
+
+The bar under the model has, from the left:
+
+- **Iso**, **Front**, **Top**, **Right** views;
+- the grid and wireframe switches;
+- **Measure**: click two points to read the distance and its X, Y and Z parts. Escape clears it;
+- **Section**: cuts the model along X, Y or Z, with a slider for the position;
+- **Animation**, or **Create animation** when the model has none;
+- the model's size.
+
+![The model cut open along X, with the axis buttons and position slider](images/section.png)
+
+## Parts and the print plate
+
+A model made of several pieces gets a **Parts** card with three views:
+
+- **Assembled**: as the pieces fit together.
+- **Exploded**: pulled apart, with a slider for the distance.
+- **Plate**: as the agent laid them out for printing, from `plate.3mf`.
+
+![The Plate view: the box and its lid lying side by side on the print bed](images/plate.png)
+
+The eye hides a part and the link icon keeps it in its assembled place while the others move apart.
+Double-click a part's name to show it alone.
+
+## Animation
+
+When the model has a motion study (`output/animation.json`), the animation button plays it. Ask for one in the
+chat, or click **Create animation**.
+
+![A lid lifting in an animation, with the timeline, speed and values](images/animation.png)
+
+Drag the timeline to step through, choose a speed, and turn **Loop** on or off. Space plays and pauses while
+the viewer has focus. Parts that do not move are drawn see-through. Colliding parts turn red and are listed in
+the header.
+
+The motion is computed by a script the agent wrote. Treat it as a sketch, not an engineering analysis.
+
+## The technical drawing
+
+The drawing pane shows the pages the script drew: the whole object, then one page per part.
+
+- Choose a page from the list or with the arrows.
+- Scroll to zoom and drag to move. Double-click or **Fit** shows the whole page.
+- **Open in Viewer** opens the PDF in your PDF reader.
+
+## Versions
+
+Every turn or build that changes `model.py` is saved as a version. The clock button in the header lists them.
+Click one to restore its script, its output files and the chat as it was.
+
+![The version list with two versions](images/versions.png)
+
+To compare without restoring, choose a version under **Compare with** in the Parameters card. Its shape is
+drawn in orange and its values are shown beside the current ones.
+
+## Printing and export
+
+The buttons at the right of the header, also in the **Model** menu:
+
+- **Show in Files** opens the project folder.
+- **Export Package** writes a ZIP with `model.py` and everything in `output/`.
+- **Open in Slicer** opens the print plate with the application your desktop uses for 3MF files.
+
+STL and 3MF files are always in millimeters. Look over wall thickness, fit and orientation in your slicer
+before printing.
+
+## Arranging the window
+
+**View > Layout** has four arrangements: chat on the left, on the right, at the bottom, or three columns. You
+can also drag a pane by the grip in its corner, and drag the borders to resize. F9 hides the chat. The app
+follows the COSMIC theme.
+
+## Settings
+
+Open with Ctrl+comma.
+
+### General
+
+| Setting | Default | What it does |
+|---|---|---|
+| New projects location | Documents | Where the folder chooser starts |
+| Language | System Language | English, German, French or Italian. Applies at the next start. |
+| Printer type, Model, Units | FDM, empty, millimeters | As in the setup sheet |
+
+### Agent
+
+| Setting | Default | What it does |
+|---|---|---|
+| Agent | Claude Code | Claude Code, Codex or an ACP agent. Open projects continue with the new one. |
+| Custom path | Automatic | The agent's executable, if the app does not find it |
+| Model | the agent's default | A model name the agent accepts |
+| Effort | Agent default | Low, medium or high. Lower answers sooner. Claude Code and Codex. |
+| Restricted Bash | off | Claude Code only. See [above](#what-the-agent-can-do-on-your-computer). |
+
+For an ACP agent the tab has the preset, the command (for **Custom command**) and **Check**.
+
+### Python
+
+Shows the environment's interpreter and build123d version. **Check** tests it. **Reinstall…** deletes it and
+installs it again.
+
+### Advanced
+
+| Setting | Default | What it does |
+|---|---|---|
+| Output format | stream-json (real time) | Claude Code only. `json` shows the reply only when it is complete. |
+| Ignore the agent's personal configuration | on | Skips your Claude Code user settings, hooks, plugins and MCP servers, or Codex `config.toml`. Turn it off if signing in depends on them. |
+
+## Flatpak
+
+The Flatpak starts your agent, `uv` and Python on the host with `flatpak-spawn --host`. That needs the
+`org.freedesktop.Flatpak` permission, which lets the app run any program as you, and it also has your home
+folder. It is not a sandbox.
+
+- Install the agent and `uv` or Python on the host. A Flatpak copy of them is not found.
+- Keep projects inside your home folder.
+- Settings and the Python environment are under `~/.var/app/net.brownhouse.CadStudio/`, separate from a `.deb`
+  or source install.
+
+If the permission has been removed, grant it again:
+
+```sh
+flatpak override --user --talk-name=org.freedesktop.Flatpak net.brownhouse.CadStudio
+```
+
+## Keyboard reference
+
+Ctrl+? shows this list in the app.
+
+| Keys | Action |
+|---|---|
+| Ctrl+N | New project |
+| Ctrl+O | Open project |
+| Ctrl+comma | Settings |
+| Ctrl+? | Keyboard shortcuts |
+| Ctrl+W | Close window |
+| Ctrl+Q | Quit |
+| F11 | Full screen |
+| F9 | Show or hide the chat |
+| Ctrl+1 | Go to the chat |
+| Ctrl+2 | Go to the 3D viewer |
+| Ctrl+3 | Go to the drawing |
+| Ctrl+L | Write a message |
+| Ctrl+Shift+1 | Isometric view |
+| Ctrl+Shift+2 | Front view |
+| Ctrl+Shift+3 | Top view |
+| Ctrl+Shift+4 | Right view |
+| Ctrl+Shift+0 | Fit the model |
+| F | Fit the model, with the viewer focused |
+| Ctrl+Shift+I | Show or hide parameters |
+| Ctrl+= or Ctrl++ | Zoom the drawing in |
+| Ctrl+- | Zoom the drawing out |
+| Ctrl+0 | Drawing at actual size |
+| Ctrl+B | Build the model |
+| Escape | Stop, while the agent or a build is running |
+| Ctrl+. | Stop |
+| Ctrl+Shift+E | Export the package |
+| Ctrl+Shift+R | Show in Files |
+| Space | Play or pause the animation, with the viewer focused |
+| Escape | Clear the measurement, with the viewer focused |
+| Enter | Send the message, or confirm a dialog |
+| Shift+Enter | New line in a message |
+| Ctrl+V | Paste text or attach files |
+
+## Command line
+
+`cad-studio` starts the app. `cad-studio --version` (or `-V`) prints the version. There are no other options.
+
+## Troubleshooting
+
+### "Claude Code not found" or "Codex not found"
+
+The app searched your login shell's `PATH` and the usual install folders. Install the agent with one of the
+commands on the sheet, or type its path in **Executable path** and click **Check**.
+
+### "... isn't signed in"
+
+Run the command the message names (`claude`, or `codex login`) in a terminal and sign in, then send again. If
+you sign in through your own settings, such as `apiKeyHelper`, turn off **Ignore the agent's personal
+configuration**.
+
+### An ACP agent does not start
+
+**Settings > Agent > Check** says why. A message that the program "was not found" means it is not on your
+`PATH`; the two adapter presets need Node.js. The app gives the agent 30 seconds to answer when it starts.
+
+### "Neither uv nor Python 3.10–3.13 was found"
+
+Install `uv`, or a Python in that range, then use **Settings > Python > Reinstall…**. On Debian and Ubuntu the
+`venv` module is in the `python3-venv` package.
+
+### The build123d installation fails, or "build123d or matplotlib can't be imported"
+
+Open **Show Details** for the installer's message. Check your network connection and free disk space, then use
+**Settings > Python > Reinstall…**.
+
+### "model.py failed to build"
+
+Open **Details** in the chat, then **Ask the agent to fix it**. You can also restore an earlier version.
+
+### "Export failed"
+
+The export needs `/usr/bin/zip`. Install your distribution's `zip` package and check that the destination is
+writable.
+
+### "The settings file cannot be read, so changes are not saved"
+
+`~/.config/cad-studio/settings.json` is damaged. Fix or delete it. The reason is printed to the terminal when
+you start `cad-studio` from one.
+
+### "Missing output files" or a drawing does not appear
+
+The agent did not finish writing the outputs. Ask it in the chat to produce them.
+
+### Reporting a problem
+
+Each agent turn is logged in the project's `.cadstudio/logs/`. A log contains your conversation, so read it
+before you attach it to an [issue](https://github.com/prestonbrown/cad-studio-cosmic/issues).

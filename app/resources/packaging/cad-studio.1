@@ -1,0 +1,45 @@
+.TH CAD-STUDIO 1 "2026-12-22" "CAD Studio" "User Commands"
+.SH NAME
+cad\-studio \- describe a part, get a printable model
+.SH SYNOPSIS
+.B cad\-studio
+.RB [ \-V | \-\-version ]
+.SH DESCRIPTION
+.B cad\-studio
+opens CAD Studio, which turns a written description into a 3D\-printable part.
+A coding agent installed on the computer (Claude Code, Codex, or another that
+speaks the Agent Client Protocol) writes a build123d script; the app runs it and
+shows the model, its parameters and its technical drawing.
+.PP
+The agent uses your account with its maker, and what you type and attach is sent
+to that service.
+Claude Code runs commands without asking unless Restricted Bash is on in
+Settings.
+.SH OPTIONS
+.TP
+.BR \-V ", " \-\-version
+Print the version and exit.
+This is read only as the first argument.
+.SH FILES
+.TP
+.I ~/.config/cad\-studio/settings.json
+Settings.
+.TP
+.I ~/.local/share/cad\-studio/
+The Python environment with build123d.
+.TP
+.I ~/.cache/cad\-studio/
+Cached drawing views.
+.TP
+.IR project /model.py
+The script that makes the part.
+.TP
+.IR project /output/
+Model, print plate and drawing files.
+.TP
+.IR project /.cadstudio/
+Chat, versions and agent logs.
+.SH SEE ALSO
+The manual:
+.UR https://github.com/prestonbrown/cad\-studio\-cosmic/blob/main/docs/MANUAL.md
+.UE

@@ -30,15 +30,14 @@ footer{margin-top:3rem;color:var(--muted);font-size:.95rem}
 <main>
 <h1>CAD Studio for COSMIC</h1>
 <p class="lead">Describe a part, get a printable model.</p>
-<p>CAD Studio is a Rust port of <a href="https://github.com/filippofinke/cad-studio">cad-studio</a> for the <a href="https://system76.com/cosmic">COSMIC desktop</a>. You chat with your locally installed Claude Code or Codex. The agent writes a parametric <a href="https://build123d.readthedocs.io">build123d</a> <code>model.py</code>. The app runs it, shows the result in 3D, shows the technical drawings, and hands the print plate to your slicer.</p>
+<p>CAD Studio is a Rust port of <a href="https://github.com/filippofinke/cad-studio">cad-studio</a> for the <a href="https://system76.com/cosmic">COSMIC desktop</a>. You chat with a coding agent installed on your computer: Claude Code, Codex, or another that speaks the Agent Client Protocol. The agent writes a parametric <a href="https://build123d.readthedocs.io">build123d</a> <code>model.py</code>. The app runs it, shows the result in 3D, shows the technical drawings, and hands the print plate to your slicer.</p>
 <p><a href="https://github.com/prestonbrown/cad-studio-cosmic">Source code on GitHub</a></p>
 
-<img src="images/project-light.png" alt="The project window in the light theme: chat, 3D model and drawing" width="1320" height="840" loading="lazy">
-<img src="images/project-dark.png" alt="The project window in the dark theme" width="1320" height="840" loading="lazy">
+<img src="images/project.png" alt="The project window: chat, 3D model and drawing" width="1320" height="840" loading="lazy">
 
 <h2>Features</h2>
 <ul>
-<li>Chat with Claude Code or Codex. Progress, tool calls and thinking stream in as they happen. Prompts sent during a turn queue up.</li>
+<li>Chat with your agent. Progress, tool calls and thinking stream in as they happen. Prompts sent during a turn queue up.</li>
 <li>3D viewer on the GPU: orbit, pan, zoom, view presets, measure, section cut, exploded parts, and a print-plate layout.</li>
 <li>Animation playback for models that ship an <code>animation.json</code> study.</li>
 <li>Parameter sliders. Moving one rewrites the value in <code>model.py</code> and rebuilds without the agent.</li>
@@ -56,7 +55,7 @@ footer{margin-top:3rem;color:var(--muted);font-size:.95rem}
 <ul>
 <li>A COSMIC desktop session on Linux.</li>
 <li>A Rust toolchain, to build, and <a href="https://github.com/casey/just"><code>just</code></a>, to install.</li>
-<li>Claude Code or Codex, installed and logged in (<code>claude</code>, or <code>codex login</code>).</li>
+<li>An agent, installed and signed in, for example Claude Code (<code>claude</code>) or Codex (<code>codex login</code>). What you type and attach goes to its service. Claude Code runs commands on your computer without asking unless you turn on Restricted Bash.</li>
 <li><code>uv</code> is recommended. The app uses it to create its build123d environment. Without it, the app falls back to a Python 3.10 to 3.13 interpreter with <code>venv</code>.</li>
 <li><code>/usr/bin/zip</code>, for the ZIP export.</li>
 </ul>
@@ -77,7 +76,7 @@ just uninstall    # remove exactly what install laid down</code></pre>
 <h2>First run</h2>
 <ol>
 <li>A setup sheet asks for your printer type and model.</li>
-<li>The app looks for <code>claude</code> or <code>codex</code>. If it finds neither, a sheet points you at Settings &gt; Agent.</li>
+<li>Pick another agent than Claude Code in Settings &gt; Agent.</li>
 <li>If the build123d environment is missing, the Python sheet installs it. This takes a minute or two the first time.</li>
 <li>The welcome window offers Create New Project and Open Existing Project.</li>
 </ol>
@@ -86,11 +85,11 @@ just uninstall    # remove exactly what install laid down</code></pre>
 <h2>Credit</h2>
 <div class="note">
 <p>This is a port of <a href="https://github.com/filippofinke/cad-studio">cad-studio</a> by Filippo Finke, which is MIT licensed. His copyright is kept, with the port's copyright added. The design and the on-disk formats come from his app.</p>
-<p>CAD Studio for COSMIC is MIT licensed too. It is not affiliated with Anthropic.</p>
+<p>CAD Studio for COSMIC is MIT licensed too. It is not affiliated with Anthropic, OpenAI, Google or System76.</p>
 </div>
 
 <footer>
-<p><a href="https://github.com/prestonbrown/cad-studio-cosmic">Source</a> · <a href="https://github.com/prestonbrown/cad-studio-cosmic/blob/main/README.md">README</a> · <a href="https://github.com/prestonbrown/cad-studio-cosmic/blob/main/LICENSE">License</a> · <a href="https://github.com/filippofinke/cad-studio">Original cad-studio</a></p>
+<p><a href="https://github.com/prestonbrown/cad-studio-cosmic">Source</a> · <a href="https://github.com/prestonbrown/cad-studio-cosmic/blob/main/README.md">README</a> · <a href="https://github.com/prestonbrown/cad-studio-cosmic/blob/main/docs/MANUAL.md">Manual</a> · <a href="https://github.com/prestonbrown/cad-studio-cosmic/blob/main/LICENSE">License</a> · <a href="https://github.com/filippofinke/cad-studio">Original cad-studio</a></p>
 </footer>
 </main>
 </body>
