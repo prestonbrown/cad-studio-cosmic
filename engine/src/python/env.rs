@@ -35,9 +35,23 @@ use crate::agent::locator::{self, shell_env};
 use crate::host::{self, HostCommand};
 use crate::processes::{Line, RunningProcess, spawn_streaming};
 
-/// The packages every venv install gets, unpinned, upstream order
+/// The packages every venv install gets, upstream order
 /// (PythonEnvironment.swift:16).
-pub const PACKAGES: [&str; 3] = ["build123d", "matplotlib", "numpy"];
+///
+/// build123d stays below 0.14, the bound [`is_supported_build123d`] checks:
+/// 0.14 renames the projection method the cache wraps, and 0.15 has no `OCP`
+/// module, which the system prompt and the cache import from.
+pub const PACKAGES: [&str; 3] = ["build123d<0.14", "matplotlib", "numpy"];
+
+/// Whether the app works with this build123d. A version that cannot be read
+/// passes.
+pub fn is_supported_build123d(version: &str) -> bool {
+    let mut parts = version.split('.').map(|part| part.parse::<u32>().ok());
+    match (parts.next().flatten(), parts.next().flatten()) {
+        (Some(major), Some(minor)) => (major, minor) < (0, 14),
+        _ => true,
+    }
+}
 
 /// What the versions line shows until a verification succeeds — upstream's
 /// pre-verification display value (AgentSession.swift:206).
@@ -153,6 +167,11 @@ pub enum EnvEvent {
 pub enum EnvFailure {
     Missing,
     CheckFailed,
+    /// The environment works, but its build123d is newer than the app can
+    /// use ([`is_supported_build123d`]).
+    Build123dTooNew {
+        version: String,
+    },
     InstallFailed(InstallError),
     /// Programs cannot start on the host at all (a Flatpak without the
     /// permission to); the text says how to grant it.
@@ -250,7 +269,7 @@ pub fn venv_install_plan(python: &Path, dir: &Path) -> Vec<InstallStep> {
 }
 
 /// `<program> <middle…> PACKAGES` — both install paths end with the same
-/// unpinned package list.
+/// package list.
 fn install_argv(program: &str, middle: &[&str]) -> Vec<String> {
     let mut argv = vec![program.to_string()];
     argv.extend(middle.iter().map(|arg| (*arg).to_string()));
@@ -458,6 +477,10 @@ async fn check_run(dir: &Path, spawn: &Spawn) -> CheckOutcome {
         .and_then(|(ok, stdout, _)| ok.then_some(stdout.clone()))
         .and_then(|stdout| parse_verification(&stdout));
     match verified {
+        Some((version, _)) if !is_supported_build123d(&version) => {
+            set_shared_versions(None);
+            Err((EnvFailure::Build123dTooNew { version }, None))
+        }
         Some((build123d_version, versions)) => {
             set_shared_versions(Some(versions.clone()));
             Ok(EnvReady {

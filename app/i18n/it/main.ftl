@@ -350,6 +350,8 @@ menu-view = Visualizzazione
 # Port addition (no upstream key).
 version-not-in-history = La versione {$version} non è nella cronologia
 # Port addition (no upstream key).
+python-environment-build123d-too-new = L’ambiente Python contiene build123d {$version}, che CAD Studio non può ancora usare. Installalo di nuovo per ottenere una versione compatibile.
+# Port addition (no upstream key).
 settings = Impostazioni
 # Version timestamps (SwiftUI .relative(presentation: .named) and .abbreviated/.shortened)
 version-relative-now = ora

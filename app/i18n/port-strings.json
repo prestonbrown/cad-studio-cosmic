@@ -46,5 +46,13 @@
       "de": "Einstellungen",
       "fr": "Paramètres"
     }
+  },
+  "python-environment-build123d-too-new": {
+    "localizations": {
+      "en": "The Python environment has build123d %@, which CAD Studio can’t use yet. Install it again to get a version that works.",
+      "it": "L’ambiente Python contiene build123d %@, che CAD Studio non può ancora usare. Installalo di nuovo per ottenere una versione compatibile.",
+      "de": "Die Python-Umgebung enthält build123d %@, das CAD Studio noch nicht verwenden kann. Installiere sie erneut, um eine passende Version zu erhalten.",
+      "fr": "L’environnement Python contient build123d %@, que CAD Studio ne peut pas encore utiliser. Réinstallez-le pour obtenir une version compatible."
+    }
   }
 }

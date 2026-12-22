@@ -7,8 +7,9 @@ use std::sync::{Arc, Mutex};
 
 use engine::python::env::{
     self, EnvEvent, EnvFailure, EnvLog, EnvStep, InstallError, PACKAGES, VERIFY_SCRIPT,
-    VERSIONS_FALLBACK, is_supported_python, nudge_progress, parse_python_version,
-    parse_verification, set_shared_versions, uv_install_plan, venv_install_plan, versions_display,
+    VERSIONS_FALLBACK, is_supported_build123d, is_supported_python, nudge_progress,
+    parse_python_version, parse_verification, set_shared_versions, uv_install_plan,
+    venv_install_plan, versions_display,
 };
 
 /// The versions cell is process-global: every test that resets or asserts
@@ -271,6 +272,47 @@ async fn check_failing_verification_reports_check_failed() {
         other => panic!("expected check failure, got {other:?}"),
     }
     // a failed check clears the stale cell, so display falls back
+    assert_eq!(versions_display(), VERSIONS_FALLBACK);
+    set_shared_versions(None);
+}
+
+#[test]
+fn installs_ask_for_a_build123d_the_app_works_with() {
+    assert_eq!(PACKAGES, ["build123d<0.14", "matplotlib", "numpy"]);
+    assert!(is_supported_build123d("0.13.0"));
+    assert!(is_supported_build123d("0.8.1"));
+    assert!(is_supported_build123d("0.13.1.dev4+g12ab"));
+    assert!(!is_supported_build123d("0.14.0"));
+    assert!(!is_supported_build123d("0.15.0"));
+    assert!(!is_supported_build123d("1.0"));
+    assert!(
+        is_supported_build123d("unknown"),
+        "an unreadable version is not refused"
+    );
+}
+
+#[tokio::test]
+async fn check_reports_a_build123d_that_is_too_new() {
+    let _cell = CELL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = venv();
+    std::fs::create_dir_all(dir.join("bin")).unwrap();
+    let bin = dir.join("bin/python");
+    std::fs::write(
+        &bin,
+        "#!/bin/sh\nprintf '0.15.0\\nPython 3.12.4, build123d 0.15.0\\n'\n",
+    )
+    .unwrap();
+    make_executable(&bin);
+    let spawn: env::Spawn =
+        Arc::new(move |argv, cwd| engine::processes::spawn_streaming(argv, cwd, &shell_env_vec()));
+    set_shared_versions(Some("stale versions line".into()));
+    let events = drain(env::check(&dir, &spawn)).await;
+    assert_eq!(
+        events.last(),
+        Some(&EnvEvent::Finished(Err(EnvFailure::Build123dTooNew {
+            version: "0.15.0".into()
+        })))
+    );
     assert_eq!(versions_display(), VERSIONS_FALLBACK);
     set_shared_versions(None);
 }
