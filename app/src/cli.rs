@@ -48,7 +48,13 @@ mod tests {
 
     #[test]
     fn folders_and_nothing_start_the_app() {
-        for args in [&[][..], &["/tmp/project"], &["a", "b"], &["-"], &["--", "-x"]] {
+        for args in [
+            &[][..],
+            &["/tmp/project"],
+            &["a", "b"],
+            &["-"],
+            &["--", "-x"],
+        ] {
             assert_eq!(parsed(args), Invocation::Launch, "{args:?}");
         }
     }
