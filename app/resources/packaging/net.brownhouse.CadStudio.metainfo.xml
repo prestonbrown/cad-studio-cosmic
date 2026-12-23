@@ -24,7 +24,7 @@
   </developer>
   <screenshots>
     <screenshot type="default">
-      <caption>A project with the chat, a two-part box in 3D and its drawing</caption>
+      <caption>A holder for a breadboard and an ESP32 board, with the chat, sliders and drawing</caption>
       <image>https://raw.githubusercontent.com/prestonbrown/cad-studio-cosmic/main/docs/images/project.png</image>
     </screenshot>
     <screenshot>

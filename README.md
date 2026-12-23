@@ -5,7 +5,7 @@ Code, Codex, or another agent that speaks the Agent Client Protocol). The agent 
 [build123d](https://build123d.readthedocs.io) script, and the app runs it and shows the model, its parameters
 and its technical drawing.
 
-![A project window: the chat on the left, a two-part sensor box in 3D, and its technical drawing below](docs/images/project.png)
+![CAD Studio with a holder for a breadboard and an ESP32 board in the 3D view, the chat that shaped it on the left, sliders for its dimensions, and its drawing on the right](docs/images/project.png)
 
 It is a Rust port of [cad-studio](https://github.com/filippofinke/cad-studio) by Filippo Finke, for the
 [COSMIC desktop](https://system76.com/cosmic). The [manual](docs/MANUAL.md) explains each task.
