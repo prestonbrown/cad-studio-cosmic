@@ -457,7 +457,7 @@ pub fn sheet_scrim(background: cosmic::iced::Color, shade_alpha: f32) -> cosmic:
 /// `card` presented as a sheet over `body`: the body washed under
 /// [`sheet_scrim`], the card centered on it. Presses and wheel
 /// scrolls that miss the card land on the shade (`swallow`), never on the
-/// body below.
+/// body below, which gets no keys either ([`crate::ui::covered`]).
 pub fn present<'a, M: Clone + 'a>(
     body: Element<'a, M>,
     card: Element<'a, M>,
@@ -482,7 +482,7 @@ pub fn present<'a, M: Clone + 'a>(
     .on_press(swallow.clone())
     .on_scroll(move |_| swallow.clone());
     cosmic::iced::widget::Stack::new()
-        .push(body)
+        .push(crate::ui::covered::covered(body))
         .push(shade)
         .width(Length::Fill)
         .height(Length::Fill)

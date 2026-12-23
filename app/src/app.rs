@@ -471,8 +471,7 @@ impl Application for CadStudio {
             probe.publish(&self.project_activity());
         }
         // a sheet coming up over a project releases the focused text
-        // widget: the sheet's shade blocks only the pointer, and a focused
-        // chat editor would otherwise eat the sheet's Return/Esc
+        // widget, so no text cursor shows behind the sheet
         if !sheet_was_up && self.modal_sheet_up() {
             Task::batch([task, release_focus()])
         } else {
