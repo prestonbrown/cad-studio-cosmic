@@ -55,13 +55,19 @@ jobs:
       - name: Packages and package check
         run: scripts/rig/package-check.sh core
 
+      - name: Release notes from CHANGELOG.md
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          awk -v v="${GITHUB_REF_NAME#v}" '/^## /{p=($2==v);next} p' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          grep -q '^- ' "$RUNNER_TEMP/notes.md" || { echo "CHANGELOG.md has no entry for $GITHUB_REF_NAME"; exit 1; }
+
       - name: Attach to the release
         if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
-            || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes
+            || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"
           gh release upload "$GITHUB_REF_NAME" --clobber \
             dist/*.deb dist/*.AppImage dist/*.tar.gz dist/SHA256SUMS
 

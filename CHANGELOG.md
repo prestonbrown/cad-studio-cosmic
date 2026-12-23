@@ -1,0 +1,36 @@
+# CAD Studio changelog
+
+## 1.0.4 (2026-12-22)
+
+- Use Gemini CLI, or another agent that speaks the Agent Client Protocol, besides Claude Code and Codex. It may ask permission for an action, and you answer in the chat.
+- Setup installs a version of build123d that CAD Studio works with. Environments made since December 4 may have a newer one, which can make drawings fail or slow. The app offers to replace it.
+- New projects start in your home folder when there is no Documents folder.
+- The message about a missing Python no longer suggests a macOS command.
+- While a sheet such as Settings is open, keys no longer reach the window behind it.
+- A Keyboard Shortcuts window (Ctrl+?), and About at the end of the View menu.
+- `cad-studio --help`, a user manual and a man page.
+- Fixed a possible crash when quitting.
+
+## 1.0.3 (2026-12-19)
+
+- Messages you queue while Claude Code or Codex is working are sent together when it finishes.
+- After Stop or an error, the next message you send takes the queued ones with it.
+- The setup text no longer calls your computer a Mac.
+
+## 1.0.2 (2026-12-19)
+
+- A Flatpak package.
+- Builds no longer fail right after the app starts on a busy computer.
+- When Claude Code, Codex or Python cannot start, the app says why.
+
+## 1.0.1 (2026-12-18)
+
+- Models rebuild faster.
+- Sliders move smoothly instead of in steps of 1.
+- Open Recent is a normal submenu.
+- When the Python check fails, the setup window shows why.
+- New app icon.
+
+## 1.0.0 (2026-11-04)
+
+- First release.
