@@ -101,7 +101,9 @@ described in [docs/architecture.md](docs/architecture.md).
 
 ## License
 
-MIT. See [LICENSE](LICENSE). Filippo Finke's copyright for the original cad-studio is kept, with the port's
+MIT. See [LICENSE](LICENSE); the libraries and fonts built into the app are listed in
+[THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md) (`scripts/gen-third-party.py` writes it). Filippo Finke's
+copyright for the original cad-studio is kept, with the port's
 added.
 
 Not affiliated with Anthropic, OpenAI, Google or System76. COSMIC is a trademark of System76, Inc.

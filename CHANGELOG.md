@@ -1,5 +1,9 @@
 # CAD Studio changelog
 
+## 1.0.5 (not released yet)
+
+- The package now includes the licenses of the libraries and fonts built into it.
+
 ## 1.0.4 (2026-12-22)
 
 - Use Gemini CLI, or another agent that speaks the Agent Client Protocol, besides Claude Code and Codex. It may ask permission for an action, and you answer in the chat.

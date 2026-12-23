@@ -51,6 +51,7 @@ uninstall:
         $HOME/.local/share/applications/{{app-id}}.desktop \
         $HOME/.local/share/metainfo/{{app-id}}.metainfo.xml \
         $HOME/.local/share/licenses/cad-studio-cosmic/LICENSE \
+        $HOME/.local/share/licenses/cad-studio-cosmic/THIRD-PARTY-LICENSES.md \
         $HOME/.local/share/man/man1/cad-studio.1.gz \
         $HOME/.local/share/icons/hicolor/128x128/apps/{{app-id}}.png \
         $HOME/.local/share/icons/hicolor/256x256/apps/{{app-id}}.png \

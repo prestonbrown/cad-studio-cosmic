@@ -44,7 +44,7 @@ modules:
         version=$(sed -n '/^\[workspace.package\]/,/^$/s/^version = "\(.*\)"/\1/p' Cargo.toml)
         VERSION=$version EXEC=cad-studio scripts/package/stage.sh /run/build/cad-studio/stage
         cp -R /run/build/cad-studio/stage/usr/share/. /app/share/
-      - install -Dm0644 LICENSE /app/share/licenses/$FLATPAK_ID/LICENSE
+      - install -Dm0644 LICENSE THIRD-PARTY-LICENSES.md -t /app/share/licenses/$FLATPAK_ID
     sources:
       - type: dir
         path: ..

@@ -65,6 +65,9 @@ for size in 128 256 512; do
     if [ -f "$icon" ] && [ "$(identify -format '%w' "$icon" 2>/dev/null)" = "$size" ]; then ok "icon ${size}px"; else bad "icon ${size}px"; fi
 done
 if has_license "/usr/share/doc/$pkg/copyright"; then ok ".deb copyright carries MIT License and both holders"; else bad ".deb copyright lacks MIT License or a holder"; fi
+dpkg-deb -c "$deb" > "$files.contents"
+grep -q " ./usr/share/doc/$pkg/THIRD-PARTY-LICENSES.md$" "$files.contents" && ok ".deb ships the third-party licenses" || bad ".deb lacks the third-party licenses"
+rm -f "$files.contents"
 out=$(env -u DISPLAY -u WAYLAND_DISPLAY /usr/bin/cad-studio --version)
 [ "$out" = "cad-studio $version" ] && ok "--version: $out" || bad "--version printed: $out"
 
@@ -91,6 +94,7 @@ if [ -x "$appimage" ] && (cd "$work" && "$root/$appimage" --appimage-extract >/d
     [ "$out" = "cad-studio $version" ] && ok "AppImage --version: $out" || bad "AppImage --version printed: $out"
     desktop-file-validate "$work/squashfs-root/$app_id.desktop" && ok "AppImage desktop entry validates" || bad "AppImage desktop entry"
     has_license "$work/squashfs-root/LICENSE" && ok "AppImage ships LICENSE with both holders" || bad "AppImage LICENSE"
+    cmp -s THIRD-PARTY-LICENSES.md "$work/squashfs-root/usr/share/licenses/$pkg/THIRD-PARTY-LICENSES.md" && ok "AppImage ships the third-party licenses" || bad "AppImage third-party licenses"
     [ -f "$work/squashfs-root/$app_id.png" ] && ok "AppImage icon embedded" || bad "AppImage icon"
 else
     bad "AppImage missing or does not extract: $appimage"
@@ -102,6 +106,7 @@ tarball=dist/$pkg-$version-x86_64.tar.gz
 tar -tzf "$tarball" | grep -qx 'usr/bin/cad-studio' && ok "tarball carries usr/bin/cad-studio" || bad "tarball content"
 tar -xzOf "$tarball" usr/share/licenses/cad-studio-cosmic/LICENSE > "$files"
 has_license "$files" && ok "tarball ships LICENSE with both holders" || bad "tarball LICENSE"
+tar -xzOf "$tarball" usr/share/licenses/$pkg/THIRD-PARTY-LICENSES.md | cmp -s THIRD-PARTY-LICENSES.md - && ok "tarball ships the third-party licenses" || bad "tarball third-party licenses"
 pkgbuild=packaging/aur/PKGBUILD
 if [ -f "$pkgbuild" ]; then
     bash -n "$pkgbuild" && ok "PKGBUILD parses" || bad "PKGBUILD syntax"
@@ -139,6 +144,7 @@ for size in 128 256 512; do
     if [ -f "$icon" ] && [ "$(identify -format '%w' "$icon" 2>/dev/null)" = "$size" ]; then ok "flatpak icon ${size}px"; else bad "flatpak icon ${size}px"; fi
 done
 has_license "$tree/share/licenses/$app_id/LICENSE" && ok "flatpak ships LICENSE with both holders" || bad "flatpak LICENSE"
+cmp -s THIRD-PARTY-LICENSES.md "$tree/share/licenses/$app_id/THIRD-PARTY-LICENSES.md" && ok "flatpak ships the third-party licenses" || bad "flatpak third-party licenses"
 
 # the sandbox is exactly what the manifest says: no network, no device but
 # the GPU, the host helper for the user's agent, the home folder for projects

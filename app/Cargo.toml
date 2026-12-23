@@ -88,6 +88,7 @@ changelog = "../dist/stage/changelog"
 assets = [
     ["target/release/cad-studio", "usr/bin/cad-studio", "755"],
     ["../dist/stage/usr/share/applications/net.brownhouse.CadStudio.desktop", "usr/share/applications/", "644"],
+    ["../THIRD-PARTY-LICENSES.md", "usr/share/doc/cad-studio-cosmic/", "644"],
     ["../dist/stage/usr/share/man/man1/cad-studio.1.gz", "usr/share/man/man1/", "644"],
     ["../dist/stage/usr/share/metainfo/net.brownhouse.CadStudio.metainfo.xml", "usr/share/metainfo/", "644"],
     ["../dist/stage/usr/share/icons/hicolor/128x128/apps/net.brownhouse.CadStudio.png", "usr/share/icons/hicolor/128x128/apps/", "644"],

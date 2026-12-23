@@ -2,7 +2,7 @@
 # Lays the freedesktop part of a release package into <dest>/usr/share from
 # app/resources/packaging/ and the app rasters: the desktop entry with
 # @BIN@ -> $EXEC (default /usr/bin/cad-studio), the metainfo with the
-# workspace version, the 128/256/512 hicolor icons, the man page and the LICENSE. The binary itself is
+# workspace version, the 128/256/512 hicolor icons, the man page, the LICENSE and the third-party licenses. The binary itself is
 # placed by each packager. `just install` renders the same templates.
 #   stage.sh <dest>
 # VERSION overrides the version read from cargo (a build with no cargo index).
@@ -25,6 +25,7 @@ install -m 644 "$root/app/resources/app-icon-128.png" "$share/icons/hicolor/128x
 install -m 644 "$root/app/resources/app-icon.png" "$share/icons/hicolor/256x256/apps/$app_id.png"
 install -m 644 "$root/app/resources/app-icon@2x.png" "$share/icons/hicolor/512x512/apps/$app_id.png"
 install -D -m 644 "$root/LICENSE" "$share/licenses/cad-studio-cosmic/LICENSE"
+install -m 644 "$root/THIRD-PARTY-LICENSES.md" "$share/licenses/cad-studio-cosmic/"
 mkdir -p "$share/man/man1"
 gzip -9n < "$root/app/resources/packaging/cad-studio.1" > "$share/man/man1/cad-studio.1.gz"
 
