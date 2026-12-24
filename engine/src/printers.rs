@@ -8,6 +8,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
@@ -138,7 +139,10 @@ fn settings(slicer: Slicer, config: &Path) -> Settings {
 
 /// Bambu Studio's presets as installed, which fill in what its settings
 /// folder does not hold.
-fn installed_profiles(places: &Places) -> Option<PathBuf> {
+pub fn installed_profiles(places: &Places) -> Option<PathBuf> {
+    // every window of the app shares the copy of the host's presets
+    static COPY: Mutex<()> = Mutex::new(());
+    let _copy = COPY.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(installed) = profile_dirs(&places.home, &places.system)
         .into_iter()
         .next()
