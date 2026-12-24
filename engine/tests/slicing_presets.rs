@@ -186,6 +186,11 @@ fn a_printer_is_found_from_the_words_people_write() {
         ("P1S + AMS", "Bambu Lab P1S 0.4 nozzle"),
         ("H3C with 0.6 nozzle", "Bambu Lab H3C 0.6 nozzle"),
         ("H3C 0,6", "Bambu Lab H3C 0.6 nozzle"),
+        ("P1S with AMS 2 Pro", "Bambu Lab P1S 0.4 nozzle"),
+        ("P1S AMS 2 Pro Combo", "Bambu Lab P1S 0.4 nozzle"),
+        ("P1S AMS lite", "Bambu Lab P1S 0.4 nozzle"),
+        ("P1S 0.4, 0.4mm", "Bambu Lab P1S 0.4 nozzle"),
+        ("H3C with a spare hotend, 0.6", "Bambu Lab H3C 0.6 nozzle"),
     ] {
         assert_eq!(library.find_printer(wanted), Some(found), "{wanted:?}");
     }
@@ -204,6 +209,11 @@ fn an_ambiguous_or_unknown_printer_is_not_guessed() {
         "H3C 0.8 nozzle",
         "Q9", // no 0.4 nozzle
         "P1S or H3C",
+        "P1S 0.4, 0.6",
+        "H3C 0.6, 0.4",
+        "X1 Combo Carbon Pro",
+        "H3C Combo Pro",
+        "H3C AMS Combo Pro",
         "printer not specified",
     ] {
         assert_eq!(library.find_printer(wanted), None, "{wanted:?}");
@@ -337,6 +347,21 @@ fn the_first_installed_presets_are_copied_where_the_app_can_read_them() {
         .collect();
     left.sort();
     assert_eq!(left, ["copy", "first", "second"]);
+}
+
+#[test]
+fn a_copy_that_fails_leaves_nothing_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    // presets with no filaments stop the copy half way
+    let half = dir.path().join("half");
+    printer(&half, "One", "0.4");
+    let into = dir.path().join("copy");
+    assert!(!copy_profiles(&[half], &into));
+    let left: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(left, ["half"]);
 }
 
 #[test]

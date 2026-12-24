@@ -74,3 +74,18 @@ pub fn cache_dir() -> PathBuf {
 pub fn data_dir() -> PathBuf {
     app_dirs().data_dir().to_path_buf()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_write_that_is_not_wanted_leaves_the_target_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kept");
+        std::fs::write(&path, "before").unwrap();
+        assert!(!atomic_write_if(&path, b"after", || false).unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), b"before");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}

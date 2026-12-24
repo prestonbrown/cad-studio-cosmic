@@ -9,6 +9,7 @@ use engine::slicing::write::write_project;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
+use std::sync::{Mutex, PoisonError};
 
 const APP: &str = "com.bambulab.BambuStudio";
 
@@ -73,6 +74,10 @@ fn faces(x: f32, colors: [TriangleColor; 6]) -> Part {
     part
 }
 
+/// Held across a run of the slicer: it names its temporary folder by the
+/// second and its process number, which every Flatpak run shares.
+static SLICING: Mutex<()> = Mutex::new(());
+
 /// Slice `plates` for `printer` and give each plate's G-code.
 fn sliced(printer: &str, plates: &[Plate]) -> Vec<String> {
     let home = std::env::var_os("HOME").expect("HOME");
@@ -86,6 +91,7 @@ fn sliced(printer: &str, plates: &[Plate]) -> Vec<String> {
     let project = work.path().join("project.3mf");
     std::fs::write(&project, write_project(plates, &target).unwrap()).unwrap();
     let native = !profiles.to_string_lossy().contains("flatpak");
+    let running = SLICING.lock().unwrap_or_else(PoisonError::into_inner);
     let output = slicer(work.path(), native)
         .arg("--datadir")
         .arg(work.path().join("data"))
@@ -94,6 +100,7 @@ fn sliced(printer: &str, plates: &[Plate]) -> Vec<String> {
         .arg(&project)
         .output()
         .expect("the slicer runs");
+    drop(running);
     assert!(
         output.status.success(),
         "{}\n{}",

@@ -360,8 +360,12 @@ impl PresetLibrary {
         {
             return Some(exact);
         }
-        let (asked, nozzle) = model_and_nozzle(wanted);
-        let nozzle = nozzle.unwrap_or(DEFAULT_NOZZLE);
+        let (asked, nozzles) = model_and_nozzles(wanted);
+        let nozzle = match nozzles[..] {
+            [] => DEFAULT_NOZZLE,
+            [only] => only,
+            _ => return None,
+        };
         let mut found = printers.into_iter().filter(|name| {
             let Ok(printer) = self.machine(name) else {
                 return false;
@@ -1060,8 +1064,8 @@ fn read_user(folder: &Path) -> Files {
 }
 
 /// A printer's name brought to one spelling (lowercase, no spaces or brand,
-/// nothing about what it is sold with), and the nozzle size in it.
-fn model_and_nozzle(wanted: &str) -> (String, Option<f64>) {
+/// nothing about what it is sold with), and the nozzle sizes it names.
+fn model_and_nozzles(wanted: &str) -> (String, Vec<f64>) {
     let mut text: Vec<char> = wanted.to_lowercase().chars().collect();
     // a comma between digits is a decimal point
     for i in 1..text.len().saturating_sub(1) {
@@ -1071,17 +1075,28 @@ fn model_and_nozzle(wanted: &str) -> (String, Option<f64>) {
     }
     let text: String = text.into_iter().collect();
     let mut name = String::new();
-    let mut extras = false;
-    let mut nozzle = None;
+    // everything after "with" is extras; after "ams", the words naming which
+    let (mut with, mut ams) = (false, false);
+    let mut nozzles: Vec<f64> = Vec::new();
     for word in
         text.split(|c: char| c.is_whitespace() || matches!(c, ',' | '(' | ')' | '-' | '_' | '+'))
     {
         let number = word.strip_suffix("mm").unwrap_or(word);
         match number.parse::<f64>() {
-            Ok(size) if number.contains('.') => nozzle = Some(size),
-            _ if matches!(word, "with" | "ams" | "combo") => extras = true,
-            _ if extras || matches!(word, "mm" | "nozzle") => {}
-            _ => name += word,
+            Ok(size) if number.contains('.') => {
+                if !nozzles.contains(&size) {
+                    nozzles.push(size);
+                }
+            }
+            _ if with || matches!(word, "" | "mm" | "nozzle") => {}
+            _ if word == "with" => with = true,
+            _ if word == "ams" => ams = true,
+            _ if word == "combo" => ams = false,
+            _ if ams && matches!(word, "2" | "pro" | "lite" | "ht") => {}
+            _ => {
+                ams = false;
+                name += word;
+            }
         }
     }
     let model = name
@@ -1089,12 +1104,12 @@ fn model_and_nozzle(wanted: &str) -> (String, Option<f64>) {
         .or_else(|| name.strip_prefix("bambu"))
         .unwrap_or(&name);
     let model = if model == "x1c" { "x1carbon" } else { model };
-    (model.to_string(), nozzle)
+    (model.to_string(), nozzles)
 }
 
 /// Whether `asked` is `model`'s name.
 fn names_model(asked: &str, model: &str) -> bool {
-    !asked.is_empty() && asked == model_and_nozzle(model).0
+    !asked.is_empty() && asked == model_and_nozzles(model).0
 }
 
 /// The `profiles` directories of the Bambu Studios installed for the user
@@ -1138,10 +1153,10 @@ done
 exit 1"#;
 
 /// Copy the presets of the first of `dirs` holding some into `into`, in
-/// place of an earlier copy, which stays when this fails. `dirs` are the user's machine's (the host's,
-/// inside a Flatpak, which `into` has to be visible to), so this is how the
-/// app reads an install its sandbox hides. `false` when there is none, or it
-/// cannot be copied.
+/// place of an earlier copy, which stays when this fails. `dirs` are the
+/// user's machine's (the host's, inside a Flatpak, which `into` has to be
+/// visible to), so this is how the app reads an install its sandbox hides.
+/// `false` when there is none, or it cannot be copied.
 pub fn copy_profiles(dirs: &[PathBuf], into: &Path) -> bool {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let beside = |what: &str| {
@@ -1161,15 +1176,18 @@ pub fn copy_profiles(dirs: &[PathBuf], into: &Path) -> bool {
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|status| status.success());
-    let mut placed = false;
-    if copied {
-        let old = beside("old");
-        let _ = std::fs::rename(into, &old);
-        // refused when another copy got there first, which serves as well
-        placed = std::fs::rename(&fresh, into).is_ok() || into.join(VENDOR).is_dir();
-        let _ = std::fs::remove_dir_all(old);
-    }
+    let placed = copied && swap_in(&fresh, into, &beside("old"));
     let _ = std::fs::remove_dir_all(fresh);
+    placed
+}
+
+/// Put the copy at `fresh` in place of the one at `into`, which goes by way of
+/// `old`. Also `true` when another copy got there first, which serves as well.
+fn swap_in(fresh: &Path, into: &Path, old: &Path) -> bool {
+    let _ = std::fs::rename(into, old);
+    // refused when `into` holds another copy
+    let placed = std::fs::rename(fresh, into).is_ok() || into.join(VENDOR).is_dir();
+    let _ = std::fs::remove_dir_all(old);
     placed
 }
 
@@ -1205,6 +1223,24 @@ mod tests {
         }];
         let library = PresetLibrary::load(Slicer::OrcaSlicer, &dirs, None);
         library.printers().into_iter().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn a_copy_that_loses_to_another_serves_as_well() {
+        let dir = tempfile::tempdir().unwrap();
+        let (fresh, into, old) = (
+            dir.path().join("fresh"),
+            dir.path().join("into"),
+            dir.path().join("old"),
+        );
+        for copy in [&fresh, &into] {
+            std::fs::create_dir_all(copy.join(VENDOR)).unwrap();
+        }
+        // the other copy arrived after the earlier one was moved away, which
+        // a file where that would go stands in for
+        std::fs::write(&old, "").unwrap();
+        assert!(swap_in(&fresh, &into, &old));
+        assert!(into.join(VENDOR).is_dir());
     }
 
     #[test]

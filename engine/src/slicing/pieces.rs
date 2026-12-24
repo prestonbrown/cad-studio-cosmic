@@ -9,10 +9,10 @@
 //! letters on a backing plate are one print with each other.
 //!
 //! What this cannot tell from a print of several colors: a part drawn by
-//! mistake inside another's outline box (a block in the crook of an L), and one resting on or sunk into another it
-//! should stand beside. What it cannot join: an inlay that fills a hole
-//! right through its surround, whose footprints only touch. Both then stand
-//! on the bed, where the slicer keeps them in place.
+//! mistake inside another's outline box (a block in the crook of an L), and one
+//! resting on or sunk into another it should stand beside. What it cannot join:
+//! an inlay that fills a hole right through its surround, whose footprints only
+//! touch. Both then stand on the bed, where the slicer keeps them in place.
 
 use super::check::{TOLERANCE, shared_ground};
 use crate::parsing::{Box3, Part};

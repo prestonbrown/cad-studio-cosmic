@@ -592,3 +592,55 @@ fn a_part_drawn_twice_stays_two_objects() {
     let bytes = write_project(&[plate("", parts)], &target()).unwrap();
     assert_eq!(objects(&bytes).len(), 2);
 }
+
+/// Every edge of this solid is shared by two faces, one of them wound the
+/// wrong way, so the slicer cannot cut it on its own.
+#[test]
+fn a_solid_with_a_face_wound_backwards_is_not_a_mesh_of_its_own() {
+    let mut turned = solid(0.0, 5.0, RED);
+    turned.positions.swap(1, 2);
+    let part = joined(&[turned, solid(20.0, 5.0, BLUE)]);
+    let bytes = write_project(&[plate("", vec![part])], &target()).unwrap();
+    let model = entry(&bytes, "3D/3dmodel.model");
+    assert_eq!(model.matches("<mesh>").count(), 1);
+    assert!(model.contains("paint_color"));
+}
+
+#[test]
+fn painting_reaches_seventeen_slots_and_no_further() {
+    let write = |others: u8| {
+        let mut parts: Vec<Part> = (0..others)
+            .map(|at| part("one", [0.0, f32::from(at), 0.0], &[Some([at, 0, 0])]))
+            .collect();
+        // two colors on one sheet have to be painted
+        parts.push(part("painted", [0.0; 3], &[Some([0, 0, 0]), BLUE]));
+        write_project(&[plate("", parts)], &target())
+    };
+    assert!(write(16).is_ok());
+    assert!(matches!(
+        write(17),
+        Err(WriteError::TooManyColors(name)) if name == "painted"
+    ));
+}
+
+#[test]
+fn a_part_over_a_corner_of_a_centered_bed_moves_the_tower() {
+    let mut target = Target {
+        origin: [-100.0, -50.0],
+        reach: [[-100.0, -50.0], [100.0, 50.0]],
+        ..target()
+    };
+    target.printer.settings["printable_area"] = json!(["-100x-50", "100x-50", "100x50", "-100x50"]);
+    let front_left = Part {
+        name: "p".into(),
+        positions: vec![
+            [-60.0, -40.0, 0.0],
+            [-40.0, -40.0, 0.0],
+            [-40.0, -30.0, 0.0],
+        ],
+        triangle_colors: vec![RED],
+    };
+    let settings = settings(&write_project(&[plate("", vec![front_left])], &target).unwrap());
+    assert_eq!(settings["wipe_tower_x"], json!(["-75"]));
+    assert_eq!(settings["wipe_tower_y"], json!(["-8"]));
+}
