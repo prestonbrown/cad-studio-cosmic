@@ -427,6 +427,20 @@ memoria-grafica-insufficiente = Mémoire graphique insuffisante pour tout affich
 # Port addition (no upstream key).
 plate-number = Plateau {$number}
 # Port addition (no upstream key).
+plate-past-edge = {$part} dépasse du bord du plateau de {$distance}
+# Port addition (no upstream key).
+plate-floats = {$part} flotte à {$distance} au-dessus du plateau
+# Port addition (no upstream key).
+plate-sinks = {$part} s’enfonce de {$distance} dans le plateau
+# Port addition (no upstream key).
+plate-overlap = {$first} et {$second} se chevauchent
+# Port addition (no upstream key).
+plate-more-problems = et {$count} de plus
+# Port addition (no upstream key).
+slicer-printer-unknown = Seul ce plateau a été ouvert ; indiquez le modèle d’imprimante dans les Paramètres pour ouvrir tous les plateaux ensemble.
+# Port addition (no upstream key).
+slicer-join-failed = Le projet pour le slicer n’a pas pu être préparé ; seul ce plateau a été ouvert.
+# Port addition (no upstream key).
 slicer-setting = Slicer :
 # Port addition (no upstream key).
 slicer-system-default = Application par défaut du système

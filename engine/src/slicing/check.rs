@@ -44,10 +44,23 @@ pub enum Problem {
     },
 }
 
+impl Problem {
+    /// The plate the problem is on.
+    pub fn plate(&self) -> usize {
+        match self {
+            Problem::OutsideBed { plate, .. }
+            | Problem::OffBed { plate, .. }
+            | Problem::Overlap { plate, .. } => *plate,
+        }
+    }
+}
+
 /// The problems of `plates` on a bed `bed` wide and deep, centered on
-/// x = 0, y = 0.
-pub fn check_plates(plates: &[Plate], bed: [f64; 2]) -> Vec<Problem> {
-    let half = bed.map(|side| (side / 2.0) as f32);
+/// x = 0, y = 0. With no bed, nothing is off its edges.
+pub fn check_plates(plates: &[Plate], bed: Option<[f64; 2]>) -> Vec<Problem> {
+    let half = bed.map_or([f32::INFINITY; 2], |bed| {
+        bed.map(|side| (side / 2.0) as f32)
+    });
     let mut problems = Vec::new();
     for (at, plate) in plates.iter().enumerate() {
         let boxed: Vec<(&Part, Box3)> = plate

@@ -49,6 +49,11 @@ RENAMES = {
 # arg / arg_2 / … positionally.
 PLACEHOLDER_NAMES = {
     "plate-number": ["number"],
+    "plate-past-edge": ["part", "distance"],
+    "plate-floats": ["part", "distance"],
+    "plate-sinks": ["part", "distance"],
+    "plate-overlap": ["first", "second"],
+    "plate-more-problems": ["count"],
     "motion-value-row": ["name", "value"],
     "version-timestamps": ["relative", "absolute"],
     "activity-accessibility-label": ["text", "detail"],

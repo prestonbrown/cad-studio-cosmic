@@ -8,10 +8,11 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use engine::parsing::Part;
-use engine::parsing::slicer::parse_slicer_project;
+use engine::parsing::slicer::{Plate, parse_slicer_project};
 use engine::parsing::threemf::parse_3mf;
 use engine::project::folder;
 use engine::project::plates::{PlateFile, PlateKind, discover};
+use engine::slicing::check::{Problem, check_plates};
 
 use crate::fl;
 
@@ -22,11 +23,13 @@ pub struct PlateChoice {
     pub plate: usize,
 }
 
-/// A file as it stood when it was read.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A file as it stood when it was read, and what it was checked against.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Stamp {
     path: PathBuf,
     modified: SystemTime,
+    /// The bed for a file that names none.
+    bed: Option<[f64; 2]>,
 }
 
 /// The meshes of one plate file.
@@ -36,24 +39,30 @@ pub struct Contents {
     pub plates: Vec<Vec<Part>>,
     /// The bed a slicer project was saved for.
     pub bed: Option<[f64; 2]>,
+    /// What keeps each of the plates from printing as drawn.
+    pub problems: Vec<Problem>,
 }
 
 /// Read a plate file's meshes; `None` when it cannot be read. Slow for a
 /// large slicer project, so call it off the UI thread.
 pub fn load(stamp: &Stamp, kind: PlateKind) -> Option<Arc<Contents>> {
     let bytes = std::fs::read(&stamp.path).ok()?;
-    let contents = match kind {
-        PlateKind::Plain => Contents {
-            plates: vec![parse_3mf(&bytes).ok()?],
-            bed: None,
-        },
+    let unnamed = |parts| Plate {
+        name: String::new(),
+        parts,
+    };
+    let (plates, bed) = match kind {
+        PlateKind::Plain => (vec![unnamed(parse_3mf(&bytes).ok()?)], None),
         PlateKind::SlicerProject => {
             let project = parse_slicer_project(&bytes).ok()??;
-            Contents {
-                plates: project.plates.into_iter().map(|p| p.parts).collect(),
-                bed: project.bed,
-            }
+            (project.plates, project.bed)
         }
+    };
+    let problems = check_plates(&plates, bed.or(stamp.bed));
+    let contents = Contents {
+        plates: plates.into_iter().map(|plate| plate.parts).collect(),
+        bed,
+        problems,
     };
     Some(Arc::new(contents))
 }
@@ -68,6 +77,8 @@ pub enum Step {
     Show {
         parts: Vec<Part>,
         bed: Option<[f64; 2]>,
+        /// The problems of this plate alone.
+        problems: Vec<Problem>,
         changed: bool,
     },
 }
@@ -92,6 +103,8 @@ pub struct Plates {
     /// The read that is wanted and not yet answered.
     pending: Option<Stamp>,
     shown: Option<(Stamp, PlateChoice)>,
+    /// The bed a plate is checked against when its file names none.
+    bed: Option<[f64; 2]>,
 }
 
 impl Plates {
@@ -140,6 +153,12 @@ impl Plates {
             })
     }
 
+    /// Set the bed for files that name none; a change reads the file in view
+    /// again, to check it.
+    pub fn set_bed(&mut self, bed: Option<[f64; 2]>) {
+        self.bed = bed;
+    }
+
     pub fn pick(&mut self, choice: PlateChoice) {
         self.picked = Some(choice);
     }
@@ -157,6 +176,7 @@ impl Plates {
         let stamp = Stamp {
             modified: std::fs::metadata(&choice.path).ok()?.modified().ok()?,
             path: choice.path.clone(),
+            bed: self.bed,
         };
         let Some((_, contents)) = self.cache.as_ref().filter(|(read, _)| *read == stamp) else {
             if self.pending.as_ref() == Some(&stamp) {
@@ -181,6 +201,12 @@ impl Plates {
                 .cloned()
                 .unwrap_or_default(),
             bed: contents.bed,
+            problems: contents
+                .problems
+                .iter()
+                .filter(|problem| problem.plate() == choice.plate)
+                .cloned()
+                .collect(),
             changed,
         })
     }
@@ -408,6 +434,7 @@ mod tests {
             Some(Arc::new(Contents {
                 plates: vec![Vec::new()],
                 bed: None,
+                problems: Vec::new(),
             }))
         };
         assert!(!p.loaded(first, contents()));
@@ -418,5 +445,30 @@ mod tests {
             Some(Step::Show { changed: true, .. })
         ));
         assert!(p.advance().is_none(), "already drawn");
+    }
+
+    #[test]
+    fn a_plate_with_no_bed_is_still_checked_for_height() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("plate.3mf");
+        let model = r#"<model><resources><object id="1" name="lid"><mesh><vertices>
+<vertex x="0" y="0" z="2"/><vertex x="10" y="0" z="2"/><vertex x="0" y="10" z="2"/>
+</vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object></resources>
+<build><item objectid="1"/></build></model>"#;
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        zip.start_file("3D/3dmodel.model", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut zip, model.as_bytes()).unwrap();
+        zip.finish().unwrap();
+        let stamp = Stamp {
+            modified: std::fs::metadata(&path).unwrap().modified().unwrap(),
+            path,
+            bed: None,
+        };
+        let contents = load(&stamp, PlateKind::Plain).unwrap();
+        assert!(matches!(
+            contents.problems[..],
+            [Problem::OffBed { bottom: 2.0, .. }]
+        ));
     }
 }

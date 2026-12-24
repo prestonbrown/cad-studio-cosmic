@@ -18,6 +18,7 @@ use cosmic::iced::widget::text::Wrapping;
 use cosmic::iced::{Alignment, Background, Border, Color, Length};
 use cosmic::widget::{Column, Row, Space, container, mouse_area, text, tooltip};
 use engine::settings::{MeasurementUnit, PartsLayout};
+use engine::slicing::check::Problem;
 use viewer::tools::arrangement::PartGroup;
 use viewer::tools::section;
 
@@ -46,6 +47,8 @@ const LIST_MAX_HEIGHT: f32 = 220.0;
 /// list's scroll height is exact.
 const ROW_HEIGHT: f32 = 20.0;
 const ROW_SPACING: f32 = 2.0;
+/// The problems of a plate named one by one.
+const PROBLEM_LINES: usize = 3;
 /// The overlays float on a material.
 const BACKDROP: Backdrop = Backdrop::Material;
 
@@ -58,6 +61,8 @@ const BACKDROP: Backdrop = Backdrop::Material;
 /// the pane passes as `effective`), while the picker's SELECTION reads
 /// the raw `tools.layout`. `plate_ready` is "the agent produced plate
 /// parts"; `comparing` disables the picker (PartsOverlay.swift:23).
+/// `problems` are those of the plate in view, their lengths shown in `unit`.
+#[allow(clippy::too_many_arguments)]
 pub fn view_parts_panel(
     tools: &ViewerTools,
     groups: &[PartGroup],
@@ -65,6 +70,8 @@ pub fn view_parts_panel(
     plate_ready: bool,
     comparing: bool,
     plates: PlateMenu,
+    problems: &[Problem],
+    unit: MeasurementUnit,
 ) -> Element<'static, Message> {
     // The picker offers Exploded only with more than one PART
     // (PartsOverlay.swift:53-55) — the sum of group members, since groups
@@ -82,6 +89,9 @@ pub fn view_parts_panel(
             if !plates.files.is_empty() {
                 panel = panel.push(plate_picker(plates.files, plates.file, comparing));
             }
+        }
+        if effective == PartsLayout::Plate && plate_ready && !problems.is_empty() {
+            panel = panel.push(problem_list(problem_lines(problems, unit)));
         }
         if effective == PartsLayout::Exploded {
             panel = panel.push(explode_row(tools));
@@ -359,6 +369,64 @@ fn count_badge(count: usize) -> Text<'static> {
         .class(Tone::Secondary.text(BACKDROP))
 }
 
+/// The lines that name a plate's problems: [`PROBLEM_LINES`] of them, then
+/// how many more there are.
+pub fn problem_lines(problems: &[Problem], unit: MeasurementUnit) -> Vec<String> {
+    let length = |mm: f32| format_length(f64::from(mm), unit, true);
+    let line = |problem: &Problem| match problem {
+        Problem::OutsideBed { part, beyond, .. } => fl!(
+            "plate-past-edge",
+            part = part.as_str(),
+            distance = length(beyond[0].max(beyond[1]))
+        ),
+        Problem::OffBed { part, bottom, .. } if *bottom > 0.0 => fl!(
+            "plate-floats",
+            part = part.as_str(),
+            distance = length(*bottom)
+        ),
+        Problem::OffBed { part, bottom, .. } => fl!(
+            "plate-sinks",
+            part = part.as_str(),
+            distance = length(-bottom)
+        ),
+        Problem::Overlap { parts, .. } => fl!(
+            "plate-overlap",
+            first = parts[0].as_str(),
+            second = parts[1].as_str()
+        ),
+    };
+    let mut lines: Vec<String> = problems.iter().take(PROBLEM_LINES).map(line).collect();
+    let more = problems.len().saturating_sub(PROBLEM_LINES);
+    if more > 0 {
+        lines.push(fl!("plate-more-problems", count = more));
+    }
+    lines
+}
+
+fn problem_list(lines: Vec<String>) -> Element<'static, Message> {
+    let text_column = lines
+        .into_iter()
+        .fold(Column::new().spacing(4), |column, line| {
+            column.push(
+                text(line)
+                    .size(typography::CAPTION)
+                    .class(Tone::Primary.text(BACKDROP))
+                    .wrapping(Wrapping::Word)
+                    .width(Length::Fill),
+            )
+        });
+    Row::new()
+        .spacing(6)
+        .push(icon(
+            Symbol::ExclamationmarkTriangleFill,
+            13.0,
+            Tone::Warning,
+            BACKDROP,
+        ))
+        .push(text_column.width(Length::Fill))
+        .into()
+}
+
 /// The plate note (PartsOverlay.swift:37-42): shown in the effective
 /// Plate layout while the agent has produced no plate parts.
 fn plate_note() -> Element<'static, Message> {
@@ -523,5 +591,47 @@ mod tests {
         assert_eq!(list_height(1), ROW_HEIGHT);
         assert_eq!(list_height(2), 2.0 * ROW_HEIGHT + ROW_SPACING);
         assert_eq!(list_height(100), LIST_MAX_HEIGHT);
+    }
+
+    #[test]
+    fn problems_read_in_the_users_unit_three_at_most() {
+        let _lang = crate::localize::pin_en();
+        let off = |part: &str, bottom| Problem::OffBed {
+            plate: 0,
+            part: part.into(),
+            bottom,
+        };
+        let problems = [
+            Problem::OutsideBed {
+                plate: 0,
+                part: "lid".into(),
+                beyond: [2.0, 25.4],
+            },
+            off("base", 25.4),
+            off("pin", -50.8),
+            Problem::Overlap {
+                plate: 0,
+                parts: ["a".into(), "b".into()],
+                size: [1.0, 1.0],
+            },
+            off("c", 1.0),
+        ];
+        let lines = |problems| {
+            problem_lines(problems, MeasurementUnit::Inches)
+                .into_iter()
+                // the isolation marks fluent puts around each argument
+                .map(|line| line.replace(['\u{2068}', '\u{2069}'], ""))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            lines(&problems[..]),
+            [
+                "lid is 1.00 in past the edge of the bed",
+                "base floats 1.00 in above the bed",
+                "pin sinks 2.00 in into the bed",
+                "and 2 more",
+            ]
+        );
+        assert_eq!(lines(&problems[3..4]), ["a and b overlap"]);
     }
 }

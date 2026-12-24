@@ -427,6 +427,20 @@ memoria-grafica-insufficiente = Not enough graphics memory to show everything. C
 # Port addition (no upstream key).
 plate-number = Plate {$number}
 # Port addition (no upstream key).
+plate-past-edge = {$part} is {$distance} past the edge of the bed
+# Port addition (no upstream key).
+plate-floats = {$part} floats {$distance} above the bed
+# Port addition (no upstream key).
+plate-sinks = {$part} sinks {$distance} into the bed
+# Port addition (no upstream key).
+plate-overlap = {$first} and {$second} overlap
+# Port addition (no upstream key).
+plate-more-problems = and {$count} more
+# Port addition (no upstream key).
+slicer-printer-unknown = Only this plate was opened; set the printer model in Settings to open all plates together.
+# Port addition (no upstream key).
+slicer-join-failed = The slicer project could not be prepared, so only this plate was opened.
+# Port addition (no upstream key).
 slicer-setting = Slicer:
 # Port addition (no upstream key).
 slicer-system-default = System default

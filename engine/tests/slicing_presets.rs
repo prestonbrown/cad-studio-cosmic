@@ -1,6 +1,6 @@
 //! Installed slicer presets, over small preset trees built here.
 
-use engine::slicing::presets::{PresetError, PresetLibrary, profile_dirs};
+use engine::slicing::presets::{PresetError, PresetLibrary, copy_profiles, profile_dirs};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -287,4 +287,29 @@ fn installed_slicers_are_looked_for_under_the_given_roots() {
         std::fs::create_dir_all(profiles.join("BBL")).unwrap();
     }
     assert_eq!(profile_dirs(&home, &root), [user, system, native]);
+}
+
+#[test]
+fn the_first_installed_presets_are_copied_where_the_app_can_read_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (absent, first, second) = (
+        dir.path().join("absent"),
+        dir.path().join("first"),
+        dir.path().join("second"),
+    );
+    for (at, model) in [(&first, "One"), (&second, "Two")] {
+        for kind in ["process", "filament"] {
+            std::fs::create_dir_all(at.join("BBL").join(kind)).unwrap();
+        }
+        printer(at, model, "0.4");
+    }
+    let into = dir.path().join("copy");
+    // what an earlier copy left behind
+    printer(&into, "Old", "0.4");
+    assert!(copy_profiles(&[absent.clone(), first, second], &into));
+    assert_eq!(
+        PresetLibrary::open(&into).unwrap().printers(),
+        ["One 0.4 nozzle"]
+    );
+    assert!(!copy_profiles(&[absent], &into));
 }

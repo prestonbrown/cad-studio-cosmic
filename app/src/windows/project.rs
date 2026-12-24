@@ -60,6 +60,7 @@ use crate::parameters_view;
 use crate::schematic::SchematicPane;
 use crate::settings_store::SettingsStore;
 use crate::shortcuts::{Context, KeyBind, When, bare, ctrl, ctrl_shift};
+use crate::slicer_project::{self, Note};
 use crate::typography;
 use crate::ui::surface::{self, Corner, Shadow};
 use crate::ui::{self, Backdrop, Symbol, Tone};
@@ -263,6 +264,8 @@ pub enum Message {
     /// The zip finished: `Some(destination)` on status 0 (revealed), `None`
     /// on anything else — zip missing included (the failed activity row).
     ExportDone(Option<PathBuf>),
+    /// "Open in Slicer" has handed its file over, with what to tell the user.
+    SlicerOpened(Option<Note>),
     /// An issue button opened/closed its list (`None` closes).
     ToggleIssues(Option<IssueKind>),
     /// An outside click dismissed whichever header card was open.
@@ -412,6 +415,9 @@ impl std::hash::Hash for OutputRelay {
         self.id.hash(state);
     }
 }
+
+/// How long a notice over the model stays up.
+const NOTICE_TIME: Duration = Duration::from_secs(8);
 
 /// What "Open in Slicer" opens: the file chosen in the Plate view while it
 /// exists, else the plate (Project.swift:457-459), else the model.
@@ -769,6 +775,7 @@ impl ProjectWindow {
             Message::AttachChosen(Err(_cancelled)) => Task::none(),
             Message::ExportChosen(result) => self.export_chosen(result),
             Message::ExportDone(destination) => self.export_done(destination),
+            Message::SlicerOpened(note) => self.slicer_opened(note),
             Message::ToggleIssues(kind) => {
                 self.shown_issues = kind;
                 // the window's popover is a single slot: the two cards are
@@ -1377,15 +1384,42 @@ impl ProjectWindow {
                 })
             }
             Command::OpenInSlicer => {
-                let chosen = self.viewer.plates.chosen().map(|choice| choice.path);
-                let target = slicer_target(&self.output_dir(), chosen);
-                let slicer = self.settings.load().slicer;
+                let request = self.slicer_request();
                 CosmicTask::future(async move {
-                    crate::app::open_in_slicer(slicer, target).await;
-                    Message::Tick
+                    let slicer = request.slicer.clone();
+                    let opening = slicer_project::prepare_off_thread(request).await;
+                    crate::app::open_in_slicer(slicer, opening.file).await;
+                    Message::SlicerOpened(opening.note)
                 })
             }
         }
+    }
+
+    /// What "Open in Slicer" is asked to open, under the settings as they
+    /// are now.
+    fn slicer_request(&self) -> slicer_project::Request {
+        let chosen = self.viewer.plates.chosen().map(|choice| choice.path);
+        let settings = self.settings.load();
+        slicer_project::Request::new(
+            self.root.clone(),
+            slicer_target(&self.output_dir(), chosen),
+            settings.slicer,
+            settings.printer_model,
+        )
+    }
+
+    fn slicer_opened(&mut self, note: Option<Note>) -> Task<Message> {
+        let Some(note) = note else {
+            return Task::none();
+        };
+        let number = self.viewer.show_notice(match note {
+            Note::PrinterUnknown => fl!("slicer-printer-unknown"),
+            Note::NotJoined => fl!("slicer-join-failed"),
+        });
+        Task::future(async move {
+            tokio::time::sleep(NOTICE_TIME).await;
+            Message::Viewer(crate::viewer_pane::Message::NoticeExpired(number))
+        })
     }
 
     /// The window's subscriptions: the panes', the output relay, and the
@@ -3042,6 +3076,29 @@ mod tests {
     /// A manifest written outside a build or turn (the output watch's
     /// Manifest reload) refreshes the bridge's parameter list as well as
     /// the overlay: a later slider commit reads the bridge's rows.
+    #[tokio::test]
+    async fn a_slicer_opening_tells_what_was_left_out() {
+        let _lang = crate::localize::pin_en();
+        let root = std::env::temp_dir().join(format!("cad-note-{}", uuid::Uuid::new_v4()));
+        store::create_project(
+            root.parent().unwrap(),
+            root.file_name().unwrap().to_str().unwrap(),
+        )
+        .unwrap();
+        let store = SettingsStore::in_temp_dir();
+        let (mut window, _bridge_task) = ProjectWindow::new(root.clone(), &store);
+        let _ = window.update(Message::SlicerOpened(None));
+        assert_eq!(window.viewer.notice(), None);
+        for (note, said) in [
+            (Note::PrinterUnknown, "printer model in Settings"),
+            (Note::NotJoined, "could not be prepared"),
+        ] {
+            let _ = window.update(Message::SlicerOpened(Some(note)));
+            let notice = window.viewer.notice().expect("a notice");
+            assert!(notice.contains(said), "{notice}");
+        }
+    }
+
     #[tokio::test]
     async fn a_manifest_reload_refreshes_the_bridge_parameters() {
         let root = std::env::temp_dir().join(format!("cad-mfst-{}", uuid::Uuid::new_v4()));

@@ -5,9 +5,11 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 use serde_json::{Map, Value};
 
+use crate::host::HostCommand;
 use crate::parsing::slicer::bed_size;
 
 const VENDOR: &str = "BBL";
@@ -346,20 +348,60 @@ fn brandless(words: &[String]) -> &[String] {
 /// whose home is `home`, on the system rooted at `root`: the user's Flatpak,
 /// the system's, then native packages.
 pub fn profile_dirs(home: &Path, root: &Path) -> Vec<PathBuf> {
-    let flatpak = |installation: PathBuf| {
-        installation
-            .join("app")
-            .join(FLATPAK_ID)
-            .join("current/active/files/share/BambuStudio/profiles")
-    };
-    [
-        flatpak(home.join(".local/share/flatpak")),
-        flatpak(root.join("var/lib/flatpak")),
+    let mut dirs = vec![flatpak_profiles(home.join(".local/share/flatpak"))];
+    dirs.extend(system_profile_dirs(root));
+    dirs.retain(|profiles| profiles.join(VENDOR).is_dir());
+    dirs
+}
+
+/// Where the system rooted at `root` can hold Bambu Studio's presets,
+/// whether or not anything is there.
+pub fn system_profile_dirs(root: &Path) -> Vec<PathBuf> {
+    vec![
+        flatpak_profiles(root.join("var/lib/flatpak")),
         root.join("usr/share/BambuStudio/profiles"),
         root.join("usr/local/share/BambuStudio/profiles"),
         root.join("opt/bambu-studio/resources/profiles"),
     ]
-    .into_iter()
-    .filter(|profiles| profiles.join(VENDOR).is_dir())
-    .collect()
+}
+
+fn flatpak_profiles(installation: PathBuf) -> PathBuf {
+    installation
+        .join("app")
+        .join(FLATPAK_ID)
+        .join("current/active/files/share/BambuStudio/profiles")
+}
+
+/// Copies the preset folders of the first of `dirs` that holds any.
+const COPY_SCRIPT: &str = r#"into=$1; shift
+for dir do
+  [ -d "$dir/BBL" ] || continue
+  mkdir -p "$into/BBL" || exit 1
+  for kind in machine process filament; do
+    cp -R "$dir/BBL/$kind" "$into/BBL/" || exit 1
+  done
+  exit 0
+done
+exit 1"#;
+
+/// Copy the presets of the first of `dirs` holding some into `into`, in
+/// place of an earlier copy. `dirs` are the user's machine's (the host's,
+/// inside a Flatpak, which `into` has to be visible to), so this is how the
+/// app reads an install its sandbox hides. `false` when there is none, or it
+/// cannot be copied.
+pub fn copy_profiles(dirs: &[PathBuf], into: &Path) -> bool {
+    let copied = into.join(VENDOR);
+    if copied.exists() && std::fs::remove_dir_all(&copied).is_err() {
+        return false;
+    }
+    HostCommand::new("sh")
+        .args(["-c", COPY_SCRIPT, "sh"])
+        .arg(into)
+        .args(dirs)
+        .into_std()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }

@@ -52,7 +52,7 @@ fn check(parts: Vec<Part>) -> Vec<Problem> {
             name: String::new(),
             parts,
         }],
-        BED,
+        Some(BED),
     )
 }
 
@@ -113,7 +113,7 @@ fn a_part_that_floats_or_sinks_is_reported_on_its_plate() {
         ],
     };
     assert_eq!(
-        check_plates(&[fine, off], BED),
+        check_plates(&[fine, off], Some(BED)),
         [
             Problem::OffBed {
                 plate: 1,
@@ -203,5 +203,32 @@ fn slanted_edges_keep_triangles_apart() {
     assert_eq!(
         check(vec![below, across]),
         [overlap("below", "across", [20.0, 20.0])]
+    );
+}
+
+#[test]
+fn without_a_bed_only_the_edges_go_unchecked() {
+    let plate = Plate {
+        name: String::new(),
+        parts: vec![
+            lifted(block("far", [900.0, 0.0, 910.0, 10.0]), 1.0),
+            block("a", [0.0, 0.0, 10.0, 10.0]),
+            block("b", [5.0, 0.0, 15.0, 10.0]),
+        ],
+    };
+    assert_eq!(
+        check_plates(&[plate], None),
+        [
+            Problem::OffBed {
+                plate: 0,
+                part: "far".into(),
+                bottom: 1.0
+            },
+            Problem::Overlap {
+                plate: 0,
+                parts: ["a".into(), "b".into()],
+                size: [5.0, 10.0]
+            },
+        ]
     );
 }

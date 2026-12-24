@@ -216,6 +216,12 @@ more than one file, a second list chooses the file; the numbered plates count as
 first plate of the first slicer project, or with `plate.3mf` when there is none. A slicer project's plates are
 drawn on the bed it was saved for. A large project takes a moment to appear.
 
+Under the lists, the card names what would keep the plate in view from printing as drawn:
+
+- a part past the edge of the bed (needs a bed, from the project or the model);
+- a part floating above the bed or sinking into it;
+- two parts overlapping, seen from above.
+
 ## Animation
 
 When the model has a motion study (`output/animation.json`), the animation button plays it. Ask for one in the
@@ -259,6 +265,11 @@ The buttons at the right of the header, also in the **Model** menu:
 - **Export Package** writes a ZIP with `model.py` and everything in `output/`.
 - **Open in Slicer** opens the file chosen in the Plate view, or the model when there is no plate. It uses the
   slicer chosen in Settings.
+
+With Bambu Studio chosen in Settings and a printer model it knows, opening `plate.3mf` or another numbered
+plate opens all the numbered plates as one project, set up with that printer's default settings. The project is
+kept in `.cadstudio/slicer/` in the project folder. If you save changes into it from the slicer, the app leaves
+that file alone and writes a new one beside it, such as `name 2.3mf`.
 
 STL and 3MF files are always in millimeters. Look over wall thickness, fit and orientation in your slicer
 before printing.

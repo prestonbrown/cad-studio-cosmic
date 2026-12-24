@@ -79,6 +79,62 @@
       "fr": "Plateau %d"
     }
   },
+  "plate-past-edge": {
+    "localizations": {
+      "en": "%@ is %@ past the edge of the bed",
+      "it": "%@ sporge di %@ oltre il bordo del piano",
+      "de": "%@ ragt %@ über den Rand des Druckbetts hinaus",
+      "fr": "%@ dépasse du bord du plateau de %@"
+    }
+  },
+  "plate-floats": {
+    "localizations": {
+      "en": "%@ floats %@ above the bed",
+      "it": "%@ è sospeso %@ sopra il piano",
+      "de": "%@ schwebt %@ über dem Druckbett",
+      "fr": "%@ flotte à %@ au-dessus du plateau"
+    }
+  },
+  "plate-sinks": {
+    "localizations": {
+      "en": "%@ sinks %@ into the bed",
+      "it": "%@ affonda di %@ nel piano",
+      "de": "%@ sinkt %@ in das Druckbett ein",
+      "fr": "%@ s’enfonce de %@ dans le plateau"
+    }
+  },
+  "plate-overlap": {
+    "localizations": {
+      "en": "%@ and %@ overlap",
+      "it": "%@ e %@ si sovrappongono",
+      "de": "%@ und %@ überschneiden sich",
+      "fr": "%@ et %@ se chevauchent"
+    }
+  },
+  "plate-more-problems": {
+    "localizations": {
+      "en": "and %@ more",
+      "it": "e altri %@",
+      "de": "und %@ weitere",
+      "fr": "et %@ de plus"
+    }
+  },
+  "slicer-printer-unknown": {
+    "localizations": {
+      "en": "Only this plate was opened; set the printer model in Settings to open all plates together.",
+      "it": "È stato aperto solo questo piatto; indica il modello della stampante nelle Impostazioni per aprire tutti i piatti insieme.",
+      "de": "Nur diese Platte wurde geöffnet; lege in den Einstellungen das Druckermodell fest, um alle Platten zusammen zu öffnen.",
+      "fr": "Seul ce plateau a été ouvert ; indiquez le modèle d’imprimante dans les Paramètres pour ouvrir tous les plateaux ensemble."
+    }
+  },
+  "slicer-join-failed": {
+    "localizations": {
+      "en": "The slicer project could not be prepared, so only this plate was opened.",
+      "it": "Non è stato possibile preparare il progetto per lo slicer, quindi è stato aperto solo questo piatto.",
+      "de": "Das Slicer-Projekt konnte nicht erstellt werden, daher wurde nur diese Platte geöffnet.",
+      "fr": "Le projet pour le slicer n’a pas pu être préparé ; seul ce plateau a été ouvert."
+    }
+  },
   "slicer-setting": {
     "localizations": {
       "en": "Slicer:",

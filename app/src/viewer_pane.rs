@@ -131,6 +131,7 @@ use engine::project::manifest::Manifest;
 use engine::project::outputs::{self, MissingCtx};
 use engine::project::parameters::ModelParameter;
 use engine::settings::{MeasurementUnit, PartsLayout, Settings};
+use engine::slicing::check::Problem;
 use engine::watch::{ReloadKind, WatchHandle, watch_directory};
 use viewer::camera_input::CameraInput;
 use viewer::render::markers;
@@ -233,6 +234,8 @@ pub enum Message {
     ChoosePlate(PlateChoice),
     /// A plate file was read (the viewer-plate thread → relay).
     PlateLoaded(plate_choice::Stamp, Option<Arc<plate_choice::Contents>>),
+    /// The notice with this number has been up long enough.
+    NoticeExpired(u64),
     /// A measure pick settled (the viewer-pick thread → relay): the
     /// MODEL-space hit, or `None` when the ray missed everything.
     Picked(Option<[f32; 3]>),
@@ -426,6 +429,8 @@ pub struct ViewerPane {
     /// The bed the plate's slicer project was saved for; it outranks the
     /// manifest's.
     plate_bed: Option<[f64; 2]>,
+    /// What keeps the plate in view from printing as drawn.
+    plate_problems: Vec<Problem>,
     /// The staged plate scene while it is (or was last) the drawn one —
     /// rebuilt only when its inputs move (plate reload, hidden filter).
     plate_scene_cache: Option<Arc<PartScene>>,
@@ -485,6 +490,10 @@ pub struct ViewerPane {
     events: Sender<PaneEvent>,
     /// The canvas lacks something for want of graphics memory.
     memory_short: bool,
+    /// The passing notice over the canvas, numbered so that an earlier one's
+    /// expiry leaves a later one up.
+    notice: Option<String>,
+    notices: u64,
     relay: Arc<OutputRelay>,
     last_size: Mutex<Size>,
 }
@@ -558,6 +567,7 @@ impl ViewerPane {
             plate_parts: Vec::new(),
             plate_loaded: false,
             plate_bed: None,
+            plate_problems: Vec::new(),
             plate_scene_cache: None,
             settings,
             effective_aabb: Box3::ZERO,
@@ -579,6 +589,8 @@ impl ViewerPane {
             watch,
             events,
             memory_short: false,
+            notice: None,
+            notices: 0,
             relay: Arc::new(OutputRelay {
                 id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                 events: Mutex::new(Some(receiver)),
@@ -756,6 +768,11 @@ impl ViewerPane {
             Message::ToggleLoops => self.tools.player.loops = !self.tools.player.loops,
             Message::Tick(now) => self.tick(now),
             Message::MemoryShortage(short) => self.memory_short = short,
+            Message::NoticeExpired(number) => {
+                if number == self.notices {
+                    self.notice = None;
+                }
+            }
             Message::RetryDraw => {}
             Message::RequestMotionStudy => {}
             // The shell acts on commits; the pane's local half (value snap,
@@ -1083,6 +1100,10 @@ impl ViewerPane {
             let notice = parts_overlay::view_notice(fl!("memoria-grafica-insufficiente"));
             stack = stack.push(bottom_center(container(notice).padding([60, 10])));
         }
+        if let Some(notice) = &self.notice {
+            let notice = parts_overlay::view_notice(notice.clone());
+            stack = stack.push(bottom_center(container(notice).padding([100, 10])));
+        }
         if self.shows_measure_badge() {
             let badge = parts_overlay::view_measure_badge(&self.tools.measure_points, self.unit);
             stack = stack.push(top_center(container(badge).padding(10)));
@@ -1102,6 +1123,8 @@ impl ViewerPane {
                 !self.plate_parts.is_empty() || self.plates.is_loading(),
                 self.comparing || self.tools.animating,
                 self.plates.menu(),
+                &self.plate_problems,
+                self.unit,
             );
             stack = stack.push(
                 Row::new()
@@ -1217,6 +1240,19 @@ impl ViewerPane {
         self.refresh_warnings();
     }
 
+    /// Put a notice over the canvas in place of any there; the number
+    /// returned takes it down with [`Message::NoticeExpired`].
+    pub fn show_notice(&mut self, notice: String) -> u64 {
+        self.notice = Some(notice);
+        self.notices += 1;
+        self.notices
+    }
+
+    /// The passing notice now up.
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
     /// The plate files changed: list them again and bring the view up to
     /// date.
     fn reload_plate(&mut self) {
@@ -1230,6 +1266,8 @@ impl ViewerPane {
     /// fallback lays the model out instead. An unreadable or unparseable
     /// file keeps the LAST GOOD plate (the pane's established model law).
     fn show_plate(&mut self) {
+        self.plates
+            .set_bed(self.manifest.as_ref().and_then(|manifest| manifest.bed));
         match self.plates.advance() {
             Some(Step::Load(stamp, kind)) => {
                 let events = self.events.clone();
@@ -1247,8 +1285,10 @@ impl ViewerPane {
             Some(Step::Show {
                 parts,
                 bed,
+                problems,
                 changed,
             }) => {
+                self.plate_problems = problems;
                 self.plate_loaded = !parts.is_empty();
                 self.plate_parts = parts;
                 self.plate_bed = bed;
@@ -3103,6 +3143,65 @@ mod tests {
         let _ = pane.update(Message::ChoosePlate(other));
         pane.settle_plate();
         assert_eq!(pane.scene.bed, Some([220.0, 220.0]));
+    }
+
+    #[test]
+    fn problems_are_those_of_the_plate_in_view_and_go_when_it_is_fixed() {
+        let (root, mut pane) = pane("plate-problems", &[], &["golden/model.3mf"]);
+        let project = root.join("output/print.3mf");
+        // the fixture leaves the second plate's part off its bed
+        std::fs::write(&project, slicer_project(&[20.0, 20.0], true)).unwrap();
+        reload_plates(&mut pane);
+        let off_the_edge = |pane: &ViewerPane| {
+            pane.plate_problems
+                .iter()
+                .filter(|p| matches!(p, Problem::OutsideBed { .. }))
+                .count()
+        };
+        assert_eq!(off_the_edge(&pane), 0);
+        let second = pane.plates.menu().plates[1].1.clone();
+        let _ = pane.update(Message::ChoosePlate(second));
+        pane.settle_plate();
+        assert_eq!(off_the_edge(&pane), 1);
+
+        std::fs::write(&project, slicer_project(&[30.0], true)).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&project)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + Duration::from_secs(5))
+            .unwrap();
+        reload_plates(&mut pane);
+        assert_eq!(off_the_edge(&pane), 0);
+    }
+
+    #[test]
+    fn a_plain_plate_is_checked_against_the_manifests_bed_as_it_changes() {
+        let (root, mut pane) = pane("plate-manifest-bed", &[], &["golden/model.3mf"]);
+        std::fs::copy(fixture("golden/plate.3mf"), root.join("output/plate.3mf")).unwrap();
+        let mut off_the_edge = |manifest: &str| {
+            std::fs::write(root.join("output/manifest.json"), manifest).unwrap();
+            let _ = pane.update(Message::Reload(ReloadKind::Manifest));
+            pane.settle_plate();
+            pane.plate_problems
+                .iter()
+                .any(|p| matches!(p, Problem::OutsideBed { .. }))
+        };
+        assert!(off_the_edge(&manifest_with_bed(1.0, 1.0)));
+        assert!(!off_the_edge(&manifest_with_bed(2000.0, 2000.0)));
+        assert!(off_the_edge(&manifest_with_bed(1.0, 1.0)));
+        assert!(!off_the_edge("{}"), "no bed, no edges");
+    }
+
+    #[test]
+    fn a_notice_is_taken_down_by_its_own_expiry_only() {
+        let (_root, mut pane) = pane("notice", &[], &["golden/model.3mf"]);
+        let first = pane.show_notice("one".into());
+        let second = pane.show_notice("two".into());
+        let _ = pane.update(Message::NoticeExpired(first));
+        assert_eq!(pane.notice(), Some("two"));
+        let _ = pane.update(Message::NoticeExpired(second));
+        assert_eq!(pane.notice(), None);
     }
 
     #[test]

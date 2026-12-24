@@ -9,6 +9,7 @@
 //! <root>/.cadstudio/{project.json, chat.json}
 //! <root>/.cadstudio/logs/<timestamp>.jsonl
 //! <root>/.cadstudio/versions/<n>/{model.py, output/, chat.json, version.json}
+//! <root>/.cadstudio/slicer/<root's name>.3mf   (plates joined for the slicer)
 //! ```
 //!
 //! A version snapshot dir mirrors the root for `model.py` and `output/`, so
@@ -92,6 +93,15 @@ pub fn metadata_path(root: &Path) -> PathBuf {
 /// `<root>/.cadstudio/chat.json`.
 pub fn chat_path(root: &Path) -> PathBuf {
     support_dir(root).join(CHAT_FILE)
+}
+
+/// `<root>/.cadstudio/slicer/<root's name>.3mf`: the plain plates as one
+/// slicer project. It is outside `output/`, so the app never lists it as a
+/// plate of its own.
+pub fn slicer_project_path(root: &Path) -> PathBuf {
+    let mut name = root.file_name().unwrap_or_default().to_os_string();
+    name.push(".3mf");
+    support_dir(root).join("slicer").join(name)
 }
 
 /// `<root>/.cadstudio/logs`: one tee log per agent turn.

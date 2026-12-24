@@ -427,6 +427,20 @@ memoria-grafica-insufficiente = Memoria grafica insufficiente per mostrare tutto
 # Port addition (no upstream key).
 plate-number = Piatto {$number}
 # Port addition (no upstream key).
+plate-past-edge = {$part} sporge di {$distance} oltre il bordo del piano
+# Port addition (no upstream key).
+plate-floats = {$part} è sospeso {$distance} sopra il piano
+# Port addition (no upstream key).
+plate-sinks = {$part} affonda di {$distance} nel piano
+# Port addition (no upstream key).
+plate-overlap = {$first} e {$second} si sovrappongono
+# Port addition (no upstream key).
+plate-more-problems = e altri {$count}
+# Port addition (no upstream key).
+slicer-printer-unknown = È stato aperto solo questo piatto; indica il modello della stampante nelle Impostazioni per aprire tutti i piatti insieme.
+# Port addition (no upstream key).
+slicer-join-failed = Non è stato possibile preparare il progetto per lo slicer, quindi è stato aperto solo questo piatto.
+# Port addition (no upstream key).
 slicer-setting = Slicer:
 # Port addition (no upstream key).
 slicer-system-default = Predefinito di sistema

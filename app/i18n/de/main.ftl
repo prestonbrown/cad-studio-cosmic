@@ -427,6 +427,20 @@ memoria-grafica-insufficiente = Nicht genug Grafikspeicher, um alles anzuzeigen.
 # Port addition (no upstream key).
 plate-number = Platte {$number}
 # Port addition (no upstream key).
+plate-past-edge = {$part} ragt {$distance} über den Rand des Druckbetts hinaus
+# Port addition (no upstream key).
+plate-floats = {$part} schwebt {$distance} über dem Druckbett
+# Port addition (no upstream key).
+plate-sinks = {$part} sinkt {$distance} in das Druckbett ein
+# Port addition (no upstream key).
+plate-overlap = {$first} und {$second} überschneiden sich
+# Port addition (no upstream key).
+plate-more-problems = und {$count} weitere
+# Port addition (no upstream key).
+slicer-printer-unknown = Nur diese Platte wurde geöffnet; lege in den Einstellungen das Druckermodell fest, um alle Platten zusammen zu öffnen.
+# Port addition (no upstream key).
+slicer-join-failed = Das Slicer-Projekt konnte nicht erstellt werden, daher wurde nur diese Platte geöffnet.
+# Port addition (no upstream key).
 slicer-setting = Slicer:
 # Port addition (no upstream key).
 slicer-system-default = Systemstandard
