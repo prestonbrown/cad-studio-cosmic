@@ -485,6 +485,10 @@ printer-default-setting = Imprimante par défaut :
 
 slicer-preset-missing = Le profil de l’imprimante est introuvable dans son slicer ; seul ce plateau a été ouvert.
 
+filaments-excess = Le modèle demande {$needed} filaments, l’imprimante en charge {$loads}.
+
+printer-not-saved = L’imprimante n’a pas pu être enregistrée.
+
 slicer-not-started = Le slicer n’a pas démarré.
 
 printer-default = Utiliser l’imprimante par défaut

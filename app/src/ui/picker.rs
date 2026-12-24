@@ -42,6 +42,18 @@ pub fn picker<'a, M: Clone + 'a>(
     selected: Option<usize>,
     on_select: impl Fn(usize) -> M + 'a,
 ) -> Element<'a, M> {
+    tracked(options, selected, on_select, None, None)
+}
+
+/// [`picker`], sending `opened` when its menu opens and `closed` when it is
+/// closed without a choice.
+pub fn tracked<'a, M: Clone + 'a>(
+    options: Vec<String>,
+    selected: Option<usize>,
+    on_select: impl Fn(usize) -> M + 'a,
+    opened: Option<M>,
+    closed: Option<M>,
+) -> Element<'a, M> {
     let value = selected
         .and_then(|index| options.get(index))
         .cloned()
@@ -53,7 +65,7 @@ pub fn picker<'a, M: Clone + 'a>(
     // under the right-aligned one (the pinned theme's pick_list class is
     // `()`, src/theme/style/iced.rs:827, so no style can hide the label)
     let current = selected.map(Choice::marker);
-    let list = PickList::new(choices, current, move |chosen: Choice| {
+    let mut list = PickList::new(choices, current, move |chosen: Choice| {
         on_select(chosen.index)
     })
     .placeholder("")
@@ -61,6 +73,12 @@ pub fn picker<'a, M: Clone + 'a>(
     // the list reserves one text size for its own (hidden) handle
     .padding([0.0, GAP + BOX - typography::BODY, 0.0, 0.0])
     .handle(Handle::None);
+    if let Some(opened) = opened {
+        list = list.on_open(opened);
+    }
+    if let Some(closed) = closed {
+        list = list.on_close(closed);
+    }
     cosmic::iced::widget::stack![
         list,
         container(face(value, Tone::Primary))

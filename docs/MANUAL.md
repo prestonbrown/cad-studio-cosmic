@@ -204,7 +204,12 @@ The list shows the printers set up in OrcaSlicer and Bambu Studio, your own pres
 many it can load at once, from 1 to 16.
 
 Under the printer's name are its slicer, bed and nozzle; point at the name to read all of it. **Use the default
-printer**, at the end of the list, takes the project's own printer away again.
+printer**, at the end of the list, takes the project's own printer away again. Escape closes the list.
+
+Opening the list also reads the chosen printer's preset anew, so a change made in the slicer is taken over.
+
+When the model has more colors than the printer loads filaments, the Plate view and **Open in Slicer** say so.
+The file still opens.
 
 The project's printer sets:
 
@@ -309,7 +314,8 @@ plate opens all the numbered plates as one project, set up with that printer's d
 kept in `.cadstudio/slicer/` in the project folder. If you save changes into it from the slicer, the app leaves
 that file alone and writes a new one beside it, such as `name 2.3mf`.
 
-If the slicer has not started after 10 seconds, a notice says so. A slow one still opens when it is ready.
+If the slicer has not started after 10 seconds, a notice says so. A slow one still opens when it is ready; one
+that fails after that does not open the file in another application.
 
 STL and 3MF files are always in millimeters. Look over wall thickness, fit and orientation in your slicer
 before printing.

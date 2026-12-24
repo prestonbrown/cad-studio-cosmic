@@ -36,11 +36,13 @@ const BACKDROP: Backdrop = Backdrop::Material;
 pub enum Message {
     Open,
     Close,
+    /// Escape: from the form back to the list, from the list closed.
+    Escape,
     /// The printers found for the listing with this number.
     Listed(u64, Vec<Printer>),
     Filter(String),
-    /// A printer of the list, by its place in the whole list.
-    Pick(usize),
+    /// A printer of the list.
+    Pick(Printer),
     /// Show the form for a printer of the user's own description.
     Enter,
     Field(Field, String),
@@ -70,6 +72,9 @@ pub enum Outcome {
     List(u64),
     /// The printer or its filaments changed.
     Changed,
+    /// The slicer's preset of the chosen printer reads differently now, and
+    /// the choice has taken it over.
+    Refreshed,
 }
 
 /// The typed printer's fields as entered.
@@ -200,17 +205,30 @@ impl PrinterChoice {
                 self.open = false;
                 self.form = None;
             }
+            Message::Escape => {
+                if self.form.take().is_none() {
+                    self.open = false;
+                }
+            }
             Message::Listed(number, printers) => {
                 if number == self.listing {
+                    let fresh = self.printer.as_ref().and_then(|mine| {
+                        let same = |listed: &&Printer| {
+                            matches!(mine.source, PrinterSource::Preset { .. })
+                                && listed.source == mine.source
+                        };
+                        printers.iter().find(same).filter(|listed| *listed != mine)
+                    });
+                    let fresh = fresh.cloned();
                     self.list = Some(printers);
+                    if fresh.is_some() {
+                        self.printer = fresh;
+                        return Outcome::Refreshed;
+                    }
                 }
             }
             Message::Filter(filter) => self.filter = filter,
-            Message::Pick(index) => {
-                if let Some(printer) = self.list.as_ref().and_then(|list| list.get(index)) {
-                    return self.take(printer.clone(), &settings());
-                }
-            }
+            Message::Pick(printer) => return self.take(printer, &settings()),
             Message::Enter => self.form = Some(Form::of(self.printer.as_ref())),
             Message::Field(field, value) => {
                 if let Some(form) = &mut self.form {
@@ -239,6 +257,12 @@ impl PrinterChoice {
             }
         }
         Outcome::Nothing
+    }
+
+    /// Show `printer` and its filaments, as the project has them stored.
+    pub fn show(&mut self, printer: Option<Printer>, slots: Option<u8>) {
+        let stored = PrinterChoice::new(printer, slots);
+        (self.printer, self.slots) = (stored.printer, stored.slots);
     }
 
     /// The places in the list of the printers the filter lets through.
@@ -353,7 +377,7 @@ impl PrinterChoice {
                             let chosen = self.printer.as_ref().is_some_and(|mine| {
                                 mine.source == printer.source && mine.name == printer.name
                             });
-                            rows.push(list_row(printer, index, chosen))
+                            rows.push(list_row(printer, chosen))
                         });
                 column = column.push(
                     container(
@@ -451,7 +475,7 @@ pub fn slicer_name(slicer: Slicer) -> &'static str {
     }
 }
 
-fn list_row(printer: &Printer, index: usize, chosen: bool) -> Element<'_, Message> {
+fn list_row(printer: &Printer, chosen: bool) -> Element<'_, Message> {
     let line = |value: String, size: f32, tone: Tone| {
         text(value)
             .size(size)
@@ -467,7 +491,7 @@ fn list_row(printer: &Printer, index: usize, chosen: bool) -> Element<'_, Messag
         .padding([3.0, 6.0])
         .width(Length::Fill)
         .class(button::held_wash(false, Corner::Xs, chosen))
-        .on_press(Message::Pick(index))
+        .on_press(Message::Pick(printer.clone()))
         .into()
 }
 
@@ -535,6 +559,59 @@ mod tests {
         choice.update(message, Settings::default)
     }
 
+    /// Pick the printer listed at `place`.
+    fn pick(choice: &mut PrinterChoice, place: usize, settings: &Settings) -> Outcome {
+        let printer = choice.list.as_ref().unwrap()[place].clone();
+        choice.update(Message::Pick(printer), || settings.clone())
+    }
+
+    #[test]
+    fn a_pick_takes_the_printer_shown_whatever_the_list_holds_by_now() {
+        let mut choice = PrinterChoice::default();
+        send(
+            &mut choice,
+            Message::Listed(0, vec![preset("shown", &[0.4])]),
+        );
+        let shown = choice.list.as_ref().unwrap()[0].clone();
+        send(
+            &mut choice,
+            Message::Listed(0, vec![preset("other", &[0.4])]),
+        );
+        send(&mut choice, Message::Pick(shown));
+        assert_eq!(choice.printer.unwrap().name, "shown");
+    }
+
+    #[test]
+    fn escape_goes_from_the_form_to_the_list_and_then_closes() {
+        let mut choice = PrinterChoice::default();
+        send(&mut choice, Message::Open);
+        send(&mut choice, Message::Enter);
+        send(&mut choice, Message::Escape);
+        assert!(choice.is_open() && choice.form.is_none());
+        send(&mut choice, Message::Escape);
+        assert!(!choice.is_open());
+    }
+
+    #[test]
+    fn a_listing_brings_the_chosen_preset_up_to_date_and_keeps_the_filaments() {
+        let mut choice = PrinterChoice::new(Some(preset("mine", &[0.4])), Some(5));
+        let Outcome::List(number) = send(&mut choice, Message::Open) else {
+            panic!("opening lists");
+        };
+        let listed = |printers| Message::Listed(number, printers);
+        // unchanged, and then gone: the stored copy stays
+        let same = vec![preset("other", &[0.6]), preset("mine", &[0.4])];
+        assert_eq!(send(&mut choice, listed(same)), Outcome::Nothing);
+        let gone = vec![preset("other", &[0.6])];
+        assert_eq!(send(&mut choice, listed(gone)), Outcome::Nothing);
+        assert_eq!(choice.printer, Some(preset("mine", &[0.4])));
+        let changed = vec![preset("mine", &[0.6])];
+        assert_eq!(send(&mut choice, listed(changed)), Outcome::Refreshed);
+        assert_eq!(choice.printer, Some(preset("mine", &[0.6])));
+        assert_eq!(choice.slots, 5);
+        assert!(choice.is_open());
+    }
+
     #[test]
     fn a_stale_listing_is_dropped() {
         let mut choice = PrinterChoice::default();
@@ -553,7 +630,7 @@ mod tests {
             &mut choice,
             Message::Listed(first, vec![preset("old", &[0.4])]),
         );
-        assert_eq!(send(&mut choice, Message::Pick(0)), Outcome::Changed);
+        assert_eq!(pick(&mut choice, 0, &Settings::default()), Outcome::Changed);
         assert_eq!(choice.printer.unwrap().name, "new");
     }
 
@@ -566,9 +643,9 @@ mod tests {
             &mut choice,
             Message::Listed(0, vec![preset("a", &[0.4, 0.4]), preset("b", &[0.4])]),
         );
-        choice.update(Message::Pick(0), || settings.clone());
+        pick(&mut choice, 0, &settings);
         assert_eq!(choice.slots, 2);
-        choice.update(Message::Pick(1), || settings.clone());
+        pick(&mut choice, 1, &settings);
         assert_eq!(choice.slots, 6);
         assert_eq!(send(&mut choice, Message::Slots(16)), Outcome::Changed);
         assert_eq!(send(&mut choice, Message::Slots(17)), Outcome::Nothing);

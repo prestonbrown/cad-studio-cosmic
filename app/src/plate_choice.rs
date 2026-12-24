@@ -87,6 +87,9 @@ pub enum Step {
 /// when there is nothing to choose with it.
 #[derive(Debug, Default, PartialEq)]
 pub struct PlateMenu {
+    /// How often the menus were closed from outside; a change of it gives
+    /// them new widgets, which start closed.
+    pub closes: u32,
     pub plates: Vec<(String, PlateChoice)>,
     pub plate: Option<usize>,
     pub files: Vec<(String, PlateChoice)>,

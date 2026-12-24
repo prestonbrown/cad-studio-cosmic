@@ -485,6 +485,10 @@ printer-default-setting = Standarddrucker:
 
 slicer-preset-missing = Das Druckerprofil wurde im Slicer nicht gefunden, daher wurde nur diese Platte geöffnet.
 
+filaments-excess = Das Modell braucht {$needed} Filamente, der Drucker lädt {$loads}.
+
+printer-not-saved = Der Drucker konnte nicht gespeichert werden.
+
 slicer-not-started = Der Slicer ist nicht gestartet.
 
 printer-default = Standarddrucker verwenden

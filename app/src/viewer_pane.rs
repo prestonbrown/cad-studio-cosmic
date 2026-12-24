@@ -123,6 +123,7 @@ use cosmic::iced::widget::{Stack, responsive, shader};
 use cosmic::iced::{Length, Point, Size, Subscription, Task};
 use cosmic::widget::{Column, Row, Space, container, mouse_area, text};
 use engine::parsing::animation::MotionStudy;
+use engine::parsing::slicer::Plate;
 use engine::parsing::stl::parse_stl;
 use engine::parsing::threemf::parse_3mf;
 use engine::parsing::{Box3, Part};
@@ -133,7 +134,7 @@ use engine::project::outputs::{self, MissingCtx};
 use engine::project::parameters::ModelParameter;
 use engine::project::plates::{self, Listing};
 use engine::project::printer::{self, TooTall, too_tall};
-use engine::project::store;
+use engine::project::store::{self, ProjectStoreError};
 use engine::settings::{MeasurementUnit, PartsLayout, Settings};
 use engine::slicing::check::Problem;
 use engine::watch::{ReloadKind, WatchHandle, watch_directory};
@@ -147,12 +148,13 @@ use viewer::tools::arrangement::{self, PartGroup};
 use viewer::tools::picking;
 use viewer::tools::section::{self, SectionAxis};
 
+use crate::filaments::{self, Excess};
 use crate::fl;
 use crate::motion_controls::view_motion_controls;
 use crate::parameters::ParametersPanel;
 use crate::parameters_view::{self, OverlayContext};
 use crate::parts_overlay;
-use crate::plate_choice::{self, PlateChoice, Plates, Step};
+use crate::plate_choice::{self, PlateChoice, PlateMenu, Plates, Step};
 use crate::printer_choice::{self, Outcome, PrinterChoice};
 use crate::settings_store::SettingsStore;
 use crate::slicer_printers;
@@ -246,6 +248,8 @@ pub enum Message {
     Printer(printer_choice::Message),
     /// The notice with this number has been up long enough.
     NoticeExpired(u64),
+    /// A plate menu opened or closed.
+    PlateMenu(bool),
     /// A measure pick settled (the viewer-pick thread → relay): the
     /// MODEL-space hit, or `None` when the ray missed everything.
     Picked(Option<[f32; 3]>),
@@ -449,6 +453,12 @@ pub struct ViewerPane {
     /// checked against.
     pub printer: PrinterChoice,
     plate_too_tall: Vec<TooTall>,
+    /// The filaments the model's colors ask for.
+    filaments_needed: usize,
+    /// Whether one of the plate menus is open, and how often they have been
+    /// closed from here.
+    plate_menu_open: bool,
+    plate_menu_closes: u32,
     /// What keeps the plate in view from printing as drawn.
     plate_problems: Vec<Problem>,
     /// The staged plate scene while it is (or was last) the drawn one —
@@ -592,6 +602,9 @@ impl ViewerPane {
                 PrinterChoice::new(metadata.printer, metadata.filament_slots)
             },
             plate_too_tall: Vec::new(),
+            filaments_needed: 0,
+            plate_menu_open: false,
+            plate_menu_closes: 0,
             plate_problems: Vec::new(),
             plate_scene_cache: None,
             settings,
@@ -715,6 +728,7 @@ impl ViewerPane {
             }
             Message::Picked(hit) => self.picked(hit),
             Message::ChoosePlate(choice) => {
+                self.plate_menu_open = false;
                 self.plates.pick(choice);
                 self.show_plate();
             }
@@ -798,7 +812,8 @@ impl ViewerPane {
             Message::ToggleLoops => self.tools.player.loops = !self.tools.player.loops,
             Message::Tick(now) => self.tick(now),
             Message::MemoryShortage(short) => self.memory_short = short,
-            Message::Printer(message) => self.update_printer(message),
+            Message::Printer(message) => return self.update_printer(message),
+            Message::PlateMenu(open) => self.plate_menu_open = open,
             Message::NoticeExpired(number) => {
                 if number == self.notices {
                     self.notice = None;
@@ -814,12 +829,28 @@ impl ViewerPane {
         Task::none()
     }
 
+    /// Close whatever is open over the model; `false` when nothing is.
+    pub fn take_escape(&mut self) -> bool {
+        if self.printer.is_open() {
+            let settings = self.settings.clone();
+            self.printer
+                .update(printer_choice::Message::Escape, || settings.load());
+        } else if self.plate_menu_open {
+            self.plate_menu_open = false;
+            self.plate_menu_closes += 1;
+        } else {
+            return false;
+        }
+        true
+    }
+
     /// One message for the printer control: a listing it asks for is read
     /// off this thread, and a change is kept and drawn at once.
-    fn update_printer(&mut self, message: printer_choice::Message) {
+    fn update_printer(&mut self, message: printer_choice::Message) -> Task<Message> {
         let settings = self.settings.clone();
-        match self.printer.update(message, || settings.load()) {
-            Outcome::Nothing => {}
+        let outcome = self.printer.update(message, || settings.load());
+        let saved = match outcome {
+            Outcome::Nothing => return Task::none(),
             Outcome::List(number) => {
                 let events = self.events.clone();
                 let _ = thread::Builder::new()
@@ -828,22 +859,42 @@ impl ViewerPane {
                         let printers = slicer_printers::installed(&slicer_printers::here());
                         let _ = events.send(PaneEvent::PrintersListed(number, printers));
                     });
+                return Task::none();
             }
-            Outcome::Changed => {
-                if let Some(printer) = self.printer.printer.clone() {
-                    let slots = self.printer.slots;
-                    let _ = printer::choose(&self.project_root, &printer, slots);
-                    self.persist_setting(|s| s.remember_printer(&printer, slots));
-                } else {
-                    // this project only: new ones keep the last one chosen
-                    let _ = printer::clear(&self.project_root);
-                }
-                self.show_plate();
-                self.check_heights();
-                self.apply_arrangement();
-                self.refresh_warnings();
-            }
+            Outcome::Changed => self.save_printer(true),
+            // the preset changed, not the user's choice: the printer new
+            // projects start with stays theirs
+            Outcome::Refreshed => self.save_printer(false),
+        };
+        let notice = saved.err().map(|_| {
+            let metadata = store::load_metadata_or_new(&self.project_root);
+            self.printer.show(metadata.printer, metadata.filament_slots);
+            let number = self.show_notice(fl!("printer-not-saved"));
+            Task::future(async move {
+                tokio::time::sleep(crate::windows::project::NOTICE_TIME).await;
+                Message::NoticeExpired(number)
+            })
+        });
+        self.show_plate();
+        self.check_heights();
+        self.apply_arrangement();
+        self.refresh_warnings();
+        notice.unwrap_or_else(Task::none)
+    }
+
+    /// Keep the card's printer in the project; `chosen` when the user picked
+    /// it, which new projects then start with.
+    fn save_printer(&mut self, chosen: bool) -> Result<(), ProjectStoreError> {
+        let Some(printer) = self.printer.printer.clone() else {
+            // this project only: new ones keep the last one chosen
+            return printer::clear(&self.project_root);
+        };
+        let slots = self.printer.slots;
+        printer::choose(&self.project_root, &printer, slots)?;
+        if chosen {
+            self.persist_setting(|s| s.remember_printer(&printer, slots));
         }
+        Ok(())
     }
 
     /// The bed for a plate whose file names none: the project's printer's,
@@ -852,6 +903,12 @@ impl ViewerPane {
         (self.printer.printer.as_ref())
             .map(|printer| printer.bed)
             .or_else(|| self.manifest.as_ref().and_then(|manifest| manifest.bed))
+    }
+
+    /// Colors the project's printer cannot load; nothing without one.
+    fn filament_excess(&self) -> Option<Excess> {
+        self.printer.printer.as_ref()?;
+        filaments::excess(self.filaments_needed, self.printer.slots)
     }
 
     fn check_heights(&mut self) {
@@ -1199,9 +1256,13 @@ impl ViewerPane {
                 // the fallback note waits for a plate still being read
                 !self.plate_parts.is_empty() || self.plates.is_loading(),
                 self.comparing || self.tools.animating,
-                self.plates.menu(),
+                PlateMenu {
+                    closes: self.plate_menu_closes,
+                    ..self.plates.menu()
+                },
                 &self.plate_problems,
                 &self.plate_too_tall,
+                self.filament_excess(),
                 &self.printer,
                 self.unit,
             );
@@ -1295,7 +1356,12 @@ impl ViewerPane {
         if let Some(parts) = loaded {
             let next = Arc::new(PartScene::from_parts(&parts, neutral()));
             if scenes_differ(&self.model_scene, &next) {
-                self.model_parts = parts;
+                let plate = Plate {
+                    name: String::new(),
+                    parts,
+                };
+                self.filaments_needed = filaments::needed(std::slice::from_ref(&plate));
+                self.model_parts = plate.parts;
                 self.input.mesh_changed(next.aabb());
                 self.tools.mesh_changed();
                 // points collected against the old geometry are gone
@@ -3236,6 +3302,107 @@ mod tests {
         assert_eq!((metadata.printer, metadata.filament_slots), (None, None));
         let settings = SettingsStore::at(root.join("settings.json")).load();
         assert_eq!(settings.last_printer.unwrap().name, "Mine");
+    }
+
+    #[test]
+    fn a_plate_loaded_later_is_checked_against_the_printers_height() {
+        let (root, mut pane) = pane("printer-later-plate", &[], &["golden/model.3mf"]);
+        enter_printer(&mut pane, "300", "3");
+        assert!(pane.plate_too_tall.is_empty());
+        std::fs::write(root.join("output/a.3mf"), slicer_project(&[20.0], true)).unwrap();
+        reload_plates(&mut pane);
+        assert_eq!(pane.plate_too_tall.len(), 1);
+    }
+
+    #[test]
+    fn a_projects_printer_wants_its_bed_in_the_manifest() {
+        let (root, mut pane) = pane("printer-bed-warning", &["model.py"], &["golden/model.3mf"]);
+        std::fs::write(root.join("output/manifest.json"), "{}").unwrap();
+        let _ = pane.update(Message::Reload(ReloadKind::Manifest));
+        let without = pane.warnings;
+        enter_printer(&mut pane, "300", "300");
+        assert_eq!(pane.warnings, without + 1);
+    }
+
+    #[test]
+    fn colors_beyond_the_printers_filaments_are_named_until_it_loads_them() {
+        let (_root, mut pane) = pane("printer-colors", &[], &["golden/model.3mf"]);
+        pane.filaments_needed = 3;
+        assert_eq!(pane.filament_excess(), None, "no printer, no warning");
+        enter_printer(&mut pane, "300", "300");
+        let excess = filaments::Excess {
+            needed: 3,
+            loads: 1,
+        };
+        assert_eq!(pane.filament_excess(), Some(excess));
+        let _ = pane.update(Message::Printer(printer_choice::Message::Slots(3)));
+        assert_eq!(pane.filament_excess(), None);
+    }
+
+    #[test]
+    fn a_model_loaded_is_counted_for_its_colors() {
+        let (_root, pane) = pane("color-count", &[], &["golden/model.3mf"]);
+        let parts = pane.model_parts.clone();
+        let plate = Plate {
+            name: String::new(),
+            parts,
+        };
+        assert!(!pane.model_parts.is_empty());
+        assert_eq!(pane.filaments_needed, filaments::needed(&[plate]));
+    }
+
+    #[test]
+    fn a_printer_that_cannot_be_saved_is_told_and_not_shown() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (root, mut pane) = pane("printer-unsaved", &[], &["golden/model.3mf"]);
+        let folder = root.join(".cadstudio");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mode = |bits| {
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(bits)).unwrap()
+        };
+        mode(0o500);
+        enter_printer(&mut pane, "300", "300");
+        mode(0o700);
+        assert_eq!(pane.printer.printer, None);
+        assert!(pane.notice().is_some_and(|notice| notice.contains("saved")));
+        assert_eq!(pane.settings.load().last_printer, None);
+    }
+
+    #[test]
+    fn a_preset_read_anew_updates_the_project_and_not_the_next_ones_printer() {
+        let (root, mut pane) = pane("printer-refresh", &[], &["golden/model.3mf"]);
+        let preset = |side: f64| Printer {
+            source: engine::printers::PrinterSource::Preset {
+                slicer: engine::printers::Slicer::OrcaSlicer,
+                preset: "mine".into(),
+            },
+            name: "mine".into(),
+            bed: [side, side],
+            height: None,
+            nozzles: vec![0.4],
+            filaments: Vec::new(),
+        };
+        pane.printer.show(Some(preset(200.0)), Some(3));
+        let listed = printer_choice::Message::Listed(0, vec![preset(250.0)]);
+        let _ = pane.update(Message::Printer(listed));
+        let metadata = store::load_metadata_or_new(&root);
+        assert_eq!(metadata.printer, Some(preset(250.0)));
+        assert_eq!(metadata.filament_slots, Some(3));
+        assert_eq!(pane.settings.load().last_printer, None);
+    }
+
+    #[test]
+    fn escape_closes_an_open_plate_menu_and_is_then_the_windows() {
+        let (_root, mut pane) = pane("plate-menu", &[], &["golden/model.3mf"]);
+        assert!(!pane.take_escape());
+        let _ = pane.update(Message::PlateMenu(true));
+        assert!(pane.take_escape());
+        assert_eq!(pane.plate_menu_closes, 1);
+        assert!(!pane.take_escape());
+        // a menu closed by a click leaves Escape alone
+        let _ = pane.update(Message::PlateMenu(true));
+        let _ = pane.update(Message::PlateMenu(false));
+        assert!(!pane.take_escape());
     }
 
     #[test]

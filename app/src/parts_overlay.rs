@@ -23,6 +23,7 @@ use engine::slicing::check::Problem;
 use viewer::tools::arrangement::PartGroup;
 use viewer::tools::section;
 
+use crate::filaments::Excess;
 use crate::fl;
 use crate::plate_choice::{PlateChoice, PlateMenu};
 use crate::printer_choice::PrinterChoice;
@@ -74,6 +75,7 @@ pub fn view_parts_panel<'a>(
     plates: PlateMenu,
     problems: &[Problem],
     too_tall: &[TooTall],
+    excess: Option<Excess>,
     printer: &'a PrinterChoice,
     unit: MeasurementUnit,
 ) -> Element<'a, Message> {
@@ -91,17 +93,20 @@ pub fn view_parts_panel<'a>(
         // layout picker rather than vanish
         if tools.layout == PartsLayout::Plate {
             if !plates.plates.is_empty() {
-                panel = panel.push(plate_picker(plates.plates, plates.plate, comparing));
+                let picker = plate_picker(plates.plates, plates.plate, comparing, plates.closes);
+                panel = panel.push(picker);
             }
             if !plates.files.is_empty() {
-                panel = panel.push(plate_picker(plates.files, plates.file, comparing));
+                let picker = plate_picker(plates.files, plates.file, comparing, plates.closes);
+                panel = panel.push(picker);
             }
         }
         if effective == PartsLayout::Plate
             && plate_ready
-            && !(problems.is_empty() && too_tall.is_empty())
+            && !(problems.is_empty() && too_tall.is_empty() && excess.is_none())
         {
-            panel = panel.push(problem_list(problem_lines(problems, too_tall, unit)));
+            let lines = problem_lines(problems, too_tall, excess, unit);
+            panel = panel.push(problem_list(lines));
         }
         if effective == PartsLayout::Exploded {
             panel = panel.push(explode_row(tools));
@@ -204,15 +209,28 @@ fn plate_picker(
     rows: Vec<(String, PlateChoice)>,
     selected: Option<usize>,
     disabled: bool,
+    closes: u32,
 ) -> Element<'static, Message> {
     let (labels, choices): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
     let control = if disabled {
         let value = selected.and_then(|index| labels.get(index).cloned());
         picker::disabled(value.unwrap_or_default())
     } else {
-        picker::picker(labels, selected, move |index| {
-            Message::ChoosePlate(choices[index].clone())
-        })
+        picker::tracked(
+            labels,
+            selected,
+            move |index| Message::ChoosePlate(choices[index].clone()),
+            Some(Message::PlateMenu(true)),
+            Some(Message::PlateMenu(false)),
+        )
+    };
+    // the menu's open state lives in its widget: moving the picker to the
+    // other place in the row gives it a new one, and so closes it
+    let gap = cosmic::widget::Space::new();
+    let control = if closes.is_multiple_of(2) {
+        Row::new().push(control).push(gap)
+    } else {
+        Row::new().push(gap).push(control)
     };
     // the picker is as wide as its widest row; it hugs the card's trailing
     // edge as a form row's does
@@ -395,6 +413,7 @@ fn count_badge(count: usize) -> Text<'static> {
 pub fn problem_lines(
     problems: &[Problem],
     too_tall: &[TooTall],
+    excess: Option<Excess>,
     unit: MeasurementUnit,
 ) -> Vec<String> {
     let length = |mm: f32| format_length(f64::from(mm), unit, true);
@@ -427,10 +446,13 @@ pub fn problem_lines(
             distance = length(tall.by)
         )
     };
-    let mut lines: Vec<String> = (too_tall.iter().map(tall))
-        .chain(problems.iter().map(line))
-        .take(PROBLEM_LINES)
-        .collect();
+    // the colors are the whole project's, so they head the list
+    let mut lines: Vec<String> = excess.iter().map(Excess::line).collect();
+    lines.extend(
+        (too_tall.iter().map(tall))
+            .chain(problems.iter().map(line))
+            .take(PROBLEM_LINES),
+    );
     let more = (problems.len() + too_tall.len()).saturating_sub(PROBLEM_LINES);
     if more > 0 {
         lines.push(fl!("plate-more-problems", count = more));
@@ -629,6 +651,82 @@ mod tests {
     }
 
     #[test]
+    fn too_many_colors_are_the_first_line() {
+        let _lang = crate::localize::pin_en();
+        let excess = Excess {
+            needed: 6,
+            loads: 4,
+        };
+        let lines = problem_lines(&[], &[], Some(excess), MeasurementUnit::Millimeters);
+        assert_eq!(lines.len(), 1);
+        assert!(
+            lines[0].contains('6') && lines[0].contains('4'),
+            "{lines:?}"
+        );
+    }
+
+    /// A press on a plate picker opens its menu; after a close from outside
+    /// the same place holds a closed one.
+    #[test]
+    fn a_plate_menu_closed_from_outside_is_drawn_closed() {
+        use cosmic::iced::advanced::renderer::Headless;
+        use cosmic::iced::advanced::widget::Tree;
+        use cosmic::iced::advanced::{Layout, Shell, clipboard, layout, mouse};
+        use cosmic::iced::{Event, Point, Rectangle, Size, Vector};
+
+        let renderer = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(<cosmic::Renderer as Headless>::new(
+                cosmic::font::default(),
+                14.0.into(),
+                Some("tiny-skia"),
+            ))
+            .expect("the software renderer");
+        let rows = || {
+            vec![(
+                "Plate 1".to_string(),
+                PlateChoice {
+                    path: "a.3mf".into(),
+                    plate: 0,
+                },
+            )]
+        };
+        let limits = layout::Limits::new(Size::ZERO, Size::new(200.0, 100.0));
+        let bounds = Rectangle::with_size(Size::new(200.0, 100.0));
+        let mut tree = Tree::empty();
+        // draw the picker after `closes` closes, press it or not, and say
+        // whether its menu is up
+        let mut drawn = |closes: u32, press: bool| {
+            let mut view = plate_picker(rows(), Some(0), false, closes);
+            view.as_widget_mut().diff(&mut tree);
+            let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
+            let layout = Layout::new(&node);
+            if press {
+                let mut messages = Vec::new();
+                let mut shell = Shell::new(&mut messages);
+                view.as_widget_mut().update(
+                    &mut tree,
+                    &Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                    layout,
+                    mouse::Cursor::Available(Point::new(190.0, 10.0)),
+                    &renderer,
+                    &mut clipboard::Null,
+                    &mut shell,
+                    &bounds,
+                );
+            }
+            view.as_widget_mut()
+                .overlay(&mut tree, layout, &renderer, &bounds, Vector::ZERO)
+                .is_some()
+        };
+        assert!(drawn(0, true), "the press opens the menu");
+        assert!(drawn(0, false), "and it stays open");
+        assert!(!drawn(1, false));
+        assert!(drawn(1, true));
+        assert!(!drawn(2, false));
+    }
+
+    #[test]
     fn problems_read_in_the_users_unit_three_at_most() {
         let _lang = crate::localize::pin_en();
         let off = |part: &str, bottom| Problem::OffBed {
@@ -652,7 +750,7 @@ mod tests {
             off("c", 1.0),
         ];
         let lines = |problems| {
-            problem_lines(problems, &[], MeasurementUnit::Inches)
+            problem_lines(problems, &[], None, MeasurementUnit::Inches)
                 .into_iter()
                 // the isolation marks fluent puts around each argument
                 .map(|line| line.replace(['\u{2068}', '\u{2069}'], ""))
@@ -672,7 +770,7 @@ mod tests {
             part: "mast".into(),
             by: 25.4,
         }];
-        let both: Vec<String> = problem_lines(&problems[..], &tall, MeasurementUnit::Inches)
+        let both: Vec<String> = problem_lines(&problems[..], &tall, None, MeasurementUnit::Inches)
             .into_iter()
             .map(|line| line.replace(['\u{2068}', '\u{2069}'], ""))
             .collect();

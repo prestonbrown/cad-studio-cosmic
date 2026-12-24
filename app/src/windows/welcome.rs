@@ -21,6 +21,8 @@ use cosmic::widget::menu::{Item, items};
 use cosmic::widget::{Column, Row, Space, container, scrollable, text};
 use engine::project::store::{self, ProjectNameError};
 
+use crate::printer_choice::Outcome;
+use crate::settings_store::SettingsStore;
 use crate::ui::{self, Backdrop, Corner, Symbol, Tone};
 use crate::{fl, typography};
 
@@ -39,8 +41,6 @@ const RECENTS_FILL: f32 = 1.4;
 const ACTION_FILL: f32 = 0.7;
 
 /// The new-project sheet (NewProjectSheet.swift).
-use crate::printer_choice::Outcome;
-use crate::settings_store::SettingsStore;
 
 pub mod new_project {
     use super::*;

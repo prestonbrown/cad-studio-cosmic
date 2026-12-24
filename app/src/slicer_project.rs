@@ -3,6 +3,7 @@
 //! printer. Without one, Bambu Studio set as the slicer gets them joined for
 //! the app-wide printer. Anything else opens as it is.
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
 
 use engine::parsing::slicer::Plate;
@@ -14,6 +15,7 @@ use engine::slicing::presets::Target;
 use engine::slicing::save::save_project;
 use engine::slicing::write::write_project;
 
+use crate::filaments::{self, Excess};
 use crate::slicer_printers::{self, Places};
 
 /// The file picked to open and the settings that decide what becomes of it.
@@ -24,8 +26,8 @@ pub struct Request {
     /// The desktop id of the slicer chosen in Settings.
     pub slicer: Option<String>,
     pub printer_model: Option<String>,
-    /// The project's own printer.
-    pub printer: Option<Printer>,
+    /// The project's own printer and how many filaments it loads.
+    pub printer: Option<(Printer, u8)>,
     /// Where the slicers' presets are.
     pub places: Places,
     /// The installed applications; `None` to have them listed.
@@ -39,7 +41,7 @@ impl Request {
         file: PathBuf,
         slicer: Option<String>,
         printer_model: Option<String>,
-        printer: Option<Printer>,
+        printer: Option<(Printer, u8)>,
     ) -> Request {
         Request {
             project_root,
@@ -53,7 +55,7 @@ impl Request {
     }
 }
 
-/// What the user is told when not all plates reach the slicer.
+/// What the user is told about an opening.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Note {
     /// No printer model is set, so several plates could not be joined.
@@ -70,12 +72,14 @@ pub enum Note {
     PresetMissing,
     /// The slicer's launch did not come back.
     NotStarted,
+    /// The project has more colors than its printer loads.
+    TooManyColors(Excess),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Opening {
     pub file: PathBuf,
-    pub note: Option<Note>,
+    pub notes: Vec<Note>,
     /// The desktop id of the application to open it with; `None` for the
     /// system default.
     pub slicer: Option<String>,
@@ -93,7 +97,7 @@ enum Skip {
 /// thread.
 pub fn prepare(request: &Request) -> Opening {
     let mut slicer = request.slicer.clone();
-    let source = request.printer.as_ref().map(|printer| &printer.source);
+    let source = request.printer.as_ref().map(|(printer, _)| &printer.source);
     let joined = match source {
         // a slicer project of the user's opens as itself
         _ if plates::is_slicer_project(&request.file) => Err(Skip::Quietly),
@@ -117,7 +121,43 @@ pub fn prepare(request: &Request) -> Opening {
         Err(Skip::Quietly) => (request.file.clone(), None),
         Err(Skip::Tell(note)) => (request.file.clone(), Some(note)),
     };
-    Opening { file, note, slicer }
+    let notes = note.into_iter().chain(too_many_colors(request)).collect();
+    Opening {
+        file,
+        notes,
+        slicer,
+    }
+}
+
+/// The note on colors the project's printer cannot load. A slicer project of
+/// the user's carries filaments of its own.
+fn too_many_colors(request: &Request) -> Option<Note> {
+    let (_, slots) = request.printer.as_ref()?;
+    if plates::is_slicer_project(&request.file) {
+        return None;
+    }
+    let mut files = plates::plain_plates(&folder::output_dir(&request.project_root));
+    if files.is_empty() {
+        files.push((request.file.clone(), String::new()));
+    }
+    let plates: Vec<Plate> = files
+        .into_iter()
+        .filter_map(|(path, name)| read_plate(&path, name))
+        .collect();
+    filaments::excess(filaments::needed(&plates), *slots).map(Note::TooManyColors)
+}
+
+/// Open what was prepared with `open`, which answers whether the launch came
+/// back, and return everything there is to tell.
+pub async fn hand_over<F: Future<Output = bool>>(
+    opening: Opening,
+    open: impl FnOnce(Option<String>, PathBuf) -> F,
+) -> Vec<Note> {
+    let mut notes = opening.notes;
+    if !open(opening.slicer, opening.file).await {
+        notes.push(Note::NotStarted);
+    }
+    notes
 }
 
 /// The installed application that is `wanted`: the one set in Settings if it
@@ -147,7 +187,7 @@ pub async fn prepare_off_thread(request: Request) -> Opening {
         .await
         .unwrap_or(Opening {
             file,
-            note: Some(Note::NotJoined),
+            notes: vec![Note::NotJoined],
             slicer,
         })
 }
@@ -269,6 +309,24 @@ mod tests {
         zip.finish().unwrap().into_inner()
     }
 
+    /// A plain plate of one triangle in `color`.
+    fn colored_plate(color: &str) -> Vec<u8> {
+        let model = format!(
+            r##"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+<resources><basematerials id="2"><base name="c" displaycolor="{color}"/></basematerials>
+<object id="1" type="model" pid="2" pindex="0"><mesh><vertices>
+<vertex x="0" y="0" z="0"/><vertex x="10" y="0" z="0"/><vertex x="0" y="10" z="0"/>
+</vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object></resources>
+<build><item objectid="1"/></build></model>"##
+        );
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file("3D/3dmodel.model", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(model.as_bytes()).unwrap();
+        zip.finish().unwrap().into_inner()
+    }
+
     /// A project `Chest` with three plates, the middle one titled, and a
     /// request to open the first that meets every condition for joining.
     fn chest() -> (tempfile::TempDir, Request) {
@@ -326,7 +384,7 @@ mod tests {
             prepare(request),
             Opening {
                 file: request.file.clone(),
-                note,
+                notes: note.into_iter().collect(),
                 slicer: request.slicer.clone(),
             }
         );
@@ -339,7 +397,7 @@ mod tests {
         // whichever plain plate is in view
         request.file = request.file.with_file_name("plate-2.3mf");
         let opening = prepare(&request);
-        assert_eq!(opening.note, None);
+        assert_eq!(opening.notes, []);
         assert_eq!(
             opening.file,
             request.project_root.join(".cadstudio/slicer/Chest.3mf")
@@ -444,7 +502,7 @@ mod tests {
         std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
         std::fs::rename(home.join(PROFILES), &copy).unwrap();
         let opening = prepare(&request);
-        assert_eq!(opening.note, None);
+        assert_eq!(opening.notes, []);
         assert_ne!(opening.file, request.file);
     }
 
@@ -479,17 +537,20 @@ mod tests {
         apps: Vec<SlicerApp>,
     ) -> (tempfile::TempDir, Request) {
         let (dir, mut request) = chest();
-        request.printer = Some(Printer {
-            source: PrinterSource::Preset {
-                slicer,
-                preset: preset.into(),
+        request.printer = Some((
+            Printer {
+                source: PrinterSource::Preset {
+                    slicer,
+                    preset: preset.into(),
+                },
+                name: preset.into(),
+                bed: [200.0, 200.0],
+                height: None,
+                nozzles: vec![0.4],
+                filaments: Vec::new(),
             },
-            name: preset.into(),
-            bed: [200.0, 200.0],
-            height: None,
-            nozzles: vec![0.4],
-            filaments: Vec::new(),
-        });
+            1,
+        ));
         // the settings name another slicer and no printer
         request.slicer = Some("cura.desktop".into());
         request.printer_model = None;
@@ -509,7 +570,7 @@ mod tests {
             vec![bambu()],
         );
         let opening = prepare(&request);
-        assert_eq!(opening.note, None);
+        assert_eq!(opening.notes, []);
         assert_eq!(opening.slicer, Some(bambu().id));
         assert_eq!(joined(&opening).len(), 3);
 
@@ -530,13 +591,13 @@ mod tests {
     fn a_preset_that_is_gone_is_told_and_a_typed_printer_changes_nothing() {
         let (_dir, mut request) = made_for(Slicer::BambuStudio, "gone", vec![bambu()]);
         let opening = prepare(&request);
-        assert_eq!(opening.note, Some(Note::PresetMissing));
+        assert_eq!(opening.notes, [Note::PresetMissing]);
         assert_eq!(
             (opening.file, opening.slicer),
             (request.file.clone(), Some(bambu().id))
         );
 
-        request.printer.as_mut().unwrap().source = PrinterSource::Manual;
+        request.printer.as_mut().unwrap().0.source = PrinterSource::Manual;
         as_it_is(&request, None);
     }
 
@@ -567,5 +628,58 @@ mod tests {
         );
         assert_eq!(wanted(Some("orca.desktop")), wanted(None));
         assert_eq!(app_for(Slicer::OrcaSlicer, &apps[..1], None), None);
+    }
+
+    #[test]
+    fn more_colors_than_the_printer_loads_are_told_and_it_opens_all_the_same() {
+        let (_dir, mut request) = chest();
+        let typed = Printer {
+            source: PrinterSource::Manual,
+            name: "Mine".into(),
+            bed: [200.0, 200.0],
+            height: None,
+            nozzles: vec![0.4],
+            filaments: Vec::new(),
+        };
+        request.slicer = Some("cura.desktop".into());
+        // two colors over the plates, one on each
+        let output = folder::output_dir(&request.project_root);
+        for (file, color) in [("plate.3mf", "#FF0000"), ("plate-2.3mf", "#0000FF")] {
+            std::fs::write(output.join(file), colored_plate(color)).unwrap();
+        }
+        std::fs::remove_file(output.join("plate-10.3mf")).unwrap();
+        request.printer = Some((typed.clone(), 1));
+        let excess = Excess {
+            needed: 2,
+            loads: 1,
+        };
+        as_it_is(&request, Some(Note::TooManyColors(excess)));
+        request.printer = Some((typed, 2));
+        as_it_is(&request, None);
+        // without a printer of the project's there is nothing to compare
+        request.printer = None;
+        as_it_is(&request, None);
+    }
+
+    #[tokio::test]
+    async fn the_hand_over_opens_with_the_prepared_slicer_and_tells_all_of_it() {
+        let opening = Opening {
+            file: "a.3mf".into(),
+            notes: vec![Note::PresetMissing],
+            slicer: Some("orca.desktop".into()),
+        };
+        for (started, told) in [
+            (true, vec![Note::PresetMissing]),
+            (false, vec![Note::PresetMissing, Note::NotStarted]),
+        ] {
+            let mut asked = None;
+            let notes = hand_over(opening.clone(), |slicer, file| {
+                asked = Some((slicer, file));
+                std::future::ready(started)
+            })
+            .await;
+            assert_eq!(notes, told);
+            assert_eq!(asked, Some((opening.slicer.clone(), opening.file.clone())));
+        }
     }
 }

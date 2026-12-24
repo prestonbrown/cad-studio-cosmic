@@ -311,6 +311,22 @@
       "fr": "Le profil de l’imprimante est introuvable dans son slicer ; seul ce plateau a été ouvert."
     }
   },
+  "filaments-excess": {
+    "localizations": {
+      "en": "The model needs %lld filaments, the printer loads %lld.",
+      "it": "Il modello richiede %lld filamenti, la stampante ne carica %lld.",
+      "de": "Das Modell braucht %lld Filamente, der Drucker lädt %lld.",
+      "fr": "Le modèle demande %lld filaments, l’imprimante en charge %lld."
+    }
+  },
+  "printer-not-saved": {
+    "localizations": {
+      "en": "The printer could not be saved.",
+      "it": "Non è stato possibile salvare la stampante.",
+      "de": "Der Drucker konnte nicht gespeichert werden.",
+      "fr": "L’imprimante n’a pas pu être enregistrée."
+    }
+  },
   "slicer-not-started": {
     "localizations": {
       "en": "The slicer did not start.",

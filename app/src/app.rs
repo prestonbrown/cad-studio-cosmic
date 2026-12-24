@@ -777,7 +777,7 @@ impl CadStudio {
             }
             // Escape and Return leave the printer card before the sheet
             welcome::new_project::Message::Cancel if choosing => self.update_new_project_sheet(
-                welcome::new_project::Message::Printer(printer_choice::Message::Close),
+                welcome::new_project::Message::Printer(printer_choice::Message::Escape),
             ),
             welcome::new_project::Message::Advance if choosing => Task::none(),
             welcome::new_project::Message::Cancel => {
@@ -1456,6 +1456,14 @@ impl CadStudio {
                 return Task::none();
             }
         }
+        // an open card or menu over the model takes Escape before the
+        // window's bindings do
+        if sheet_key_role(&key, &modifiers) == Some(SheetKey::Cancel)
+            && let Some(WindowKind::Project(project)) = self.windows.get_mut(&id)
+            && project.viewer.take_escape()
+        {
+            return Task::none();
+        }
         if let Some(command) = app_shortcut(&key, &modifiers, Some(&physical)) {
             return self.app_command(id, command);
         }
@@ -2123,8 +2131,9 @@ async fn installed_slicers() -> Vec<SlicerApp> {
 /// the system opener when they name none, or one that is gone or does not
 /// start. `false` when the launch has not come back within [`LAUNCH_LIMIT`].
 pub async fn open_in_slicer(setting: Option<String>, file: PathBuf) -> bool {
-    answered_within(LAUNCH_LIMIT, move || {
-        let started = setting.is_some_and(|id| {
+    let fallback = file.clone();
+    let launch = move || {
+        setting.is_some_and(|id| {
             let apps = slicer_apps::installed();
             slicer_apps::stored(Some(&id), &apps).is_some_and(|app| {
                 slicer_apps::launch_command(&app.id, &file)
@@ -2132,12 +2141,9 @@ pub async fn open_in_slicer(setting: Option<String>, file: PathBuf) -> bool {
                     .status()
                     .is_ok_and(|status| status.success())
             })
-        });
-        if !started {
-            open_path(&file);
-        }
-    })
-    .await
+        })
+    };
+    answered_within(LAUNCH_LIMIT, launch, move || open_path(&fallback)).await
 }
 
 /// How long a slicer's launch may take before the app stops waiting for it.
@@ -2146,10 +2152,18 @@ const LAUNCH_LIMIT: Duration = Duration::from_secs(10);
 /// Run `launch` on a thread of its own and wait at most `limit` for it; `false`
 /// when it is still going. It is left to run, so that a slicer slow to start
 /// still starts, and on a plain thread, so that quitting never waits for it.
-async fn answered_within(limit: Duration, launch: impl FnOnce() + Send + 'static) -> bool {
+/// A launch that fails runs `fallback`, unless the limit has passed: the user
+/// has been told by then, and may have opened the file another way.
+async fn answered_within(
+    limit: Duration,
+    launch: impl FnOnce() -> bool + Send + 'static,
+    fallback: impl FnOnce() + Send + 'static,
+) -> bool {
     let (done, answer) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {
-        launch();
+        if !launch() && !done.is_closed() {
+            fallback();
+        }
         let _ = done.send(());
     });
     tokio::time::timeout(limit, answer).await.is_ok()
@@ -2657,9 +2671,8 @@ mod shell_behavior {
                 "sh",
             ])
             .args([&hold, &ended]);
-        let waited = answered_within(Duration::from_millis(200), move || {
-            let _ = command.status();
-        });
+        let launch = move || command.status().is_ok_and(|status| status.success());
+        let waited = answered_within(Duration::from_millis(200), launch, || {});
         let answered = tokio::time::timeout(Duration::from_secs(5), waited)
             .await
             .expect("the app stops waiting");
@@ -2672,7 +2685,52 @@ mod shell_behavior {
             assert!(started.elapsed() < Duration::from_secs(5), "it was stopped");
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(answered_within(Duration::from_secs(5), || {}).await);
+        assert!(answered_within(Duration::from_secs(5), || true, || {}).await);
+    }
+
+    /// The system's opener takes over from a launch that fails in time, and
+    /// not from one that fails after the user was told it did not start.
+    #[tokio::test]
+    async fn a_launch_given_up_on_does_not_open_the_file_later() {
+        let opened = |limit, takes| async move {
+            let (opened, fallback) = std::sync::mpsc::channel();
+            let launch = move || {
+                std::thread::sleep(takes);
+                false
+            };
+            answered_within(limit, launch, move || {
+                let _ = opened.send(());
+            })
+            .await;
+            // the sender goes when the launch's thread is done
+            fallback.recv_timeout(Duration::from_secs(5)).is_ok()
+        };
+        assert!(opened(Duration::from_secs(5), Duration::ZERO).await);
+        assert!(!opened(Duration::from_millis(20), Duration::from_millis(300)).await);
+    }
+
+    /// With the printer card open over a running agent, Escape is the card's.
+    #[tokio::test]
+    async fn escape_closes_the_printer_card_and_leaves_the_turn_running() {
+        let mut f = fixture();
+        let project = open_real_project(&mut f, "Staffa");
+        let window = |app: &mut CadStudio| {
+            let Some(WindowKind::Project(window)) = app.windows.get_mut(&project) else {
+                panic!("the project window is gone");
+            };
+            let open = window.viewer.printer.is_open();
+            (open, window.is_busy())
+        };
+        if let Some(WindowKind::Project(window)) = f.app.windows.get_mut(&project) {
+            let printer = &mut window.viewer.printer;
+            printer.update(printer_choice::Message::Open, Default::default);
+            printer.update(printer_choice::Message::Enter, Default::default);
+            window.activity = crate::activity::Activity::Working("working".into());
+        }
+        key(&mut f.app, project, Named::Escape);
+        assert_eq!(window(&mut f.app), (true, true), "the form goes first");
+        key(&mut f.app, project, Named::Escape);
+        assert_eq!(window(&mut f.app), (false, true));
     }
 
     /// A new project starts with the printer chosen last, Escape leaves the
