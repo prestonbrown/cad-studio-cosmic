@@ -80,7 +80,7 @@ const OUTPUT_PREVIEW_LEN: usize = 1500;
 
 /// The transcript scrollable's widget id — bottom-anchoring
 /// (ChatView.swift:61-67).
-fn transcript_id() -> cosmic::iced::widget::Id {
+pub fn transcript_id() -> cosmic::iced::widget::Id {
     cosmic::iced::widget::Id::new("chat-transcript")
 }
 

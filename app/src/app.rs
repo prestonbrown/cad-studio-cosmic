@@ -2869,6 +2869,34 @@ mod shell_behavior {
         assert!(matches!(f.app.python.state.state, EnvState::Installing));
     }
 
+    #[test]
+    fn the_chat_stays_scrolled_where_it_was_under_a_sheet() {
+        let mut drawn = crate::ui::drawn::Drawn::new(cosmic::iced::Size::new(1200.0, 800.0));
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _entered = runtime.enter();
+        let mut f = fixture();
+        let project = open_real_project(&mut f, "Staffa");
+        if let Some(WindowKind::Project(window)) = f.app.windows.get_mut(&project) {
+            window.chat.messages.push(store::ChatMessage {
+                id: uuid::Uuid::new_v4(),
+                role: store::Role::Assistant,
+                text: "A long answer.\n\n".repeat(200),
+                date: time::OffsetDateTime::UNIX_EPOCH,
+                tool: None,
+                detail: None,
+                action: None,
+                attachments: Vec::new(),
+            });
+        }
+        let chat = crate::chat_view::transcript_id;
+        drawn.scroll_to(f.app.view_window(project), chat(), 300.0);
+        assert_eq!(drawn.scrolled(f.app.view_window(project), chat()), 300.0);
+        f.app.agent_missing = Some(sheets::AgentMissing::default());
+        assert_eq!(drawn.scrolled(f.app.view_window(project), chat()), 300.0);
+        f.app.agent_missing = None;
+        assert_eq!(drawn.scrolled(f.app.view_window(project), chat()), 300.0);
+    }
+
     /// 3.10: the agent-missing sheet over a project window — Chiudi on
     /// Esc, Verifica on Return unless a check runs
     /// (AgentMissingSheet.swift:56-69).

@@ -12,8 +12,8 @@ use cosmic::iced::keyboard::{self, Key, key::Named};
 use cosmic::iced::{Event, Length, Rectangle, Size, Vector, mouse, window};
 use cosmic::widget::Id;
 
-/// `content` as a sheet covers it while `on`: still drawn, laid out and
-/// scrolled, with no key presses, no open menu and nothing that Tab can reach.
+/// `content` as a sheet covers it while `on`: still drawn and laid out, with
+/// no pointer, no key presses, no open menu and nothing that Tab can reach.
 /// Its widgets keep their state (a list its scroll position) as `on` changes.
 pub fn covered<'a, M: 'a>(content: Element<'a, M>, on: bool) -> Element<'a, M> {
     let rule = if on { Rule::Covered } else { Rule::Open };
@@ -90,10 +90,14 @@ struct Keys<'a, M> {
     rule: Rule,
 }
 
+/// More levels than any menu here has.
+const MENU_LEVELS: usize = 4;
+
 impl<M> Keys<'_, M> {
-    /// Close the content's open menu; `false` when none is. A pick list closes
-    /// on a press that its menu did not take, wherever the pointer is, and
-    /// with no pointer the press reaches nothing else.
+    /// Close what the content has open over the window; `false` when nothing
+    /// was, or it stays open. A pick list closes on a press that its menu did
+    /// not take, wherever the pointer is, and with no pointer the press
+    /// reaches nothing else. A menu bar closes a level at a time on Escape.
     #[allow(clippy::too_many_arguments)]
     fn close_menu(
         &mut self,
@@ -105,16 +109,23 @@ impl<M> Keys<'_, M> {
         viewport: &Rectangle,
     ) -> bool {
         let content = self.content.as_widget_mut();
-        let open = content
-            .overlay(tree, layout, renderer, viewport, Vector::ZERO)
-            .is_some();
-        if open {
-            // through a shell of its own: taking the press is not taking the
-            // event that led to it
-            let mut messages = Vec::new();
+        let open = |content: &mut dyn Widget<M, cosmic::Theme, cosmic::Renderer>,
+                    tree: &mut Tree| {
+            content
+                .overlay(tree, layout, renderer, viewport, Vector::ZERO)
+                .is_some()
+        };
+        if !open(content, tree) {
+            return false;
+        }
+        let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        // through a shell of its own: taking these is not taking the event
+        // that led to them
+        let mut messages = Vec::new();
+        for event in std::iter::once(press).chain(std::iter::repeat_n(escape(), MENU_LEVELS)) {
             content.update(
                 tree,
-                &Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                &event,
                 layout,
                 mouse::Cursor::Unavailable,
                 renderer,
@@ -122,13 +133,35 @@ impl<M> Keys<'_, M> {
                 &mut Shell::new(&mut messages),
                 viewport,
             );
-            for message in messages {
-                shell.publish(message);
+            if !open(content, tree) {
+                break;
             }
+        }
+        for message in messages {
+            shell.publish(message);
+        }
+        // only for a change to show: a redraw is an event too, and asking for
+        // one each time would never end
+        let closed = !open(content, tree);
+        if closed {
             shell.request_redraw();
         }
-        open
+        closed
     }
+}
+
+/// An Escape press.
+pub(super) fn escape() -> Event {
+    let key = Key::Named(Named::Escape);
+    Event::Keyboard(keyboard::Event::KeyPressed {
+        key: key.clone(),
+        modified_key: key,
+        physical_key: keyboard::key::Physical::Code(keyboard::key::Code::Escape),
+        location: keyboard::Location::Standard,
+        modifiers: keyboard::Modifiers::empty(),
+        text: None,
+        repeat: false,
+    })
 }
 
 impl<M> Widget<M, cosmic::Theme, cosmic::Renderer> for Keys<'_, M> {
@@ -185,7 +218,7 @@ impl<M> Widget<M, cosmic::Theme, cosmic::Renderer> for Keys<'_, M> {
         tree: &mut Tree,
         event: &Event,
         layout: Layout<'_>,
-        cursor: mouse::Cursor,
+        mut cursor: mouse::Cursor,
         renderer: &cosmic::Renderer,
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, M>,
@@ -201,9 +234,19 @@ impl<M> Widget<M, cosmic::Theme, cosmic::Renderer> for Keys<'_, M> {
         match self.rule {
             Rule::Covered => {
                 self.close_menu(tree, layout, renderer, clipboard, shell, viewport);
-                if matches!(event, Event::Keyboard(_)) {
+                // a modifier let go under the sheet is not still held after it
+                let typed = match event {
+                    Event::Keyboard(event) => {
+                        !matches!(event, keyboard::Event::ModifiersChanged(_))
+                    }
+                    Event::InputMethod(_) => true,
+                    _ => false,
+                };
+                if typed {
                     return;
                 }
+                // the pointer is over the sheet's shade, not over this
+                cursor = mouse::Cursor::Unavailable;
             }
             Rule::Menu if escape => {
                 if self.close_menu(tree, layout, renderer, clipboard, shell, viewport) {
@@ -287,9 +330,12 @@ impl<M> Widget<M, cosmic::Theme, cosmic::Renderer> for Keys<'_, M> {
 mod tests {
     use super::*;
     use crate::ui::drawn::Drawn;
-    use crate::ui::{Backdrop, picker};
+    use crate::ui::{Backdrop, button, picker};
     use cosmic::iced::Point;
     use cosmic::iced::advanced::widget::operation::focusable::focus;
+    use cosmic::iced::core::input_method;
+    use cosmic::widget::{Space, menu, tooltip::Position};
+    use std::collections::HashMap;
 
     struct Field(bool);
 
@@ -359,5 +405,111 @@ mod tests {
         assert!(!drawn.floats(view(true)), "not over the sheet");
         assert!(!drawn.escape(view(true)).captured, "the sheet's own key");
         assert!(!drawn.floats(view(false)), "nor back after it");
+    }
+
+    #[test]
+    fn a_sheet_closes_an_open_menu_bar_and_then_leaves_the_window_at_rest() {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct Pick;
+        impl menu::action::MenuAction for Pick {
+            type Message = ();
+            fn message(&self) {}
+        }
+        let view = |on| {
+            let binds = HashMap::new();
+            let items = vec![menu::Item::Button("Open", None, Pick)];
+            let file = menu::Tree::with_children(
+                Element::from(menu::root("File")),
+                menu::items(&binds, items),
+            );
+            covered(Element::from(menu::bar(vec![file])), on)
+        };
+        let mut drawn = Drawn::new(Size::new(300.0, 200.0));
+        let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+        drawn.event(view(false), release, Point::new(10.0, 10.0));
+        assert!(drawn.floats(view(false)), "the File menu is up");
+        let moved = || Event::Mouse(mouse::Event::CursorLeft);
+        let first = drawn.event(view(true), moved(), Point::ORIGIN);
+        assert!(first.redraw, "drawn closed");
+        assert!(!drawn.event(view(true), moved(), Point::ORIGIN).redraw);
+        assert!(!drawn.floats(view(false)), "closed for good");
+    }
+
+    #[test]
+    fn a_tooltip_does_not_come_up_under_a_sheet() {
+        let view = |on| {
+            let help = button::with_help(
+                Space::new().width(100.0).height(40.0),
+                "help".into(),
+                Position::Bottom,
+            );
+            covered::<()>(help, on)
+        };
+        let at = Point::new(20.0, 20.0);
+        let moved = || Event::Mouse(mouse::Event::CursorMoved { position: at });
+        let mut drawn = Drawn::new(Size::new(200.0, 100.0));
+        drawn.event(view(false), moved(), at);
+        assert!(drawn.floats(view(false)));
+        drawn.event(view(true), moved(), at);
+        assert!(!drawn.floats(view(false)));
+        assert!(!drawn.event(view(true), moved(), at).redraw);
+    }
+
+    /// What reaches a covered widget, by the events it reports.
+    #[test]
+    fn a_covered_widget_hears_modifiers_but_no_typing() {
+        struct Heard;
+        impl Widget<Event, cosmic::Theme, cosmic::Renderer> for Heard {
+            fn size(&self) -> Size<Length> {
+                Size::new(Length::Fill, Length::Fill)
+            }
+            fn layout(
+                &mut self,
+                _: &mut Tree,
+                _: &cosmic::Renderer,
+                limits: &layout::Limits,
+            ) -> layout::Node {
+                layout::Node::new(limits.max())
+            }
+            fn draw(
+                &self,
+                _: &Tree,
+                _: &mut cosmic::Renderer,
+                _: &cosmic::Theme,
+                _: &renderer::Style,
+                _: Layout<'_>,
+                _: mouse::Cursor,
+                _: &Rectangle,
+            ) {
+            }
+            fn update(
+                &mut self,
+                _: &mut Tree,
+                event: &Event,
+                _: Layout<'_>,
+                _: mouse::Cursor,
+                _: &cosmic::Renderer,
+                _: &mut dyn Clipboard,
+                shell: &mut Shell<'_, Event>,
+                _: &Rectangle,
+            ) {
+                shell.publish(event.clone());
+            }
+        }
+        let mut drawn = Drawn::new(Size::new(10.0, 10.0));
+        let mut heard = |event: Event, on| {
+            let view = covered(Element::new(Heard), on);
+            !drawn.event(view, event, Point::ORIGIN).messages.is_empty()
+        };
+        let released = keyboard::Event::ModifiersChanged(keyboard::Modifiers::empty());
+        let dictated = input_method::Event::Commit("text".into());
+        for (event, under_a_sheet) in [
+            (Event::Keyboard(released), true),
+            (Event::InputMethod(dictated), false),
+            (escape(), false),
+        ] {
+            assert!(heard(event.clone(), false));
+            assert_eq!(heard(event.clone(), true), under_a_sheet, "{event:?}");
+        }
     }
 }
