@@ -5,7 +5,7 @@
 
 use engine::parsing::slicer::{Plate, parse_slicer_project};
 use engine::parsing::{Part, TriangleColor};
-use engine::printers::{Places, PrinterSource, installed, target};
+use engine::printers::{Places, Slicer, installed, target};
 use engine::slicing::presets::{PresetLibrary, Target, VendorDir};
 use engine::slicing::write::write_project;
 use std::collections::BTreeSet;
@@ -358,11 +358,13 @@ fn every_own_printer_of_the_user_slices() {
     let mut failures = Vec::new();
     let mut tried = 0;
     for printer in installed(&places) {
+        // OrcaSlicer refuses a project of Bambu Studio's newer format, so the
+        // user's Bambu Studio presets are not sliced here
         if stock.contains(printer.name.as_str())
             || !matches!(
                 printer.source,
                 PrinterSource::Preset {
-                    slicer: engine::printers::Slicer::OrcaSlicer,
+                    slicer: Slicer::OrcaSlicer,
                     ..
                 }
             )
