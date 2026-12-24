@@ -1,4 +1,4 @@
-//! Plates written as one Bambu Studio project 3MF: the plates on the grid
+//! Plates written as one Bambu Studio or OrcaSlicer project 3MF: the plates on the grid
 //! [`plate_center`] places them on, each printed piece ([`pieces`]) one object
 //! with a component per color of each of its parts (one painted component for a
 //! part whose colors are not solids of their own), the filament slot of every
@@ -12,13 +12,18 @@ use quick_xml::escape::escape;
 use serde_json::{Map, Value};
 
 use super::pieces::pieces;
-use super::presets::Target;
+use super::presets::{Preset, Target};
 use crate::parsing::slicer::{Plate, plate_center};
 use crate::parsing::{Part, TriangleColor};
+use crate::printers::Slicer;
 
 /// The slicer version the file says it was saved by. Bambu Studio drops the
 /// filaments of a project that names a much older one.
-const SLICER_VERSION: &str = "02.09.01.70";
+const BAMBU_VERSION: &str = "02.09.01.70";
+/// What OrcaSlicer 2.5.4 writes: the Bambu Studio version it is compatible
+/// with, under that name, and its own beside it.
+const ORCA_COMPATIBLE_VERSION: &str = "02.08.01.55";
+const ORCA_VERSION: &str = "2.5.4";
 /// The highest filament slot a painted triangle can name.
 const PAINT_SLOTS: usize = 17;
 /// The color of the slot uncolored triangles print in.
@@ -353,11 +358,18 @@ pub fn write_project(plates: &[Plate], target: &Target) -> Result<Vec<u8>, Write
         sheets += "</plate>\n";
     }
 
+    let version = version(target.slicer);
+    let orca = match target.slicer {
+        Slicer::OrcaSlicer => {
+            format!("<metadata name=\"OrcaSlicer\">{ORCA_VERSION}</metadata>\n")
+        }
+        Slicer::BambuStudio => String::new(),
+    };
     let model = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021">
-<metadata name="Application">BambuStudio-{SLICER_VERSION}</metadata>
-<metadata name="BambuStudio:3mfVersion">1</metadata>
+<metadata name="Application">BambuStudio-{version}</metadata>
+{orca}<metadata name="BambuStudio:3mfVersion">1</metadata>
 <resources>
 {resources}</resources>
 <build>
@@ -389,6 +401,13 @@ pub fn write_project(plates: &[Plate], target: &Target) -> Result<Vec<u8>, Write
         zip.write_all(text.as_bytes())?;
     }
     Ok(zip.finish()?.into_inner())
+}
+
+fn version(slicer: Slicer) -> &'static str {
+    match slicer {
+        Slicer::BambuStudio => BAMBU_VERSION,
+        Slicer::OrcaSlicer => ORCA_COMPATIBLE_VERSION,
+    }
 }
 
 /// `name` is already escaped.
@@ -444,8 +463,21 @@ fn project_settings(target: &Target, slots: &[[u8; 3]], towers: &[[f64; 2]]) -> 
     let tower = |axis: usize| Value::from_iter(towers.iter().map(|spot| spot[axis].to_string()));
     let printer = &target.printer.name;
     let filament_id = target.filament.filament_id.as_deref().unwrap_or_default();
-    // one entry for the process, one per filament and one for the printer
-    let presets = count + 2;
+    // For the slicer to choose a user's own preset again: the preset it is
+    // built on and what it changes there. One entry for the process, one per
+    // filament and one for the printer, empty for a vendor's preset.
+    let chosen: Vec<&Preset> = std::iter::once(&target.process)
+        .chain(std::iter::repeat_n(&target.filament, count))
+        .chain([&target.printer])
+        .collect();
+    let parents: Vec<&str> = chosen
+        .iter()
+        .map(|preset| preset.inherits.as_deref().unwrap_or_default())
+        .collect();
+    let changed: Vec<String> = chosen
+        .iter()
+        .map(|preset| preset.overrides.join(";"))
+        .collect();
     // the purge between every two slots, for each nozzle
     let flush: Vec<&str> = (0..nozzles * count * count)
         .map(|at| {
@@ -460,7 +492,7 @@ fn project_settings(target: &Target, slots: &[[u8; 3]], towers: &[[f64; 2]]) -> 
     for (key, value) in [
         ("name", Value::from("project_settings")),
         ("from", Value::from("project")),
-        ("version", Value::from(SLICER_VERSION)),
+        ("version", Value::from(version(target.slicer))),
         ("printer_settings_id", Value::from(printer.as_str())),
         (
             "print_settings_id",
@@ -487,8 +519,8 @@ fn project_settings(target: &Target, slots: &[[u8; 3]], towers: &[[f64; 2]]) -> 
         ("flush_volumes_matrix", Value::from(flush)),
         ("flush_volumes_vector", each("140", 2 * count)),
         ("flush_multiplier", each("1", nozzles)),
-        ("inherits_group", each("", presets)),
-        ("different_settings_to_system", each("", presets)),
+        ("inherits_group", Value::from(parents)),
+        ("different_settings_to_system", Value::from(changed)),
         ("curr_bed_type", Value::from(target.bed_type.as_str())),
         ("wipe_tower_x", tower(0)),
         ("wipe_tower_y", tower(1)),

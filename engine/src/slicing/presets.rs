@@ -1,19 +1,34 @@
-//! The presets installed with Bambu Studio: `<profiles>/BBL/{machine,
-//! process,filament}/*.json`. A preset is named by its `name` field and is
-//! built from others: what it `inherits`, then each template it lists under
-//! `include`, then its own keys, the later winning.
+//! A slicer's presets: each vendor's, as `<vendor>/{machine,process,
+//! filament}/*.json` or packed in `<vendor>.opc` ([`opc`](super::opc)), and
+//! the user's own. A preset is named by its `name` field and is built from
+//! others: what it `inherits`, then each template it lists under `include`,
+//! then its own keys, the later winning.
+//!
+//! A name is looked up among the vendor's presets, then OrcaSlicer's shared
+//! filament library. A user's preset builds on one of its own or of any
+//! vendor's.
+//!
+//! What connects to a printer (its address and keys) is dropped as a file is
+//! read, so it is in nothing this module gives out.
 
-use std::collections::HashMap;
+use std::cmp::Ordering as Order;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Map, Value};
 
+use super::opc;
 use crate::host::HostCommand;
 use crate::parsing::slicer::{BedOutline, bed_outline};
+use crate::printers::Slicer;
 
 const VENDOR: &str = "BBL";
+/// The vendor whose filaments every other vendor's build on.
+const LIBRARY: &str = "OrcaFilamentLibrary";
+/// The longest `inherits` chain followed.
+const DEPTH: usize = 32;
 const FLATPAK_ID: &str = "com.bambulab.BambuStudio";
 /// The nozzle a printer named without one has.
 const DEFAULT_NOZZLE: f64 = 0.4;
@@ -35,6 +50,46 @@ const FILE_KEYS: [&str; 14] = [
     "compatible_prints",
     "compatible_prints_condition",
 ];
+/// Keys a user's preset file has beside its settings.
+const USER_FILE_KEYS: [&str; 10] = [
+    "version",
+    "is_custom_defined",
+    "printer_settings_id",
+    "print_settings_id",
+    "filament_settings_id",
+    "base_id",
+    "user_id",
+    "updated_time",
+    "renamed_from",
+    "sync_info",
+];
+/// The build plates, as OrcaSlicer numbers them from 1.
+const ORCA_PLATES: [&str; 6] = [
+    "Cool Plate",
+    "Engineering Plate",
+    "High Temp Plate",
+    "Textured PEI Plate",
+    "Textured Cool Plate",
+    "Supertack Plate",
+];
+
+/// Whether a setting says how to reach a printer, or how to be let in.
+pub fn is_connection_key(key: &str) -> bool {
+    ["print_host", "printhost"]
+        .iter()
+        .any(|start| key.starts_with(start))
+        || [
+            "apikey",
+            "api_key",
+            "password",
+            "token",
+            "access_code",
+            "serial_number",
+        ]
+        .iter()
+        .any(|part| key.contains(part))
+        || matches!(key, "host_type" | "printer_agent" | "bbl_use_printhost")
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum PresetError {
@@ -46,6 +101,8 @@ pub enum PresetError {
     Cycle(String),
     #[error("preset {name:?} has no usable {key}")]
     Incomplete { name: String, key: &'static str },
+    #[error("a printer described by hand has no slicer presets")]
+    Manual,
 }
 
 /// A preset with everything it is built from merged in.
@@ -56,16 +113,25 @@ pub struct Preset {
     pub settings: Map<String, Value>,
     /// The filament's id at Bambu; `None` for other kinds.
     pub filament_id: Option<String>,
+    /// The vendor's preset a user's own is built on.
+    pub inherits: Option<String>,
+    /// The settings a user's own preset changes in `inherits`, sorted.
+    pub overrides: Vec<String>,
 }
 
 impl Preset {
     /// The strings of a list setting; a lone string counts as a list of one.
-    pub(super) fn strings(&self, key: &str) -> Vec<&str> {
-        match self.settings.get(key) {
-            Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).collect(),
-            Some(Value::String(text)) => vec![text],
-            _ => Vec::new(),
-        }
+    pub(crate) fn strings(&self, key: &str) -> Vec<&str> {
+        strings(&self.settings, key)
+    }
+
+    /// The items of a list of numbers or points, which a file may also write
+    /// as one string with commas.
+    fn items(&self, key: &str) -> impl Iterator<Item = &str> {
+        self.strings(key)
+            .into_iter()
+            .flat_map(|item| item.split(','))
+            .map(str::trim)
     }
 
     fn first(&self, key: &'static str) -> Result<&str, PresetError> {
@@ -83,6 +149,8 @@ impl Preset {
 /// Everything a project says about how to print it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Target {
+    /// The slicer whose presets these are.
+    pub slicer: Slicer,
     pub printer: Preset,
     pub process: Preset,
     pub filament: Preset,
@@ -105,6 +173,8 @@ enum Kind {
 }
 
 impl Kind {
+    const ALL: [Kind; 3] = [Kind::Machine, Kind::Process, Kind::Filament];
+
     fn folder(self) -> &'static str {
         match self {
             Kind::Machine => "machine",
@@ -112,39 +182,172 @@ impl Kind {
             Kind::Filament => "filament",
         }
     }
+
+    /// The list of this kind in a vendor's index, `<vendor>.json`.
+    fn lists(self) -> &'static [&'static str] {
+        match self {
+            Kind::Machine => &["machine_model_list", "machine_list"],
+            Kind::Process => &["process_list"],
+            Kind::Filament => &["filament_list"],
+        }
+    }
 }
 
 type Files = HashMap<String, Map<String, Value>>;
 
-pub struct PresetLibrary {
+struct Vendor {
+    name: String,
     /// Indexed by [`Kind`].
     files: [Files; 3],
 }
 
+/// Where a preset was found.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum At {
+    User,
+    Vendor(usize),
+}
+
+/// A preset merged, before the keys that describe its file are taken out.
+struct Merged {
+    settings: Map<String, Value>,
+    /// The vendor the preset is of, or is built on.
+    vendor: Option<usize>,
+    inherits: Option<String>,
+    overrides: BTreeSet<String>,
+}
+
+/// A vendor to read presets of: a folder holding vendors, and which of them
+/// are wanted from it (all, when `None`).
+pub struct VendorDir<'a> {
+    pub dir: &'a Path,
+    pub only: Option<&'a [String]>,
+}
+
+/// What is looked up in a printer's own presets to choose one.
+struct Choice {
+    name: String,
+    own: bool,
+    vendor: Option<usize>,
+    filament_type: String,
+    compatible: Vec<String>,
+    conditional: bool,
+}
+
+pub struct PresetLibrary {
+    slicer: Slicer,
+    /// By name.
+    vendors: Vec<Vendor>,
+    /// The user's own, indexed by [`Kind`].
+    user: [Files; 3],
+}
+
 impl PresetLibrary {
-    /// Read the presets under a slicer's `profiles` directory.
+    /// Read Bambu's presets under a Bambu Studio `profiles` directory.
     pub fn open(profiles_dir: &Path) -> Result<PresetLibrary, PresetError> {
         let read = |kind: Kind| read_folder(&profiles_dir.join(VENDOR).join(kind.folder()));
         Ok(PresetLibrary {
-            files: [
-                read(Kind::Machine)?,
-                read(Kind::Process)?,
-                read(Kind::Filament)?,
-            ],
+            slicer: Slicer::BambuStudio,
+            vendors: vec![Vendor {
+                name: VENDOR.to_string(),
+                files: [
+                    read(Kind::Machine)?,
+                    read(Kind::Process)?,
+                    read(Kind::Filament)?,
+                ],
+            }],
+            user: Default::default(),
         })
+    }
+
+    /// Read the presets of `slicer`: the vendors under `dirs`, each from the
+    /// first that holds it, and the user's own under `user`. A vendor or a
+    /// preset file that cannot be read is left out.
+    pub fn load(slicer: Slicer, dirs: &[VendorDir], user: Option<&Path>) -> PresetLibrary {
+        let mut vendors: Vec<Vendor> = Vec::new();
+        for VendorDir { dir, only } in dirs {
+            for name in vendor_names(dir) {
+                let wanted =
+                    only.is_none_or(|only| name == LIBRARY || only.iter().any(|v| *v == name));
+                if wanted
+                    && vendors.iter().all(|vendor| vendor.name != name)
+                    && let Some(vendor) = read_vendor(dir, &name)
+                {
+                    vendors.push(vendor);
+                }
+            }
+        }
+        vendors.sort_by(|a, b| a.name.cmp(&b.name));
+        let user = user.map_or_else(Default::default, |dir| {
+            Kind::ALL.map(|kind| read_user(&dir.join(kind.folder())))
+        });
+        let mut library = PresetLibrary {
+            slicer,
+            vendors,
+            user,
+        };
+        // the slicer does not load a user's preset under a vendor's name
+        for kind in Kind::ALL {
+            let mut user = std::mem::take(&mut library.user[kind as usize]);
+            user.retain(|name, _| library.stock(kind, name, None).is_none());
+            library.user[kind as usize] = user;
+        }
+        library
     }
 
     /// The names of the printers there are to choose from, sorted.
     pub fn printers(&self) -> Vec<&str> {
-        let mut names: Vec<&str> = self.files[Kind::Machine as usize]
+        let mut names: Vec<&str> = self
+            .vendors
             .iter()
-            .filter(|(_, file)| {
-                text(file, "type") == Some("machine") && text(file, "instantiation") == Some("true")
+            .flat_map(|vendor| &vendor.files[Kind::Machine as usize])
+            .filter(|(_, file)| is_printer(file))
+            .map(|(name, _)| name.as_str())
+            .chain(self.user_printers())
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+
+    /// The names of the user's own printers, those whose parents are there.
+    pub fn user_printers(&self) -> impl Iterator<Item = &str> {
+        self.user[Kind::Machine as usize]
+            .keys()
+            .map(String::as_str)
+            .filter(|name| self.merged(Kind::Machine, name).is_ok())
+    }
+
+    /// The vendor's printers of a model with one of the nozzle variants
+    /// ("0.4"), by name.
+    pub fn model_printers(&self, vendor: &str, model: &str, variants: &[&str]) -> Vec<&str> {
+        let Some(at) = self.vendors.iter().position(|v| v.name == vendor) else {
+            return Vec::new();
+        };
+        let mut names: Vec<&str> = self.vendors[at].files[Kind::Machine as usize]
+            .iter()
+            .filter(|(_, file)| is_printer(file))
+            .filter(|(name, _)| {
+                let Ok(merged) = self.merge(Kind::Machine, At::Vendor(at), name, &mut Vec::new())
+                else {
+                    return false;
+                };
+                let first = |key| strings(&merged.settings, key).first().copied();
+                first("printer_model") == Some(model)
+                    && first("printer_variant")
+                        .or_else(|| first("nozzle_diameter"))
+                        .is_some_and(|variant| variants.contains(&variant))
             })
             .map(|(name, _)| name.as_str())
             .collect();
         names.sort_unstable();
         names
+    }
+
+    /// The vendor a printer is of, or a user's own is built on.
+    pub fn printer_vendor(&self, name: &str) -> Option<&str> {
+        let vendor = self.merged(Kind::Machine, name).ok()?.vendor?;
+        Some(&self.vendors[vendor].name)
     }
 
     /// The printer `wanted` names: a preset name, or a model with or without
@@ -165,8 +368,8 @@ impl PresetLibrary {
                 return false;
             };
             let Some(size) = printer
-                .strings("nozzle_diameter")
-                .first()
+                .items("nozzle_diameter")
+                .next()
                 .and_then(|size| size.parse::<f64>().ok())
             else {
                 return false;
@@ -193,29 +396,38 @@ impl PresetLibrary {
         self.flatten(Kind::Filament, name)
     }
 
-    /// A printer with its default process and filament.
+    /// A printer with a process and a filament: the ones it names as its
+    /// defaults, the user's own preset of that name first. Where a default is
+    /// not there, the first compatible by `compatible_printers`: the user's
+    /// own that list the printer, then its vendor's, by name.
     pub fn target(&self, printer: &str) -> Result<Target, PresetError> {
-        let printer = self.machine(printer)?;
-        let process = self.process(printer.first("default_print_profile")?)?;
-        let bed = bed_outline(printer.strings("printable_area").into_iter()).ok_or_else(|| {
+        let vendor = self.merged(Kind::Machine, printer)?.vendor;
+        let mut printer = self.machine(printer)?;
+        let process = self.default_process(&printer, vendor)?;
+        let corners: Vec<String> = printer
+            .items("printable_area")
+            .map(str::to_string)
+            .collect();
+        let bed = bed_outline(corners.iter().map(String::as_str)).ok_or_else(|| {
             PresetError::Incomplete {
                 name: printer.name.clone(),
                 key: "printable_area",
             }
         })?;
+        printer
+            .settings
+            .insert("printable_area".to_string(), Value::from(corners));
         // the model file names the plate the printer ships with and the
         // filaments it is set up with
         let model = printer
             .strings("printer_model")
             .first()
-            .and_then(|model| self.files[Kind::Machine as usize].get(*model));
-        let filament = self.default_filament(&printer, model)?;
-        let bed_type = model
-            .and_then(|model| text(model, "default_bed_type"))
-            .unwrap_or(DEFAULT_BED_TYPE)
-            .to_string();
+            .and_then(|model| self.model(model, vendor));
+        let filament = self.default_filament(&printer, vendor, model)?;
+        let bed_type = self.bed_type(&printer, model);
         let reach = reach(&printer, bed);
         Ok(Target {
+            slicer: self.slicer,
             reach,
             printer,
             process,
@@ -226,16 +438,136 @@ impl PresetLibrary {
         })
     }
 
+    /// The filament types (PLA, PETG) there are presets for that fit the
+    /// printer, sorted.
+    pub fn filament_types(&self, printer: &str) -> Vec<String> {
+        self.filament_types_of([printer]).pop().unwrap_or_default()
+    }
+
+    /// [`Self::filament_types`] of several printers, the filaments read once.
+    pub fn filament_types_of<'a>(
+        &self,
+        printers: impl IntoIterator<Item = &'a str>,
+    ) -> Vec<Vec<String>> {
+        let filaments = self.choices(Kind::Filament);
+        printers
+            .into_iter()
+            .map(|name| {
+                let Ok(printer) = self.merged(Kind::Machine, name) else {
+                    return Vec::new();
+                };
+                let names = printer_names(name, printer.inherits.as_deref());
+                let types: BTreeSet<&str> = filaments
+                    .iter()
+                    .filter(|filament| {
+                        self.of_printer(filament, printer.vendor)
+                            && (filament.lists(&names)
+                                || filament.compatible.is_empty() && !filament.conditional)
+                    })
+                    .map(|filament| filament.filament_type.as_str())
+                    .filter(|kind| !kind.is_empty())
+                    .collect();
+                types.into_iter().map(str::to_string).collect()
+            })
+            .collect()
+    }
+
+    /// Whether the preset is the user's, the library's or the printer's
+    /// vendor's.
+    fn of_printer(&self, choice: &Choice, vendor: Option<usize>) -> bool {
+        choice.own || choice.vendor == vendor || self.vendor_name(choice.vendor) == Some(LIBRARY)
+    }
+
+    fn vendor_name(&self, vendor: Option<usize>) -> Option<&str> {
+        vendor.map(|at| self.vendors[at].name.as_str())
+    }
+
+    /// Every preset of a kind that can be chosen, the user's own first, each
+    /// group by name.
+    fn choices(&self, kind: Kind) -> Vec<Choice> {
+        let stock = self.vendors.iter().enumerate().flat_map(|(at, vendor)| {
+            vendor.files[kind as usize]
+                .iter()
+                .filter(|(_, file)| text(file, "instantiation") != Some("false"))
+                .map(move |(name, _)| (At::Vendor(at), name))
+        });
+        let mut choices: Vec<Choice> = self.user[kind as usize]
+            .keys()
+            .map(|name| (At::User, name))
+            .chain(stock)
+            .filter_map(|(at, name)| {
+                let merged = self.merge(kind, at, name, &mut Vec::new()).ok()?;
+                let first = |key: &str| {
+                    strings(&merged.settings, key)
+                        .first()
+                        .map(|value| value.to_string())
+                };
+                Some(Choice {
+                    name: name.clone(),
+                    own: at == At::User,
+                    vendor: merged.vendor,
+                    filament_type: first("filament_type").unwrap_or_default(),
+                    compatible: strings(&merged.settings, "compatible_printers")
+                        .into_iter()
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_string)
+                        .collect(),
+                    conditional: first("compatible_printers_condition")
+                        .is_some_and(|condition| !condition.is_empty()),
+                })
+            })
+            .collect();
+        choices.sort_by(|a, b| match b.own.cmp(&a.own) {
+            Order::Equal => a.name.cmp(&b.name),
+            other => other,
+        });
+        choices
+    }
+
+    /// The first preset of a kind that lists the printer as compatible and
+    /// `wanted` takes.
+    fn compatible(
+        &self,
+        kind: Kind,
+        printer: &Preset,
+        vendor: Option<usize>,
+        wanted: impl Fn(&Choice) -> bool,
+    ) -> Option<Preset> {
+        let names = printer_names(&printer.name, printer.inherits.as_deref());
+        self.choices(kind)
+            .into_iter()
+            .filter(|choice| {
+                self.of_printer(choice, vendor) && choice.lists(&names) && wanted(choice)
+            })
+            .find_map(|choice| self.flatten_near(kind, &choice.name, choice.vendor).ok())
+    }
+
+    fn default_process(
+        &self,
+        printer: &Preset,
+        vendor: Option<usize>,
+    ) -> Result<Preset, PresetError> {
+        let named = printer.first("default_print_profile");
+        let failed = match named.and_then(|name| self.flatten_near(Kind::Process, name, vendor)) {
+            Err(failed @ (PresetError::Missing { .. } | PresetError::Incomplete { .. })) => failed,
+            found => return found,
+        };
+        self.compatible(Kind::Process, printer, vendor, |_| true)
+            .ok_or(failed)
+    }
+
     /// The printer's default filament. Where that names a preset the slicer
-    /// does not install, the first PLA its model lists that there is.
+    /// does not install, the first PLA its model lists that there is, else
+    /// the first compatible one, a PLA before others.
     fn default_filament(
         &self,
         printer: &Preset,
+        vendor: Option<usize>,
         model: Option<&Map<String, Value>>,
     ) -> Result<Preset, PresetError> {
-        let wanted = printer.first("default_filament_profile")?;
-        let missing = match self.filament(wanted) {
-            Err(missing @ PresetError::Missing { .. }) => missing,
+        let named = printer.first("default_filament_profile");
+        let failed = match named.and_then(|name| self.flatten_near(Kind::Filament, name, vendor)) {
+            Err(failed @ (PresetError::Missing { .. } | PresetError::Incomplete { .. })) => failed,
             found => return found,
         };
         model
@@ -243,40 +575,137 @@ impl PresetLibrary {
             .into_iter()
             .flat_map(|list| list.split(';'))
             .filter(|name| name.contains("PLA") && !name.contains("Support"))
-            .find_map(|name| self.filament(name).ok())
-            .ok_or(missing)
+            .find_map(|name| self.flatten_near(Kind::Filament, name, vendor).ok())
+            .or_else(|| {
+                self.compatible(Kind::Filament, printer, vendor, |choice| {
+                    choice.filament_type == "PLA"
+                })
+            })
+            .or_else(|| self.compatible(Kind::Filament, printer, vendor, |_| true))
+            .ok_or(failed)
     }
 
-    fn flatten(&self, kind: Kind, name: &str) -> Result<Preset, PresetError> {
-        let mut merged = self.merge(kind, name, &mut Vec::new())?;
-        let filament_id = text(&merged, "filament_id").map(str::to_string);
-        for key in FILE_KEYS {
-            merged.remove(key);
+    fn model(&self, name: &str, vendor: Option<usize>) -> Option<&Map<String, Value>> {
+        let (at, name) = self.stock(Kind::Machine, name, vendor)?;
+        self.vendors[at].files[Kind::Machine as usize].get(name)
+    }
+
+    fn bed_type(&self, printer: &Preset, model: Option<&Map<String, Value>>) -> String {
+        match self.slicer {
+            Slicer::BambuStudio => model
+                .and_then(|model| text(model, "default_bed_type"))
+                .unwrap_or(DEFAULT_BED_TYPE)
+                .to_string(),
+            // the rule of OrcaSlicer's `get_default_bed_type`
+            Slicer::OrcaSlicer => {
+                let named = printer
+                    .strings("default_bed_type")
+                    .first()
+                    .and_then(|named| {
+                        ORCA_PLATES
+                            .iter()
+                            .find(|plate| *plate == named)
+                            .or_else(|| {
+                                let number: usize = named.parse().ok()?;
+                                ORCA_PLATES.get(number.checked_sub(1)?)
+                            })
+                    });
+                let cool = model
+                    .and_then(|model| text(model, "model_id"))
+                    .is_some_and(|id| matches!(id, "BL-P001" | "BL-P002" | "C13"));
+                named
+                    .copied()
+                    .unwrap_or(if cool {
+                        "Cool Plate"
+                    } else {
+                        "High Temp Plate"
+                    })
+                    .to_string()
+            }
         }
-        Ok(Preset {
-            name: name.to_string(),
-            settings: merged,
-            filament_id,
+    }
+
+    /// The vendor's preset of a name: `near`'s first, then the library's,
+    /// then another vendor's, one that can be chosen before a template.
+    fn stock<'a>(&'a self, kind: Kind, name: &str, near: Option<usize>) -> Option<(usize, &'a str)> {
+        let in_vendor = |at: usize| {
+            self.vendors[at].files[kind as usize]
+                .get_key_value(name)
+                .map(|(name, file)| (at, name.as_str(), file))
+        };
+        let library = self.vendors.iter().position(|v| v.name == LIBRARY);
+        near.into_iter()
+            .chain(library)
+            .find_map(in_vendor)
+            .or_else(|| {
+                let all = || (0..self.vendors.len()).filter_map(in_vendor);
+                all()
+                    .find(|(_, _, file)| text(file, "instantiation") == Some("true"))
+                    .or_else(|| all().next())
+            })
+            .map(|(at, name, _)| (at, name))
+    }
+
+    /// The vendor's preset that was once called `name`.
+    fn renamed(&self, kind: Kind, name: &str) -> Option<(usize, &str)> {
+        self.vendors.iter().enumerate().find_map(|(at, vendor)| {
+            vendor.files[kind as usize]
+                .iter()
+                .filter(|(_, file)| {
+                    text(file, "renamed_from").is_some_and(|old| {
+                        old.split(';').any(|old| old.trim_matches('"') == name)
+                    })
+                })
+                .map(|(new, _)| (at, new.as_str()))
+                .min_by_key(|(_, new)| *new)
         })
+    }
+
+    /// The user's preset of a name, else the vendor's.
+    fn locate<'a>(&'a self, kind: Kind, name: &str, near: Option<usize>) -> Option<(At, &'a str)> {
+        if let Some((name, _)) = self.user[kind as usize].get_key_value(name) {
+            return Some((At::User, name));
+        }
+        self.stock(kind, name, near)
+            .or_else(|| self.renamed(kind, name))
+            .map(|(at, name)| (At::Vendor(at), name))
+    }
+
+    fn merged(&self, kind: Kind, name: &str) -> Result<Merged, PresetError> {
+        self.merged_near(kind, name, None)
+    }
+
+    fn merged_near(
+        &self,
+        kind: Kind,
+        name: &str,
+        near: Option<usize>,
+    ) -> Result<Merged, PresetError> {
+        let (at, name) = self
+            .locate(kind, name, near)
+            .ok_or_else(|| missing(kind, name))?;
+        self.merge(kind, at, name, &mut Vec::new())
     }
 
     /// `chain` holds the presets that lead here.
     fn merge<'a>(
         &'a self,
         kind: Kind,
+        at: At,
         name: &'a str,
-        chain: &mut Vec<&'a str>,
-    ) -> Result<Map<String, Value>, PresetError> {
-        if chain.contains(&name) {
+        chain: &mut Vec<(At, &'a str)>,
+    ) -> Result<Merged, PresetError> {
+        if chain.contains(&(at, name)) || chain.len() >= DEPTH {
             return Err(PresetError::Cycle(name.to_string()));
         }
-        let file = self.files[kind as usize]
+        let files = match at {
+            At::User => &self.user,
+            At::Vendor(vendor) => &self.vendors[vendor].files,
+        };
+        let file = files[kind as usize]
             .get(name)
-            .ok_or_else(|| PresetError::Missing {
-                kind: kind.folder(),
-                name: name.to_string(),
-            })?;
-        chain.push(name);
+            .ok_or_else(|| missing(kind, name))?;
+        chain.push((at, name));
         let parent = text(file, "inherits").filter(|parent| !parent.is_empty());
         let included = file
             .get("include")
@@ -284,13 +713,146 @@ impl PresetLibrary {
             .into_iter()
             .flatten()
             .filter_map(Value::as_str);
-        let mut merged = Map::new();
-        for source in parent.into_iter().chain(included) {
-            merged.extend(self.merge(kind, source, chain)?);
+        let mut merged = Merged {
+            settings: Map::new(),
+            vendor: match at {
+                At::User => None,
+                At::Vendor(vendor) => Some(vendor),
+            },
+            inherits: None,
+            overrides: BTreeSet::new(),
+        };
+        for (source, inherited) in parent
+            .map(|parent| (parent, true))
+            .into_iter()
+            .chain(included.map(|source| (source, false)))
+        {
+            let (from, source) = match at {
+                At::Vendor(vendor) => {
+                    let has = |at: &usize| {
+                        self.vendors[*at].files[kind as usize].contains_key(source)
+                    };
+                    let library = self
+                        .vendors
+                        .iter()
+                        .position(|v| v.name == LIBRARY)
+                        .filter(|_| inherited);
+                    let found = [Some(vendor), library].into_iter().flatten().find(has);
+                    (At::Vendor(found.unwrap_or(vendor)), source)
+                }
+                At::User => {
+                    let own = self.user[kind as usize].contains_key(source) && source != name;
+                    if own {
+                        (At::User, source)
+                    } else {
+                        let (vendor, source) = self
+                            .stock(kind, source, None)
+                            .or_else(|| self.renamed(kind, source))
+                            .ok_or_else(|| missing(kind, source))?;
+                        (At::Vendor(vendor), source)
+                    }
+                }
+            };
+            let parent = self.merge(kind, from, source, chain)?;
+            merged.settings.extend(parent.settings);
+            if at == At::User && inherited {
+                merged.vendor = parent.vendor;
+                merged.overrides = parent.overrides;
+                merged.inherits = match from {
+                    At::User => parent.inherits,
+                    At::Vendor(_) => Some(source.to_string()),
+                };
+            }
         }
-        merged.extend(file.clone());
+        let mut own = file.clone();
+        if at == At::User {
+            if merged.inherits.is_some() {
+                merged.overrides.extend(
+                    own.keys()
+                        .filter(|key| !FILE_KEYS.contains(&key.as_str()))
+                        .cloned(),
+                );
+            }
+            fill_nils(&mut own, &merged.settings);
+        }
+        merged.settings.extend(own);
         chain.pop();
         Ok(merged)
+    }
+
+    fn flatten(&self, kind: Kind, name: &str) -> Result<Preset, PresetError> {
+        self.flatten_near(kind, name, None)
+    }
+
+    fn flatten_near(
+        &self,
+        kind: Kind,
+        name: &str,
+        near: Option<usize>,
+    ) -> Result<Preset, PresetError> {
+        let mut merged = self.merged_near(kind, name, near)?;
+        let filament_id = text(&merged.settings, "filament_id").map(str::to_string);
+        for key in FILE_KEYS {
+            merged.settings.remove(key);
+        }
+        Ok(Preset {
+            name: name.to_string(),
+            settings: merged.settings,
+            filament_id,
+            inherits: merged.inherits,
+            overrides: merged.overrides.into_iter().collect(),
+        })
+    }
+}
+
+impl Choice {
+    fn lists(&self, names: &[&str]) -> bool {
+        self.compatible
+            .iter()
+            .any(|compatible| names.contains(&compatible.as_str()))
+    }
+}
+
+/// The names a printer goes by in `compatible_printers`: its own, and the
+/// vendor's preset it is built on.
+fn printer_names<'a>(name: &'a str, inherits: Option<&'a str>) -> Vec<&'a str> {
+    std::iter::once(name).chain(inherits).collect()
+}
+
+fn missing(kind: Kind, name: &str) -> PresetError {
+    PresetError::Missing {
+        kind: kind.folder(),
+        name: name.to_string(),
+    }
+}
+
+fn is_printer(file: &Map<String, Value>) -> bool {
+    text(file, "type") == Some("machine") && text(file, "instantiation") == Some("true")
+}
+
+fn strings<'a>(settings: &'a Map<String, Value>, key: &str) -> Vec<&'a str> {
+    match settings.get(key) {
+        Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).collect(),
+        Some(Value::String(text)) => vec![text],
+        _ => Vec::new(),
+    }
+}
+
+/// A user's list may say "nil" for a variant it leaves as it was. Lists of one
+/// keep it, where it is the value itself.
+fn fill_nils(own: &mut Map<String, Value>, parent: &Map<String, Value>) {
+    for (key, value) in own {
+        let (Value::Array(items), Some(Value::Array(inherited))) = (value, parent.get(key)) else {
+            continue;
+        };
+        if items.len() < 2 {
+            continue;
+        }
+        for (item, inherited) in items.iter_mut().zip(inherited) {
+            if item.as_str() == Some("nil") {
+                *item = inherited.clone();
+            }
+        }
     }
 }
 
@@ -326,6 +888,14 @@ fn text<'a>(file: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     file.get(key).and_then(Value::as_str)
 }
 
+/// The preset a file holds, without anything that connects to a printer.
+fn read_file(path: &Path) -> Result<Map<String, Value>, String> {
+    let json = std::fs::read(path).map_err(|e| e.to_string())?;
+    let mut file: Map<String, Value> = serde_json::from_slice(&json).map_err(|e| e.to_string())?;
+    file.retain(|key, _| !is_connection_key(key));
+    Ok(file)
+}
+
 fn read_folder(folder: &Path) -> Result<Files, PresetError> {
     let failed = |path: &Path, reason: String| PresetError::File {
         path: path.to_path_buf(),
@@ -337,15 +907,148 @@ fn read_folder(folder: &Path) -> Result<Files, PresetError> {
         if path.extension().is_none_or(|extension| extension != "json") {
             continue;
         }
-        let json = std::fs::read(&path).map_err(|e| failed(&path, e.to_string()))?;
-        let file: Map<String, Value> =
-            serde_json::from_slice(&json).map_err(|e| failed(&path, e.to_string()))?;
+        let file = read_file(&path).map_err(|reason| failed(&path, reason))?;
         // a file without a name is not a preset anything can refer to
         if let Some(name) = text(&file, "name") {
             files.insert(name.to_string(), file);
         }
     }
     Ok(files)
+}
+
+/// The vendors a folder holds, as `<vendor>.json` or `<vendor>.opc`, by name.
+fn vendor_names(dir: &Path) -> BTreeSet<String> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let extension = path.extension()?.to_str()?;
+            if !matches!(extension, "json" | "opc") {
+                return None;
+            }
+            Some(path.file_stem()?.to_str()?.to_string())
+        })
+        .collect()
+}
+
+/// A profile version as numbers, to compare: "02.04.00.02" is older than
+/// "2.4.0.3".
+fn version(text: &str) -> Option<Vec<u64>> {
+    let numbers = text.split(['-', '+']).next()?;
+    numbers.split('.').map(|part| part.parse().ok()).collect()
+}
+
+/// A vendor's presets: the packed file when it is at least as new as the
+/// JSON beside it, else the JSON.
+fn read_vendor(dir: &Path, name: &str) -> Option<Vendor> {
+    let index = read_file(&dir.join(format!("{name}.json"))).ok();
+    let folder = dir.join(name);
+    let packed_path = dir.join(format!("{name}.opc"));
+    let packed = std::fs::metadata(&packed_path)
+        .ok()
+        .filter(|file| file.len() <= opc::MAX_BYTES)
+        .and_then(|_| opc::decode(&std::fs::read(&packed_path).ok()?).ok())
+        .filter(|packed| {
+            let has_json = dir.join(format!("{name}.json")).exists();
+            packed.vendor == name
+                && (!has_json
+                    || index
+                        .as_ref()
+                        .and_then(|index| version(text(index, "version")?))
+                        .zip(version(&packed.version))
+                        .is_some_and(|(json, packed)| packed >= json))
+        });
+    if let Some(packed) = packed {
+        let files = [packed.machines, packed.processes, packed.filaments].map(|presets| {
+            presets
+                .into_iter()
+                .filter_map(|mut preset| {
+                    preset.retain(|key, _| !is_connection_key(key));
+                    Some((text(&preset, "name")?.to_string(), preset))
+                })
+                .collect()
+        });
+        return Some(Vendor {
+            name: name.to_string(),
+            files,
+        });
+    }
+    let files = Kind::ALL.map(|kind| {
+        let listed: Vec<PathBuf> = kind
+            .lists()
+            .iter()
+            .filter_map(|list| index.as_ref()?.get(*list)?.as_array())
+            .flatten()
+            .filter_map(|entry| entry.get("sub_path")?.as_str())
+            .map(Path::new)
+            .filter(|path| {
+                path.components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_)))
+            })
+            .map(|path| folder.join(path))
+            .collect();
+        let paths = if listed.is_empty() {
+            json_files(&folder.join(kind.folder()))
+        } else {
+            listed
+        };
+        by_name(paths)
+    });
+    files.iter().any(|files| !files.is_empty()).then(|| Vendor {
+        name: name.to_string(),
+        files,
+    })
+}
+
+/// The `.json` files of a folder and its subfolders, sorted.
+fn json_files(folder: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut folders = vec![(folder.to_path_buf(), 0)];
+    while let Some((folder, depth)) = folders.pop() {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() && depth < 4 {
+                folders.push((path, depth + 1));
+            } else if path.extension().is_some_and(|e| e == "json") {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+/// The presets of `paths` by name, those that cannot be read left out.
+fn by_name(paths: Vec<PathBuf>) -> Files {
+    paths
+        .iter()
+        .filter_map(|path| read_file(path).ok())
+        .filter_map(|file| Some((text(&file, "name")?.to_string(), file)))
+        .collect()
+}
+
+/// The user's own presets of one kind: those in the folder, and those in its
+/// `base` folder, which inherit from nothing.
+fn read_user(folder: &Path) -> Files {
+    let mut paths = Vec::new();
+    for folder in [folder.join("base"), folder.to_path_buf()] {
+        let mut here: Vec<PathBuf> = std::fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|e| e == "json"))
+            .collect();
+        here.sort();
+        paths.extend(here);
+    }
+    let mut files = by_name(paths);
+    for file in files.values_mut() {
+        file.retain(|key, _| !USER_FILE_KEYS.contains(&key.as_str()));
+    }
+    files
 }
 
 /// A printer's name brought to one spelling (lowercase, no spaces or brand,
