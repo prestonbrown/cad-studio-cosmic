@@ -11,7 +11,7 @@ use engine::parsing::Part;
 use engine::parsing::slicer::{Plate, parse_slicer_project};
 use engine::parsing::threemf::parse_3mf;
 use engine::project::folder;
-use engine::project::plates::{PlateFile, PlateKind, discover};
+use engine::project::plates::{Listing, PlateFile, PlateKind};
 use engine::slicing::check::{Problem, check_plates};
 
 use crate::fl;
@@ -96,6 +96,9 @@ pub struct PlateMenu {
 #[derive(Default)]
 pub struct Plates {
     files: Vec<PlateFile>,
+    /// The number of the last listing asked for, and whether it is out.
+    scans: u64,
+    scanning: bool,
     /// The user's own choice; kept while its file is away.
     picked: Option<PlateChoice>,
     /// The last file read; `None` contents for one that could not be read.
@@ -108,12 +111,29 @@ pub struct Plates {
 }
 
 impl Plates {
-    /// List the plate files again. A listed file that is still on disk but
-    /// cannot be read right now (half written) stays listed.
-    pub fn rescan(&mut self, output_dir: &Path) {
-        let mut found = discover(output_dir);
+    /// Ask for the files to be listed again: the caller reads them and
+    /// answers [`Plates::listed`] with the number returned.
+    pub fn begin_scan(&mut self) -> u64 {
+        self.scans += 1;
+        self.scanning = true;
+        self.scans
+    }
+
+    /// Give up on the listing that is out.
+    pub fn abandon_scan(&mut self) {
+        self.scanning = false;
+    }
+
+    /// Take a listing; `false` drops one a later request has overtaken. A
+    /// listed file that cannot be read right now (half written) stays listed.
+    pub fn listed(&mut self, scan: u64, listing: Listing) -> bool {
+        if scan != self.scans {
+            return false;
+        }
+        self.scanning = false;
+        let mut found = listing.files;
         for old in std::mem::take(&mut self.files) {
-            if old.path.is_file() && !found.iter().any(|file| file.path == old.path) {
+            if listing.unreadable.contains(&old.path) {
                 found.push(old);
             }
         }
@@ -122,6 +142,7 @@ impl Plates {
             (number.is_none(), number, file.path.clone())
         });
         self.files = found;
+        true
     }
 
     fn file(&self, path: &Path) -> Option<&PlateFile> {
@@ -163,9 +184,9 @@ impl Plates {
         self.picked = Some(choice);
     }
 
-    /// Whether a read is wanted and not yet answered.
+    /// Whether a listing or a read is wanted and not yet answered.
     pub fn is_loading(&self) -> bool {
-        self.pending.is_some()
+        self.scanning || self.pending.is_some()
     }
 
     /// The next thing to do, `None` when the view is up to date (or the
@@ -470,5 +491,40 @@ mod tests {
             contents.problems[..],
             [Problem::OffBed { bottom: 2.0, .. }]
         ));
+    }
+
+    #[test]
+    fn a_listing_keeps_what_is_half_written_and_drops_what_is_gone() {
+        let listed = |p: &Plates| {
+            p.files
+                .iter()
+                .map(|f| f.file_name().to_string())
+                .collect::<Vec<_>>()
+        };
+        let mut p = plates(vec![file("a.3mf", &["x"]), file("b.3mf", &["y"])]);
+        let scan = p.begin_scan();
+        assert!(p.listed(
+            scan,
+            Listing {
+                files: Vec::new(),
+                unreadable: vec![PathBuf::from("/o/b.3mf")],
+            }
+        ));
+        assert_eq!(listed(&p), ["b.3mf"]);
+    }
+
+    #[test]
+    fn a_listing_overtaken_by_a_later_one_is_dropped() {
+        let listing = |name| Listing {
+            files: vec![file(name, &[""])],
+            unreadable: Vec::new(),
+        };
+        let mut p = Plates::default();
+        let (first, second) = (p.begin_scan(), p.begin_scan());
+        assert!(!p.listed(first, listing("a.3mf")));
+        assert!(p.is_loading());
+        assert!(p.listed(second, listing("b.3mf")));
+        assert!(!p.is_loading());
+        assert_eq!(p.chosen(), Some(choice("b.3mf", 0)));
     }
 }

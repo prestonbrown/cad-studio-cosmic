@@ -1,6 +1,6 @@
 //! Plate files found in an output folder, over small archives built here.
 
-use engine::project::plates::{PlateFile, PlateKind, discover};
+use engine::project::plates::{PlateFile, PlateKind, discover, list, plain_plates};
 use std::io::Write as _;
 use std::path::PathBuf;
 
@@ -107,4 +107,44 @@ fn the_manifest_titles_plain_plates() {
     ]);
     let names: Vec<_> = discover(&dir).into_iter().map(|f| f.plates).collect();
     assert_eq!(names, [vec![String::new()], vec!["Lids".to_string()]]);
+}
+
+#[test]
+fn a_numbered_file_that_lists_plates_is_a_slicer_project() {
+    let dir = output(&[
+        ("plate.3mf", project(&["Lids", "Base"])),
+        ("plate-2.3mf", plain()),
+        ("plate-3.3mf", b"half written".to_vec()),
+    ]);
+    let listing = list(&dir);
+    assert_eq!(
+        listing
+            .files
+            .iter()
+            .map(|file| (file.file_name(), file.kind, file.plates.len()))
+            .collect::<Vec<_>>(),
+        [
+            ("plate.3mf", PlateKind::SlicerProject, 2),
+            ("plate-2.3mf", PlateKind::Plain, 1),
+        ]
+    );
+    assert_eq!(listing.unreadable, [dir.join("plate-3.3mf")]);
+    let joinable: Vec<_> = plain_plates(&dir).into_iter().map(|(p, _)| p).collect();
+    assert_eq!(joinable, [dir.join("plate-2.3mf"), dir.join("plate-3.3mf")]);
+}
+
+#[test]
+fn a_project_that_lost_its_plates_is_neither_listed_nor_unreadable() {
+    let dir = output(&[("print.3mf", plain())]);
+    assert_eq!(list(&dir), Default::default());
+}
+
+#[test]
+fn an_oversized_settings_entry_is_not_unpacked_whole() {
+    let xml = format!("<config><plate></plate>{}</config>", " ".repeat(17 << 20));
+    let dir = output(&[(
+        "print.3mf",
+        archive(&[("Metadata/model_settings.config", &xml)]),
+    )]);
+    assert_eq!(list(&dir).unreadable, [dir.join("print.3mf")]);
 }

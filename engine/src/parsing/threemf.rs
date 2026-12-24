@@ -26,6 +26,18 @@ const IDENT: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,
 /// Component chains deeper than this are cyclic or hostile.
 const MAX_DEPTH: usize = 16;
 
+// What an archive may unpack to, so that a broken or hostile one is refused
+// instead of taking the machine's memory and time. Each limit is many times
+// what a large real project needs.
+/// Bytes of one model entry.
+const MAX_MODEL_BYTES: u64 = 256 << 20;
+/// Bytes of one settings entry, which is read just to list a file's plates.
+pub(super) const MAX_SETTINGS_BYTES: u64 = 16 << 20;
+/// Triangles in all the build items together.
+const MAX_TRIANGLES: usize = 10_000_000;
+/// Objects walked while flattening the component trees.
+const MAX_OBJECTS: usize = 100_000;
+
 #[derive(Debug, thiserror::Error)]
 pub enum ThreemfError {
     #[error("3MF zip: {0}")]
@@ -38,6 +50,10 @@ pub enum ThreemfError {
     Settings(String),
     #[error("3MF component nesting deeper than {MAX_DEPTH} levels")]
     TooDeep,
+    #[error("3MF entry {0} unpacks to more than is read")]
+    EntryTooLarge(String),
+    #[error("3MF holds more than {MAX_TRIANGLES} triangles or {MAX_OBJECTS} component objects")]
+    TooMuchGeometry,
 }
 
 /// The archive's root model file.
@@ -72,7 +88,7 @@ pub(super) fn parse_items(
     zip: &mut Archive<'_>,
     overrides: &Overrides,
 ) -> Result<Vec<Item>, ThreemfError> {
-    let root = read_entry(zip, ROOT_MODEL)?.ok_or(ThreemfError::MissingModel)?;
+    let root = read_entry(zip, ROOT_MODEL, MAX_MODEL_BYTES)?.ok_or(ThreemfError::MissingModel)?;
     let mut files = HashMap::from([(ROOT_MODEL.to_string(), collect(&root)?)]);
     let mut wanted = referenced(&files[ROOT_MODEL]);
     while let Some(path) = wanted.pop() {
@@ -80,7 +96,7 @@ pub(super) fn parse_items(
             continue;
         }
         // a dangling path is skipped like a dangling object id
-        let Some(xml) = read_entry(zip, &path)? else {
+        let Some(xml) = read_entry(zip, &path, MAX_MODEL_BYTES)? else {
             continue;
         };
         let file = collect(&xml)?;
@@ -99,19 +115,26 @@ fn referenced(file: &Collected) -> Vec<String> {
         .collect()
 }
 
-/// One archive entry as text; `None` when there is no such entry.
+/// One archive entry as text; `None` when there is no such entry, an error
+/// for one of more than `limit` bytes.
 pub(super) fn read_entry<R: Read + Seek>(
     zip: &mut zip::ZipArchive<R>,
     name: &str,
+    limit: u64,
 ) -> Result<Option<String>, ThreemfError> {
     let mut text = String::new();
     match zip.by_name(name) {
-        Ok(mut entry) => entry
+        // the size the archive states is not to be trusted: count what comes
+        Ok(entry) => entry
+            .take(limit + 1)
             .read_to_string(&mut text)
             .map_err(|e| ThreemfError::Xml(e.to_string()))?,
         Err(zip::result::ZipError::FileNotFound) => return Ok(None),
         Err(e) => return Err(e.into()),
     };
+    if text.len() as u64 > limit {
+        return Err(ThreemfError::EntryTooLarge(name.to_string()));
+    }
     Ok(Some(text))
 }
 
@@ -416,6 +439,7 @@ fn resolve(
     };
 
     let mut items = Vec::new();
+    let mut walked = Walked::default();
     for (oid, xf) in roots {
         let mut flat = Flat {
             positions: Vec::new(),
@@ -423,7 +447,7 @@ fn resolve(
             mesh_name: None,
             has_mesh: false,
         };
-        walk.flatten(ROOT_MODEL, oid, xf, 0, None, &mut flat)?;
+        walk.flatten(ROOT_MODEL, oid, xf, 0, None, &mut flat, &mut walked)?;
         if !flat.has_mesh {
             continue; // dangling reference or component-only object: nothing to show
         }
@@ -452,6 +476,13 @@ fn resolve(
     Ok(items)
 }
 
+/// How much the walk has taken on, over all the build items.
+#[derive(Default)]
+struct Walked {
+    objects: usize,
+    triangles: usize,
+}
+
 /// One archive's model files, each with its objects by id.
 struct Walk<'a> {
     files: HashMap<&'a str, (&'a Collected, HashMap<u32, &'a RawObject>)>,
@@ -463,6 +494,7 @@ impl Walk<'_> {
     /// transformed geometry in model units; components recurse with the
     /// child transform composed onto the accumulated one. `paint` is the
     /// filament color an enclosing component already settled.
+    #[allow(clippy::too_many_arguments)]
     fn flatten(
         &self,
         path: &str,
@@ -471,6 +503,7 @@ impl Walk<'_> {
         depth: usize,
         paint: Option<[u8; 3]>,
         flat: &mut Flat,
+        walked: &mut Walked,
     ) -> Result<(), ThreemfError> {
         if depth > MAX_DEPTH {
             return Err(ThreemfError::TooDeep);
@@ -481,6 +514,11 @@ impl Walk<'_> {
         let Some(o) = objects.get(&oid).copied() else {
             return Ok(()); // dangling objectid reference: skip the subtree
         };
+        walked.objects += 1;
+        walked.triangles += o.mesh.as_ref().map_or(0, |mesh| mesh.triangles.len());
+        if walked.objects > MAX_OBJECTS || walked.triangles > MAX_TRIANGLES {
+            return Err(ThreemfError::TooMuchGeometry);
+        }
         if let Some(mesh) = &o.mesh {
             flat.has_mesh = true;
             if flat.mesh_name.is_none() && !o.name.is_empty() {
@@ -520,6 +558,7 @@ impl Walk<'_> {
                 depth + 1,
                 paint.or(color),
                 flat,
+                walked,
             )?;
         }
         Ok(())

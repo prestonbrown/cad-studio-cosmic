@@ -115,3 +115,48 @@ fn unnamed_chain_gets_positional_part_names() {
     );
     assert_eq!(parts[1].name, "part 2");
 }
+
+/// An archive holding only the model entry.
+fn model_only(model: &str) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    zip.start_file("3D/3dmodel.model", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    std::io::Write::write_all(&mut zip, model.as_bytes()).unwrap();
+    zip.finish().unwrap().into_inner()
+}
+
+/// `levels` objects above a leaf, each made of twenty of the one below.
+fn tree(leaf: &str, levels: u32) -> Vec<u8> {
+    let mut model = format!(r#"<model><resources><object id="1">{leaf}</object>"#);
+    for id in 2..=levels + 1 {
+        let below = format!(r#"<component objectid="{}"/>"#, id - 1).repeat(20);
+        model += &format!(r#"<object id="{id}"><components>{below}</components></object>"#);
+    }
+    model += &format!(
+        r#"</resources><build><item objectid="{}"/></build></model>"#,
+        levels + 1
+    );
+    model_only(&model)
+}
+
+#[test]
+fn a_component_tree_that_multiplies_without_end_is_refused() {
+    let triangles = format!(
+        r#"<mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices><triangles>{}</triangles></mesh>"#,
+        r#"<triangle v1="0" v2="1" v3="2"/>"#.repeat(100)
+    );
+    // 800 thousand triangles are read, 16 million are not
+    assert_eq!(
+        parse_3mf(&tree(&triangles, 3)).unwrap()[0].triangle_count(),
+        800_000
+    );
+    assert!(matches!(
+        parse_3mf(&tree(&triangles, 4)),
+        Err(ThreemfError::TooMuchGeometry)
+    ));
+    // components that hold nothing cost time all the same
+    assert!(matches!(
+        parse_3mf(&tree("<mesh/>", 4)),
+        Err(ThreemfError::TooMuchGeometry)
+    ));
+}

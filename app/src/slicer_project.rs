@@ -99,7 +99,7 @@ pub async fn prepare_off_thread(request: Request) -> Opening {
 
 fn join(request: &Request) -> Result<PathBuf, Skip> {
     let name = request.file.file_name().and_then(|name| name.to_str());
-    if name.and_then(folder::plate_number).is_none() {
+    if name.and_then(folder::plate_number).is_none() || plates::is_slicer_project(&request.file) {
         return Err(Skip::Quietly);
     }
     let bambu = |id: &str| id.to_lowercase().contains("bambu");
@@ -278,6 +278,32 @@ mod tests {
             request.file = request.file.with_file_name(name);
             as_it_is(&request, None);
         }
+    }
+
+    /// A slicer project saved under a plate's number.
+    fn saved_project(path: &Path) {
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        zip.start_file(
+            "Metadata/model_settings.config",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(b"<config><plate></plate></config>").unwrap();
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn a_project_under_a_plates_number_opens_itself_and_is_left_out_of_the_join() {
+        let (_dir, mut request) = chest();
+        saved_project(&request.file);
+        as_it_is(&request, None);
+
+        request.file = request.file.with_file_name("plate-2.3mf");
+        let names: Vec<_> = joined(&prepare(&request))
+            .into_iter()
+            .flat_map(|(_, parts)| parts)
+            .collect();
+        assert_eq!(names, ["second", "third"]);
     }
 
     #[test]

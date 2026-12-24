@@ -191,6 +191,7 @@ pub fn write_project(plates: &[Plate], target: &Target) -> Result<Vec<u8>, Write
     let mut instance = 0usize;
     for (index, plate) in plates.iter().enumerate() {
         let center = plate_center(index, plates.len(), target.bed);
+        let center = [0, 1].map(|axis| target.origin[axis] + center[axis]);
         sheets += "<plate>\n";
         sheets += &metadata("plater_id", &(index + 1).to_string());
         sheets += &metadata("plater_name", &plate.name);
@@ -278,7 +279,10 @@ pub fn write_project(plates: &[Plate], target: &Target) -> Result<Vec<u8>, Write
     // Bambu Studio does not read this JSON when it is one long line.
     let towers: Vec<[f64; 2]> = plates
         .iter()
-        .map(|plate| tower_spot(plate, target.bed))
+        .map(|plate| {
+            let spot = tower_spot(plate, target.bed);
+            [0, 1].map(|axis| target.origin[axis] + spot[axis])
+        })
         .collect();
     let settings = serde_json::to_string_pretty(&project_settings(target, &slots, &towers))?;
 

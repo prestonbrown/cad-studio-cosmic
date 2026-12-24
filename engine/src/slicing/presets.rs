@@ -10,7 +10,7 @@ use std::process::Stdio;
 use serde_json::{Map, Value};
 
 use crate::host::HostCommand;
-use crate::parsing::slicer::bed_size;
+use crate::parsing::slicer::bed_outline;
 
 const VENDOR: &str = "BBL";
 const FLATPAK_ID: &str = "com.bambulab.BambuStudio";
@@ -87,6 +87,8 @@ pub struct Target {
     pub filament: Preset,
     /// Width and depth of the bed, in mm.
     pub bed: [f64; 2],
+    /// The low corner of the printer's bed outline.
+    pub origin: [f64; 2],
     /// The build plate on the printer, as the slicer names it.
     pub bed_type: String,
 }
@@ -191,7 +193,7 @@ impl PresetLibrary {
     pub fn target(&self, printer: &str) -> Result<Target, PresetError> {
         let printer = self.machine(printer)?;
         let process = self.process(printer.first("default_print_profile")?)?;
-        let bed = bed_size(printer.strings("printable_area").into_iter()).ok_or_else(|| {
+        let bed = bed_outline(printer.strings("printable_area").into_iter()).ok_or_else(|| {
             PresetError::Incomplete {
                 name: printer.name.clone(),
                 key: "printable_area",
@@ -212,7 +214,8 @@ impl PresetLibrary {
             printer,
             process,
             filament,
-            bed,
+            bed: bed.size,
+            origin: bed.origin,
             bed_type,
         })
     }

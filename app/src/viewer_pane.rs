@@ -130,6 +130,7 @@ use engine::project::folder;
 use engine::project::manifest::Manifest;
 use engine::project::outputs::{self, MissingCtx};
 use engine::project::parameters::ModelParameter;
+use engine::project::plates::{self, Listing};
 use engine::settings::{MeasurementUnit, PartsLayout, Settings};
 use engine::slicing::check::Problem;
 use engine::watch::{ReloadKind, WatchHandle, watch_directory};
@@ -234,6 +235,8 @@ pub enum Message {
     ChoosePlate(PlateChoice),
     /// A plate file was read (the viewer-plate thread → relay).
     PlateLoaded(plate_choice::Stamp, Option<Arc<plate_choice::Contents>>),
+    /// The plate files were listed (the viewer-plates thread → relay).
+    PlatesListed(u64, Listing),
     /// The notice with this number has been up long enough.
     NoticeExpired(u64),
     /// A measure pick settled (the viewer-pick thread → relay): the
@@ -314,6 +317,7 @@ enum PaneEvent {
     Resized(Size),
     Picked(Option<[f32; 3]>),
     PlateLoaded(plate_choice::Stamp, Option<Arc<plate_choice::Contents>>),
+    PlatesListed(u64, Listing),
     MemoryShortage(bool),
 }
 
@@ -325,6 +329,7 @@ fn relay_message(event: PaneEvent) -> Message {
         PaneEvent::Resized(size) => Message::Resized(size),
         PaneEvent::Picked(hit) => Message::Picked(hit),
         PaneEvent::PlateLoaded(stamp, contents) => Message::PlateLoaded(stamp, contents),
+        PaneEvent::PlatesListed(scan, listing) => Message::PlatesListed(scan, listing),
         PaneEvent::MemoryShortage(short) => Message::MemoryShortage(short),
     }
 }
@@ -695,6 +700,11 @@ impl ViewerPane {
             }
             Message::PlateLoaded(stamp, contents) => {
                 if self.plates.loaded(stamp, contents) {
+                    self.show_plate();
+                }
+            }
+            Message::PlatesListed(scan, listing) => {
+                if self.plates.listed(scan, listing) {
                     self.show_plate();
                 }
             }
@@ -1256,8 +1266,17 @@ impl ViewerPane {
     /// The plate files changed: list them again and bring the view up to
     /// date.
     fn reload_plate(&mut self) {
-        self.plates.rescan(&self.output_dir);
-        self.show_plate();
+        let scan = self.plates.begin_scan();
+        let events = self.events.clone();
+        let output_dir = self.output_dir.clone();
+        let spawned = thread::Builder::new()
+            .name("viewer-plates".into())
+            .spawn(move || {
+                let _ = events.send(PaneEvent::PlatesListed(scan, plates::list(&output_dir)));
+            });
+        if spawned.is_err() {
+            self.plates.abandon_scan();
+        }
     }
 
     /// Draw the chosen plate, or start reading its file on the

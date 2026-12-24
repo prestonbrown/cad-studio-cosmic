@@ -38,6 +38,7 @@ fn target() -> Target {
             )
         },
         bed: [200.0, 100.0],
+        origin: [0.0, 0.0],
         bed_type: "Textured PEI Plate".into(),
     }
 }
@@ -416,4 +417,19 @@ fn parts_standing_partly_in_each_other_stay_two_objects() {
     ];
     let bytes = write_project(&[plate("", parts)], &target()).unwrap();
     assert_eq!(objects(&bytes).len(), 2);
+}
+
+/// A bed outline starting off zero moves every plate with it.
+#[test]
+fn a_bed_that_does_not_start_at_zero_is_centered_where_it_lies() {
+    let target = Target {
+        origin: [-100.0, -50.0],
+        ..target()
+    };
+    let plates = [plate("", vec![part("p", [-20.0, 10.0, 0.0], &[RED])])];
+    let bytes = write_project(&plates, &target).unwrap();
+    assert!(entry(&bytes, "3D/3dmodel.model").contains(r#"transform="1 0 0 0 1 0 0 0 1 0 0 0""#));
+    let settings = settings(&bytes);
+    assert_eq!(settings["wipe_tower_x"], json!(["-75"]));
+    assert_eq!(settings["wipe_tower_y"], json!(["-38"]));
 }

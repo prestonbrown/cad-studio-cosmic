@@ -16,7 +16,9 @@ use quick_xml::Reader;
 use quick_xml::events::Event;
 
 use super::Part;
-use super::threemf::{Archive, Overrides, ThreemfError, attr, hex_color, parse_items, read_entry};
+use super::threemf::{
+    Archive, MAX_SETTINGS_BYTES, Overrides, ThreemfError, attr, hex_color, parse_items, read_entry,
+};
 
 const MODEL_SETTINGS: &str = "Metadata/model_settings.config";
 const PROJECT_SETTINGS: &str = "Metadata/project_settings.config";
@@ -39,7 +41,9 @@ pub struct SlicerProject {
     pub plates: Vec<Plate>,
 }
 
-/// Where plate `index` of `count` has the center of its bed.
+/// Where plate `index` of `count` has the center of its bed, on a bed whose
+/// outline starts at 0, 0. One that starts elsewhere moves every plate by
+/// that much.
 pub fn plate_center(index: usize, count: usize, bed: [f64; 2]) -> [f64; 2] {
     let columns = (count as f64).sqrt().ceil().max(1.0) as usize;
     let (column, row) = ((index % columns) as f64, (index / columns) as f64);
@@ -54,7 +58,7 @@ pub fn plate_center(index: usize, count: usize, bed: [f64; 2]) -> [f64; 2] {
 pub fn slicer_plate_names<R: Read + Seek>(
     zip: &mut zip::ZipArchive<R>,
 ) -> Result<Option<Vec<String>>, ThreemfError> {
-    let Some(xml) = read_entry(zip, MODEL_SETTINGS)? else {
+    let Some(xml) = read_entry(zip, MODEL_SETTINGS, MAX_SETTINGS_BYTES)? else {
         return Ok(None);
     };
     let plates = model_settings(&xml)?.plates;
@@ -64,14 +68,14 @@ pub fn slicer_plate_names<R: Read + Seek>(
 /// Read a slicer project; `None` for a 3MF that lists no plates.
 pub fn parse_slicer_project(bytes: &[u8]) -> Result<Option<SlicerProject>, ThreemfError> {
     let mut zip: Archive<'_> = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
-    let Some(xml) = read_entry(&mut zip, MODEL_SETTINGS)? else {
+    let Some(xml) = read_entry(&mut zip, MODEL_SETTINGS, MAX_SETTINGS_BYTES)? else {
         return Ok(None);
     };
     let settings = model_settings(&xml)?;
     if settings.plates.is_empty() {
         return Ok(None);
     }
-    let (bed, slots) = match read_entry(&mut zip, PROJECT_SETTINGS)? {
+    let (bed, slots) = match read_entry(&mut zip, PROJECT_SETTINGS, MAX_SETTINGS_BYTES)? {
         Some(json) => project_settings(&json)?,
         None => (None, Vec::new()),
     };
@@ -125,10 +129,10 @@ pub fn parse_slicer_project(bytes: &[u8]) -> Result<Option<SlicerProject>, Three
             part.name = name.clone();
         }
         if let Some(bed) = bed {
-            let center = plate_center(index, count, bed);
+            let center = plate_center(index, count, bed.size);
             for p in &mut part.positions {
-                p[0] -= center[0] as f32;
-                p[1] -= center[1] as f32;
+                p[0] -= (bed.origin[0] + center[0]) as f32;
+                p[1] -= (bed.origin[1] + center[1]) as f32;
             }
         }
         plates[index].parts.push(part);
@@ -136,7 +140,10 @@ pub fn parse_slicer_project(bytes: &[u8]) -> Result<Option<SlicerProject>, Three
     if bed.is_none() {
         plates.iter_mut().for_each(center_on_its_parts);
     }
-    Ok(Some(SlicerProject { bed, plates }))
+    Ok(Some(SlicerProject {
+        bed: bed.map(|bed| bed.size),
+        plates,
+    }))
 }
 
 /// Without a bed the grid is unknown: each plate is centered on what it holds.
@@ -265,8 +272,8 @@ fn model_settings(xml: &str) -> Result<ModelSettings, ThreemfError> {
     Ok(settings)
 }
 
-/// The bed's width and depth, and the color of each filament slot.
-type ProjectSettings = (Option<[f64; 2]>, Vec<Option<[u8; 3]>>);
+/// The bed's outline, and the color of each filament slot.
+type ProjectSettings = (Option<BedOutline>, Vec<Option<[u8; 3]>>);
 
 fn project_settings(json: &str) -> Result<ProjectSettings, ThreemfError> {
     let value: serde_json::Value =
@@ -279,12 +286,20 @@ fn project_settings(json: &str) -> Result<ProjectSettings, ThreemfError> {
             .flatten()
             .map(|v| v.as_str().unwrap_or_default())
     };
-    let bed = bed_size(strings("printable_area"));
+    let bed = bed_outline(strings("printable_area"));
     Ok((bed, strings("filament_colour").map(hex_color).collect()))
 }
 
-/// The width and depth of a `printable_area` outline, corners as "330x320".
-pub(crate) fn bed_size<'a>(corners: impl Iterator<Item = &'a str>) -> Option<[f64; 2]> {
+/// The rectangle a `printable_area` outline spans: its low corner, and its
+/// width and depth.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct BedOutline {
+    pub origin: [f64; 2],
+    pub size: [f64; 2],
+}
+
+/// The outline of corners written as "330x320".
+pub(crate) fn bed_outline<'a>(corners: impl Iterator<Item = &'a str>) -> Option<BedOutline> {
     let corners: Vec<[f64; 2]> = corners
         .filter_map(|corner| {
             let (x, y) = corner.split_once('x')?;
@@ -294,7 +309,11 @@ pub(crate) fn bed_size<'a>(corners: impl Iterator<Item = &'a str>) -> Option<[f6
     let span = |axis: usize| {
         let low = corners.iter().map(|c| c[axis]).reduce(f64::min)?;
         let high = corners.iter().map(|c| c[axis]).reduce(f64::max)?;
-        (high > low).then_some(high - low)
+        (high > low).then_some((low, high - low))
     };
-    span(0).zip(span(1)).map(|(x, y)| [x, y])
+    let ((x, width), (y, depth)) = span(0).zip(span(1))?;
+    Some(BedOutline {
+        origin: [x, y],
+        size: [width, depth],
+    })
 }

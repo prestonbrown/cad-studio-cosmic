@@ -170,3 +170,16 @@ fn plates_fill_the_smallest_square_grid() {
     assert_eq!(plate_center(2, 3, bed), [50.0, -70.0]);
     assert_eq!(plate_center(2, 5, bed), [290.0, 50.0]);
 }
+
+#[test]
+fn a_bed_outline_that_does_not_start_at_zero_moves_the_plates() {
+    let settings = r#"{"printable_area": ["-125x-100", "125x-100", "125x100", "-125x100"]}"#;
+    // two plates, each with its part at the middle of its bed
+    let items = [item(0.0, 0.0), item(300.0, 0.0)].concat();
+    let plates = [plate(1, "one", &[(3, 0)]), plate(2, "two", &[(3, 1)])].concat();
+    let project = read(&project(&items, &plates, settings));
+    assert_eq!(project.bed, Some([250.0, 200.0]));
+    for plate in &project.plates {
+        assert_eq!(corner(&plate.parts[0]), [0.0; 3], "{}", plate.name);
+    }
+}
