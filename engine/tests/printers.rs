@@ -520,3 +520,41 @@ fn a_padded_bed_corner_does_not_move_the_prime_tower() {
     );
     assert_eq!(spot(&home), tidy);
 }
+
+/// Inside a Flatpak the system-wide install is read from a copy, which has to
+/// hold all that finding a printer takes.
+#[test]
+fn a_printer_is_found_in_the_copy_of_a_system_wide_install() {
+    let dir = tempfile::tempdir().unwrap();
+    let hidden = dir.path().join("host");
+    let profiles = hidden.join("usr/share/BambuStudio/profiles");
+    for (kind, preset) in [
+        (
+            "machine",
+            json!({"type": "machine", "name": "One 0.4 nozzle", "instantiation": "true",
+                   "printer_model": "One", "nozzle_diameter": ["0.4"],
+                   "printable_area": ["0x0", "200x0", "200x180", "0x180"],
+                   "default_print_profile": "fine", "default_filament_profile": ["pla"]}),
+        ),
+        ("process", json!({"name": "fine"})),
+        ("filament", json!({"name": "pla"})),
+    ] {
+        let folder = profiles.join("BBL").join(kind);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("preset.json"), preset.to_string()).unwrap();
+    }
+    std::fs::write(profiles.join("BBL.json"), r#"{"version": "2.0.0.0"}"#).unwrap();
+
+    let copy = dir.path().join("copy");
+    assert!(engine::slicing::presets::copy_profiles(&[profiles], &copy));
+    let places = Places {
+        home: dir.path().join("home"),
+        system: dir.path().join("sandbox"),
+        host_copy: Some(copy),
+    };
+    let source = PrinterSource::Preset {
+        slicer: Slicer::BambuStudio,
+        preset: "One 0.4 nozzle".into(),
+    };
+    assert_eq!(target(&source, &places).unwrap().bed, [200.0, 180.0]);
+}

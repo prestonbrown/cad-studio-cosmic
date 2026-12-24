@@ -249,6 +249,7 @@ mod tests {
         );
         preset(profiles, "process", "fine", r#"{"name": "fine"}"#);
         preset(profiles, "filament", "pla", r#"{"name": "pla"}"#);
+        std::fs::write(profiles.join("BBL.json"), r#"{"version": "2.0.0.0"}"#).unwrap();
     }
 
     /// A plain plate holding one triangle named `part`.

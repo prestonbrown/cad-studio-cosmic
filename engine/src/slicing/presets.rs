@@ -1125,7 +1125,8 @@ fn flatpak_profiles(installation: PathBuf) -> PathBuf {
         .join("current/active/files/share/BambuStudio/profiles")
 }
 
-/// Copies the preset folders of the first of `dirs` that holds any.
+/// Copies the preset folders of the first of `dirs` that holds any, and the
+/// index beside them, without which the vendor is not found.
 const COPY_SCRIPT: &str = r#"into=$1; shift
 for dir do
   [ -d "$dir/BBL" ] || continue
@@ -1133,15 +1134,16 @@ for dir do
   for kind in machine process filament; do
     cp -R "$dir/BBL/$kind" "$into/BBL/" || exit 1
   done
+  [ ! -f "$dir/BBL.json" ] || cp "$dir/BBL.json" "$into/" || exit 1
   exit 0
 done
 exit 1"#;
 
 /// Copy the presets of the first of `dirs` holding some into `into`, in
-/// place of an earlier copy, which stays when this fails. `dirs` are the user's machine's (the host's,
-/// inside a Flatpak, which `into` has to be visible to), so this is how the
-/// app reads an install its sandbox hides. `false` when there is none, or it
-/// cannot be copied.
+/// place of an earlier copy, which stays when this fails. `dirs` are the
+/// user's machine's (the host's, inside a Flatpak, which `into` has to be
+/// visible to), so this is how the app reads an install its sandbox hides.
+/// `false` when there is none, or it cannot be copied.
 pub fn copy_profiles(dirs: &[PathBuf], into: &Path) -> bool {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let beside = |what: &str| {
