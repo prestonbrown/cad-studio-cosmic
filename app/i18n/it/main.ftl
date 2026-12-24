@@ -551,3 +551,4 @@ slicer-opened-share = {$printer}: {$plates}
 slicer-plates-left = Gli altri suoi piatti non sono stati aperti.
 
 slicer-filament-missing = La stampante non ha un profilo per {$kinds}: è stato usato il suo filamento predefinito.
+slicer-filaments-clash = {$one} e {$other} stampano a temperature troppo distanti per lo stesso piatto in OrcaSlicer. Mettili su piatti separati o consentilo nelle preferenze di OrcaSlicer.

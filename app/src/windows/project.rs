@@ -2633,6 +2633,9 @@ fn slicer_note(note: Note) -> String {
         Note::FilamentMissing(kinds) => {
             fl!("slicer-filament-missing", kinds = kinds.join(", "))
         }
+        Note::FilamentsClash([one, other]) => {
+            fl!("slicer-filaments-clash", one = one, other = other)
+        }
     }
 }
 
@@ -3413,6 +3416,10 @@ mod tests {
             (Note::NoPresets, "presets were not found"),
             (Note::NotJoined, "could not be prepared"),
             (Note::NotStarted, "did not start"),
+            (
+                Note::FilamentsClash(["PETG".into(), "TPU".into()]),
+                "PETG and TPU",
+            ),
         ] {
             let _ = window.update(Message::SlicerOpened(told(vec![note])));
             let notice = window.viewer.notice().expect("a notice");

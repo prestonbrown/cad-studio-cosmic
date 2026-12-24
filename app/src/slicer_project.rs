@@ -15,6 +15,7 @@ use engine::project::materials::Materials;
 use engine::project::{folder, plates, printer, store};
 use engine::slicer_apps::{self, SlicerApp};
 use engine::slicing::fit::Needs;
+use engine::slicing::heat;
 use engine::slicing::presets::{PresetError, Target};
 use engine::slicing::save::save_project;
 use engine::slicing::write::{color_need, slot_colors, slots_with_parts, write_project};
@@ -256,6 +257,9 @@ pub enum Note {
     PlatesLeft,
     /// The printer has no preset for these filament types.
     FilamentMissing(Vec<String>),
+    /// Two filament types on one plate print at temperatures the slicer does
+    /// not allow together.
+    FilamentsClash([String; 2]),
 }
 
 /// Which plates an opening is for, where there are several.
@@ -284,8 +288,8 @@ pub struct Opening {
     pub share: Option<Share>,
 }
 
-/// The project written, and the filament types it could not use.
-type Joined = (PathBuf, Vec<String>);
+/// The project written, and what there is to tell about its filaments.
+type Joined = (PathBuf, Vec<Note>);
 
 /// Why the file opens as it is.
 enum Skip {
@@ -338,15 +342,13 @@ fn prepare_group(request: &Request, group: &Group, several: bool) -> Opening {
             (number, title.clone())
         })
         .collect();
-    let (file, note) = match joined {
-        Ok((project, missing)) => {
-            let missing = (!missing.is_empty()).then_some(Note::FilamentMissing(missing));
-            (project, missing)
-        }
-        Err(Skip::Quietly) => (group.file.clone(), left.then_some(Note::PlatesLeft)),
-        Err(Skip::Tell(note)) => (group.file.clone(), Some(note)),
+    let (file, mut notes) = match joined {
+        Ok(joined) => joined,
+        Err(Skip::Quietly) if left => (group.file.clone(), vec![Note::PlatesLeft]),
+        Err(Skip::Quietly) => (group.file.clone(), Vec::new()),
+        Err(Skip::Tell(note)) => (group.file.clone(), vec![note]),
     };
-    let notes = note.into_iter().chain(too_many_colors(group)).collect();
+    notes.extend(too_many_colors(group));
     let share = several.then(|| Share {
         printer: (group.printer.as_ref()).map(|(printer, _)| printer.name.clone()),
         plates: opened,
@@ -500,7 +502,10 @@ fn save_joined(
     let bytes = write_project(plates, target).map_err(|_| Skip::Tell(Note::NotJoined))?;
     let wanted = folder::slicer_project_path(&request.project_root, group.name.as_deref());
     let project = save_project(&wanted, &bytes).map_err(|_| Skip::Tell(Note::NotJoined))?;
-    Ok((project, target.missing.clone()))
+    let missing = &target.missing;
+    let missing = (!missing.is_empty()).then(|| Note::FilamentMissing(missing.clone()));
+    let clash = heat::clash(plates, target).map(Note::FilamentsClash);
+    Ok((project, missing.into_iter().chain(clash).collect()))
 }
 
 fn read_plate(path: &Path, name: String) -> Option<Plate> {

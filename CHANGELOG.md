@@ -5,6 +5,7 @@
 - Project Settings, in the Model menu, holds the project's printer, a printer for each plate and the filament types.
 - Give a plate its own printer. Open in Slicer then opens one slicer project for each printer, in that printer's slicer. Printers that fit the plate are listed first.
 - The agent says which filament type each color prints in. Change it for all colors or for one, or set a default in Settings. Open in Slicer chooses those filaments.
+- Open in Slicer says when two filaments on a plate print at temperatures too far apart for OrcaSlicer, such as PETG and TPU.
 - Open in Slicer asks which printer to use when the project has none, and keeps the answer.
 - The default printer in Settings is chosen from the printers set up in OrcaSlicer and Bambu Studio, or entered by hand.
 - The Python helper ends when the app does, even after a crash.

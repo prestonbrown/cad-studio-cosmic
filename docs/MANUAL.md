@@ -343,6 +343,10 @@ notice says so.
 When the slicer has no preset of a filament type for the printer, a notice names the type and the printer's
 default filament is used.
 
+OrcaSlicer does not slice a plate whose filaments print at temperatures too far apart, such as PETG and TPU. A
+notice names the two types. Put them on separate plates, or turn on **Remove mixed temperature restriction** in
+OrcaSlicer's preferences.
+
 Otherwise it uses the slicer chosen in Settings. With Bambu Studio chosen in Settings and a printer model it knows, opening `plate.3mf` or another numbered
 plate opens all the numbered plates as one project, set up with that printer's default settings. The project is
 kept in `.cadstudio/slicer/` in the project folder. If you save changes into it from the slicer, the app leaves

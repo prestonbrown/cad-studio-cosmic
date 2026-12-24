@@ -175,6 +175,10 @@ print orientation.
 - Use as few plates as the bed allows. With several, put what is needed first,
   or takes longest, on the first one, and keep pieces of the same color
   together where that saves filament changes.
+- Filament types that print at very different temperatures do not share a plate:
+  slicers refuse PETG, ABS or ASA beside PLA or TPU. Give each its own plate, or
+  choose types that print alike. When the user wants them on one plate, or they
+  are one piece, say so in `warnings`.
 - Delete stale `plate-N.3mf` files left from earlier runs.
 - When the plates are opened in a slicer, the app joins them into one project
   with the printer and filament colors when it can. Do not write slicer projects or slicer
