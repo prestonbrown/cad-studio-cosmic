@@ -333,8 +333,11 @@ impl PrinterChoice {
                         });
                 column = column.push(
                     container(
-                        cosmic::widget::scrollable::scrollable(rows.width(Length::Fill))
-                            .width(Length::Fill),
+                        cosmic::widget::scrollable::scrollable(
+                            // clear of the scroll bar
+                            container(rows.width(Length::Fill)).padding([0.0, 10.0, 0.0, 0.0]),
+                        )
+                        .width(Length::Fill),
                     )
                     .max_height(LIST_HEIGHT),
                 );
@@ -368,7 +371,7 @@ fn labelled<'a>(label: String, control: Element<'a, Message>) -> Element<'a, Mes
                 .size(typography::BODY)
                 .wrapping(Wrapping::None)
                 .width(Length::Fixed(LABEL_WIDTH))
-                .class(Tone::Secondary.text(BACKDROP)),
+                .class(Tone::Primary.text(BACKDROP)),
         )
         .push(container(control).width(Length::Fill))
         .into()
