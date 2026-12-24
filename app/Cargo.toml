@@ -43,11 +43,12 @@ image = { version = "0.25.10", default-features = false, features = [
 # Inline-only markdown for the chat pane; parser only — no html/escape/cli.
 pulldown-cmark = { version = "0.13.4", default-features = false }
 
-# The shell task: portal choosers (ashpd), DBus reveal (zbus), and the
+# The shell task: portal choosers (ashpd), DBus reveal and the handover to
+# the running copy (zbus), and the
 # fluent scaffold (i18n-embed/rust-embed at libcosmic's own pins so the
 # tree keeps one copy of each). ashpd's default feature set is tokio.
 ashpd = "0.12"
-zbus = { version = "5.15", default-features = false, features = ["tokio"] }
+zbus = { version = "5.15", default-features = false, features = ["tokio", "blocking-api"] }
 i18n-embed = { version = "0.16.0", features = ["fluent-system", "desktop-requester"] }
 rust-embed = "8.11.0"
 # the export portal's default folder (upstream's Downloads directory,

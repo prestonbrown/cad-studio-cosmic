@@ -500,3 +500,11 @@ slicer-presets-unreadable = Les profils du slicer n’ont pas pu être lus ; seu
 slicer-not-started = Le slicer n’a pas démarré.
 
 printer-default = Utiliser l’imprimante par défaut
+
+quit-title = Quitter CAD Studio ?
+quit-working =
+    { $count ->
+        [one] Un projet est encore en cours. Quitter l’arrête.
+       *[other] { $count } projets sont encore en cours. Quitter les arrête.
+    }
+update-installed = La version {$version} est installée. Quittez puis rouvrez CAD Studio pour l’utiliser.

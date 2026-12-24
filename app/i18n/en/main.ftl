@@ -500,3 +500,11 @@ slicer-presets-unreadable = The slicer’s presets could not be read, so only th
 slicer-not-started = The slicer did not start.
 
 printer-default = Use the default printer
+
+quit-title = Quit CAD Studio?
+quit-working =
+    { $count ->
+        [one] One project is still working. Quitting stops it.
+       *[other] { $count } projects are still working. Quitting stops them.
+    }
+update-installed = Version {$version} is installed. Quit and open CAD Studio again to use it.

@@ -37,6 +37,9 @@ use engine::slicer_apps::{self, SlicerApp};
 use crate::fl;
 use crate::printer_choice::{self, Outcome, PrinterChoice};
 use crate::recents::{self, Recents};
+use cosmic::iced::platform_specific::shell::commands::activation::{activate, request_token};
+
+use crate::instance::{Flags, Launch};
 use crate::settings_store::SettingsStore;
 use crate::sheets;
 use crate::shortcuts::{Context, KeyBind, bare, ctrl, ctrl_shift};
@@ -170,6 +173,10 @@ pub enum Message {
     WindowMenu(window::Id),
     /// A window finished closing (the platform Closed event).
     WindowClosed(window::Id),
+    /// The quit question's Quit, or Return on it.
+    QuitConfirmed,
+    /// The quit question's Cancel, or Esc on it.
+    QuitDismissed,
     /// The startup/verify locate finished (`true` = a working executable).
     AgentLocated(bool),
     /// The parent-folder portal answered for the new-project sheet.
@@ -213,6 +220,8 @@ pub struct CadStudio {
     /// `PythonEnvironment.shared`: the state exists from launch, the sheet
     /// presents on top of it).
     python: sheets::PythonSetup,
+    /// The window asking whether to quit while projects are working.
+    quit_asked: Option<window::Id>,
     /// The drive harness's probe (only with CAD_STUDIO_DRIVE): the project
     /// window's activity, published after every update.
     drive_probe: Option<Arc<crate::drive::TurnProbe>>,
@@ -220,7 +229,7 @@ pub struct CadStudio {
 
 impl Application for CadStudio {
     type Executor = cosmic::executor::Default;
-    type Flags = ();
+    type Flags = Flags;
     type Message = Message;
 
     const APP_ID: &'static str = "net.brownhouse.CadStudio";
@@ -237,7 +246,7 @@ impl Application for CadStudio {
     /// the SIGTERM handler BEFORE any window opens, load the settings and
     /// the recents, decide the first-run sheet, and kick the agent locate
     /// and the python check (:50-52 — the check runs before the locate).
-    fn init(mut core: Core, _flags: ()) -> (Self, Task<Action<Message>>) {
+    fn init(mut core: Core, _flags: Flags) -> (Self, Task<Action<Message>>) {
         // Every window draws its own header (`decorate`, and the project
         // toolbar's one-row header); libcosmic's main-window template would
         // stack its own header bar above whichever window is main.
@@ -272,6 +281,7 @@ impl Application for CadStudio {
             agent_missing: None,
             setup,
             python,
+            quit_asked: None,
             drive_probe,
         };
 
@@ -406,6 +416,11 @@ impl Application for CadStudio {
             Message::ToggleMaximize(id) => cosmic::iced::window::toggle_maximize(id),
             Message::WindowMenu(id) => cosmic::iced::window::show_system_menu(id),
             Message::WindowClosed(id) => self.window_closed(id),
+            Message::QuitConfirmed => self.quit(),
+            Message::QuitDismissed => {
+                self.quit_asked = None;
+                Task::none()
+            }
             Message::AgentLocated(found) => {
                 if found {
                     self.agent_missing = None;
@@ -522,7 +537,7 @@ impl Application for CadStudio {
                         let card = sheets::view_setup(setup).map(Message::SetupSheet);
                         sheets::present(body, Some(card), Message::Noop)
                     }
-                    None => self.apply_sheets(body),
+                    None => self.apply_sheets(id, body),
                 };
                 self.decorate_borderless(id, focused, with_sheet)
             }
@@ -538,7 +553,7 @@ impl Application for CadStudio {
                 // (upstream attaches the python and agent-missing sheets to
                 // ProjectWindow, ProjectWindow.swift:59-68; the first-run
                 // sheet is welcome-only and can never be up here)
-                let with_sheet = self.apply_sheets(body);
+                let with_sheet = self.apply_sheets(id, body);
                 container(with_sheet)
                     .width(Length::Fill)
                     .height(Length::Fill)
@@ -578,6 +593,14 @@ impl Application for CadStudio {
                 &fl!("cad-studio"),
             ),
         }
+    }
+
+    /// Another launch of the app: it gets the welcome window.
+    fn dbus_activation(
+        &mut self,
+        message: cosmic::dbus_activation::Message,
+    ) -> Task<Action<Message>> {
+        self.launched(Launch::received(&message.msg))
     }
 
     /// The window subscriptions: every project window's panes and relays,
@@ -923,9 +946,11 @@ impl CadStudio {
             AppCommand::About => self.toggle_about(),
             AppCommand::CloseWindow => self.close_window(id),
             AppCommand::Quit => {
-                engine::processes::terminate_all();
-                let ids: Vec<_> = self.windows.keys().copied().collect();
-                Task::batch(ids.into_iter().map(|id| self.close_window(id)))
+                if self.quit_asked.is_none() && self.working() > 0 {
+                    self.ask_to_quit(id)
+                } else {
+                    self.quit()
+                }
             }
             AppCommand::ToggleFullscreen => window::mode(id)
                 .then(move |mode| {
@@ -1127,7 +1152,7 @@ impl CadStudio {
             let focus = *id;
             let resize = settings_resize(focus, before, state.height());
             let title = self.set_window_title(tab.title(), focus);
-            return Task::batch([resize, title, window::gain_focus(focus).map(Action::App)]);
+            return Task::batch([resize, title, self.bring_forward(focus, None)]);
         }
         let settings = self.settings.load();
         let mut state = SettingsState::new(&settings);
@@ -1359,7 +1384,14 @@ impl CadStudio {
     /// do nothing while disabled. `None`: no sheet there, or the sheet has
     /// no enabled button for that role.
     fn sheet_key_message(&self, id: window::Id, role: SheetKey) -> Option<Message> {
-        match self.windows.get(&id)? {
+        let kind = self.windows.get(&id)?;
+        if self.quit_asked == Some(id) {
+            return Some(match role {
+                SheetKey::Default => Message::QuitConfirmed,
+                SheetKey::Cancel => Message::QuitDismissed,
+            });
+        }
+        match kind {
             WindowKind::Welcome => {
                 // the first-run sheet replaces the whole body: Continua is
                 // its only, default, button (SetupSheet.swift:31-35)
@@ -1504,9 +1536,8 @@ impl CadStudio {
         // already open? focus it
         for (id, kind) in &self.windows {
             if let WindowKind::Project(project) = kind {
-                if project.root == root {
-                    let focus = *id;
-                    return window::gain_focus(focus).map(Action::App);
+                if same_folder(&project.root, &root) {
+                    return self.bring_forward(*id, None);
                 }
             }
         }
@@ -1586,8 +1617,7 @@ impl CadStudio {
             .iter()
             .find(|(_, k)| matches!(k, WindowKind::Welcome))
         {
-            let focus = *welcome_id;
-            return window::gain_focus(focus).map(Action::App);
+            return self.bring_forward(*welcome_id, None);
         }
         let (id, spawn) = window::open(Self::window_settings(
             cosmic::iced::Size::new(
@@ -1599,6 +1629,91 @@ impl CadStudio {
         self.windows.insert(id, WindowKind::Welcome);
         let title = self.set_window_title(fl!("benvenuto-in-cad-studio"), id);
         Task::batch([spawn.map(|_id| Action::App(Message::Noop)), title])
+    }
+
+    /// Another launch of the app: raise the welcome window, or open it.
+    fn launched(&mut self, launch: Launch) -> Task<Action<Message>> {
+        self.welcome.installed = launch.other_version(env!("CARGO_PKG_VERSION"));
+        let open: Vec<_> = self.windows.keys().copied().collect();
+        let shown = self.show_welcome();
+        let Some(welcome) = self.welcome_window() else {
+            return shown;
+        };
+        // the toolkit restores a minimized main window after this
+        self.core.set_main_window_id(Some(welcome));
+        if open.contains(&welcome) {
+            self.bring_forward(welcome, launch.token)
+        } else {
+            // the token is for a window that is on screen
+            shown.chain(self.bring_forward(welcome, launch.token))
+        }
+    }
+
+    fn welcome_window(&self) -> Option<window::Id> {
+        self.windows
+            .iter()
+            .find(|(_, kind)| matches!(kind, WindowKind::Welcome))
+            .map(|(id, _)| *id)
+    }
+
+    /// Raise an open window and give it the keyboard. On Wayland that takes a
+    /// token: `token`, or one asked for by the window in use. X11 takes the
+    /// plain request, which Wayland ignores.
+    fn bring_forward(&self, id: window::Id, token: Option<String>) -> Task<Action<Message>> {
+        let token = match token {
+            Some(token) => Task::done(Some(token)),
+            None => request_token(
+                Some(<Self as Application>::APP_ID.to_string()),
+                self.core.focused_window(),
+            ),
+        };
+        let raise = token.then(move |token| match token {
+            Some(token) => activate(id, token),
+            None => Task::none(),
+        });
+        Task::batch([
+            window::minimize(id, false).chain(window::gain_focus(id)),
+            raise,
+        ])
+        .map(Action::App)
+    }
+
+    /// How many projects have an agent or a build running.
+    fn working(&self) -> usize {
+        self.windows
+            .values()
+            .filter(|kind| {
+                matches!(kind, WindowKind::Project(project) if project.activity.is_working())
+            })
+            .count()
+    }
+
+    /// Ask in window `id`, or in a working project's where `id` has no place
+    /// for the question.
+    fn ask_to_quit(&mut self, id: window::Id) -> Task<Action<Message>> {
+        let asks = |kind: &WindowKind| match kind {
+            WindowKind::Project(_) => true,
+            WindowKind::Welcome => self.setup.is_none(),
+            _ => false,
+        };
+        if self.windows.get(&id).is_some_and(asks) {
+            self.quit_asked = Some(id);
+            return release_focus();
+        }
+        self.quit_asked = self.windows.iter().find_map(|(id, kind)| {
+            matches!(kind, WindowKind::Project(project) if project.activity.is_working())
+                .then_some(*id)
+        });
+        match self.quit_asked {
+            Some(asking) => Task::batch([self.bring_forward(asking, None), release_focus()]),
+            None => Task::none(),
+        }
+    }
+
+    fn quit(&mut self) -> Task<Action<Message>> {
+        engine::processes::terminate_all();
+        let ids: Vec<_> = self.windows.keys().copied().collect();
+        Task::batch(ids.into_iter().map(|id| self.close_window(id)))
     }
 
     fn close_window(&mut self, id: window::Id) -> Task<Action<Message>> {
@@ -1616,8 +1731,14 @@ impl CadStudio {
     }
 
     /// A window's close finished: forget it; the last window closing exits.
+    /// The toolkit exits when the main window closes, so one closed from the
+    /// desktop hands that part on first.
     fn window_closed(&mut self, id: window::Id) -> Task<Action<Message>> {
+        self.move_main_off(id);
         self.windows.remove(&id);
+        if self.quit_asked == Some(id) {
+            self.quit_asked = None;
+        }
         if self.windows.is_empty() {
             engine::processes::terminate_all();
             leave();
@@ -1630,8 +1751,18 @@ impl CadStudio {
     /// agent-missing), each presented over the dimmed body like every
     /// other sheet ([`sheets::present`]): the body takes no presses while
     /// one is up, and the window chrome stays live.
-    fn apply_sheets<'a>(&'a self, body: Element<'a, Message>) -> Element<'a, Message> {
-        let card = if self.python.presented {
+    fn apply_sheets<'a>(
+        &'a self,
+        id: window::Id,
+        body: Element<'a, Message>,
+    ) -> Element<'a, Message> {
+        let card = if self.quit_asked == Some(id) {
+            Some(sheets::view_quit(
+                self.working(),
+                Message::QuitDismissed,
+                Message::QuitConfirmed,
+            ))
+        } else if self.python.presented {
             Some(sheets::view_python_setup(&self.python).map(Message::PythonSheet))
         } else {
             self.agent_missing
@@ -1936,6 +2067,15 @@ fn python_events(handle: EnvHandle) -> Task<Action<Message>> {
 /// Ends the process, once the engine's children are terminated. Closing the toolkit's event loop instead frees the
 /// Wayland connection while the toolkit's own Wayland thread may still be destroying its popups and cursors on it,
 /// which crashes.
+/// Whether two paths lead to one folder, links followed.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    a == b
+        || match (a.canonicalize(), b.canonicalize()) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        }
+}
+
 fn leave() -> ! {
     std::process::exit(0)
 }
@@ -2416,6 +2556,7 @@ mod shell_behavior {
             agent_missing: None,
             setup: None,
             python: sheets::PythonSetup::default(),
+            quit_asked: None,
             drive_probe: None,
         };
         Fixture { app, welcome, dir }
@@ -2895,6 +3036,108 @@ mod shell_behavior {
         assert_eq!(drawn.scrolled(f.app.view_window(project), chat()), 300.0);
         f.app.agent_missing = None;
         assert_eq!(drawn.scrolled(f.app.view_window(project), chat()), 300.0);
+    }
+
+    fn launch_of(version: &str) -> cosmic::dbus_activation::Message {
+        cosmic::dbus_activation::Message {
+            activation_token: None,
+            desktop_startup_id: None,
+            msg: cosmic::dbus_activation::Details::ActivateAction {
+                action: "launch".to_string(),
+                args: vec![format!("version={version}")],
+            },
+        }
+    }
+
+    fn count(app: &CadStudio, of: impl Fn(&WindowKind) -> bool) -> usize {
+        app.windows.values().filter(|kind| of(kind)).count()
+    }
+
+    fn set_working(app: &mut CadStudio, id: window::Id) {
+        let Some(WindowKind::Project(project)) = app.windows.get_mut(&id) else {
+            panic!("a project window");
+        };
+        project.activity = crate::activity::Activity::Working("Building".to_string());
+    }
+
+    /// Each launch gives the welcome window beside the open projects, once.
+    #[tokio::test]
+    async fn another_launch_opens_the_welcome_window_and_keeps_the_projects() {
+        let mut f = fixture();
+        let project = open_real_project(&mut f, "Staffa");
+        let _ = f.app.update(Message::WindowClosed(f.welcome));
+        f.app.core.set_main_window_id(Some(project));
+        for _ in 0..2 {
+            let _ = f.app.dbus_activation(launch_of(env!("CARGO_PKG_VERSION")));
+            assert_eq!(count(&f.app, |k| matches!(k, WindowKind::Welcome)), 1);
+            assert!(f.app.windows.contains_key(&project));
+        }
+        // the toolkit restores the main window from the dock on a launch
+        assert_eq!(f.app.core.main_window_id(), f.app.welcome_window());
+        assert_eq!(f.app.welcome.installed, None);
+    }
+
+    #[tokio::test]
+    async fn a_launch_of_another_version_is_named_in_the_welcome_window() {
+        let mut f = fixture();
+        let _ = f.app.dbus_activation(launch_of("99.0.0"));
+        assert_eq!(f.app.welcome.installed.as_deref(), Some("99.0.0"));
+    }
+
+    /// The toolkit exits once the main window is closed, so a main window
+    /// closed from the desktop must not stay the main one.
+    #[tokio::test]
+    async fn closing_the_main_window_from_the_desktop_keeps_the_other_projects() {
+        let mut f = fixture();
+        let ids = open_projects_with_motion(&mut f, ["A", "B"]);
+        let _ = f.app.update(Message::WindowClosed(f.welcome));
+        f.app.core.set_main_window_id(Some(ids[0]));
+        let message = f.app.on_close_requested(ids[0]).unwrap();
+        let _ = f.app.update(message);
+        assert_eq!(f.app.core.main_window_id(), Some(ids[1]));
+        assert!(f.app.windows.contains_key(&ids[1]));
+    }
+
+    #[tokio::test]
+    async fn a_project_opened_through_a_link_is_the_one_already_open() {
+        let mut f = fixture();
+        open_real_project(&mut f, "Staffa");
+        let link = f.dir.join("link");
+        std::os::unix::fs::symlink(f.dir.join("Staffa"), &link).unwrap();
+        let _ = f.app.open_project(link);
+        assert_eq!(count(&f.app, |k| matches!(k, WindowKind::Project(_))), 1);
+    }
+
+    #[tokio::test]
+    async fn quitting_asks_while_a_project_works() {
+        let mut f = fixture();
+        let ids = open_projects_with_motion(&mut f, ["A", "B"]);
+        set_working(&mut f.app, ids[0]);
+
+        let _ = f.app.app_command(ids[1], AppCommand::Quit);
+        assert_eq!(f.app.quit_asked, Some(ids[1]), "asked where it was given");
+        assert!(matches!(
+            f.app.sheet_key_message(ids[1], SheetKey::Default),
+            Some(Message::QuitConfirmed)
+        ));
+        assert!(f.app.sheet_key_message(ids[0], SheetKey::Default).is_none());
+        key(&mut f.app, ids[1], Named::Escape);
+        assert_eq!(f.app.quit_asked, None);
+        assert_eq!(count(&f.app, |k| matches!(k, WindowKind::Project(_))), 2);
+
+        // the settings window has no place for the question
+        let _ = f.app.update(Message::OpenSettings(settings::Tab::General));
+        let settings = *f
+            .app
+            .windows
+            .iter()
+            .find(|(_, kind)| matches!(kind, WindowKind::Settings(_)))
+            .unwrap()
+            .0;
+        let _ = f.app.app_command(settings, AppCommand::Quit);
+        assert_eq!(f.app.quit_asked, Some(ids[0]), "asked in the working one");
+        let _ = f.app.update(Message::WindowClosed(ids[0]));
+        assert_eq!(f.app.quit_asked, None, "the question went with its window");
     }
 
     /// 3.10: the agent-missing sheet over a project window — Chiudi on

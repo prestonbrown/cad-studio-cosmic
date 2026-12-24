@@ -213,6 +213,22 @@ pub fn view_agent_missing(sheet: &AgentMissing) -> Element<'_, AgentMessage> {
     scrolling_card(stack, actions)
 }
 
+/// The question before quitting over `working` projects, each with an agent
+/// or a build running.
+pub fn view_quit<'a, M: Clone + 'static>(working: usize, cancel: M, quit: M) -> Element<'a, M> {
+    let actions = Row::new()
+        .spacing(ui::button::ACTION_GAP)
+        .push(Space::new().width(Length::Fill))
+        .push(ui::button::push(fl!("annulla"), Some(cancel)))
+        .push(push_as(PushRole::Default, fl!("esci"), Some(quit)));
+    let stack = Column::new()
+        .spacing(14)
+        .push(headline(fl!("quit-title")))
+        .push(callout(fl!("quit-working", count = (working as i64))))
+        .push(actions);
+    ui::surface::sheet_card(stack, 380.0)
+}
+
 // ─── first-run setup sheet ─────────────────────────────────────────────────
 
 /// SetupSheet messages.

@@ -241,6 +241,8 @@ impl MenuAction for RecentMenuAction {
 #[derive(Debug, Default)]
 pub struct Welcome {
     pub creating: Option<new_project::NewProject>,
+    /// The version installed, where a launch showed it is not this one.
+    pub installed: Option<String>,
     /// `schematic.png` per project root, loaded once (upstream
     /// `NSImage(contentsOf:)` per row; `None` renders the fallback icon).
     /// Interior mutability: views are `&self` in iced, and a decode on the
@@ -288,6 +290,16 @@ impl Welcome {
                 )
                 .padding([2, 0, 0, 0]),
             )
+            .push_maybe(self.installed.as_ref().map(|version| {
+                container(
+                    text(fl!("update-installed", version = version.as_str()))
+                        .size(typography::CALLOUT)
+                        .align_x(Alignment::Center)
+                        .class(Tone::Primary.text(Backdrop::Plain)),
+                )
+                .max_width(320.0)
+                .padding([8, 0, 0, 0])
+            }))
             .push(Space::new().height(Length::Fill))
             .push(action_button(
                 Symbol::PlusSquare,

@@ -64,6 +64,7 @@ pub mod compare_pane;
 pub mod drive;
 pub mod engine_text;
 pub mod filaments;
+pub mod instance;
 pub mod localize;
 pub mod markdown;
 pub mod motion_controls;

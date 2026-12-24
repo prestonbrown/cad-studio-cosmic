@@ -4,6 +4,7 @@
 //! `.defaultSize(1320, 840)`, CADStudioApp.swift:25).
 
 use app::cli::Invocation;
+use app::instance::{Answer, Flags, hand_over};
 use cosmic::app as cosmic_app;
 use cosmic::iced::Size;
 
@@ -25,6 +26,12 @@ fn main() -> cosmic::iced::Result {
             std::process::exit(2);
         }
     }
+    // A drive script belongs to the copy it was started with.
+    let alone = std::env::var_os("CAD_STUDIO_DRIVE").is_some();
+    let answer = if alone { Answer::Silent } else { hand_over() };
+    if answer == Answer::Taken {
+        return Ok(());
+    }
     // The persisted language override applies at THIS launch boundary —
     // upstream's `AppleLanguages` next-launch semantics: select before any
     // fl! string resolves, never again (the settings window writes the
@@ -35,5 +42,9 @@ fn main() -> cosmic::iced::Result {
         app::windows::welcome::ACTIONS_WIDTH + app::windows::welcome::RECENTS_WIDTH,
         app::windows::welcome::WINDOW_HEIGHT,
     ));
-    cosmic_app::run::<app::app::CadStudio>(settings, ())
+    match answer {
+        // the name on the bus stays with the copy that does not answer
+        Answer::Silent => cosmic_app::run::<app::app::CadStudio>(settings, Flags),
+        _ => cosmic_app::run_single_instance::<app::app::CadStudio>(settings, Flags),
+    }
 }
