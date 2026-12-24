@@ -131,7 +131,8 @@ fn outline(target: &Target) -> Vec<[f64; 2]> {
         .strings("printable_area")
         .iter()
         .filter_map(|corner| {
-            let (x, y) = corner.split_once('x')?;
+            // some presets pad a corner with spaces
+            let (x, y) = corner.trim().split_once('x')?;
             Some([x.parse().ok()?, y.parse().ok()?])
         })
         .collect()

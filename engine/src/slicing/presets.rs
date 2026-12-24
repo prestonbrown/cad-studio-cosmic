@@ -414,9 +414,15 @@ impl PresetLibrary {
                 key: "printable_area",
             }
         })?;
-        printer
-            .settings
-            .insert("printable_area".to_string(), Value::from(corners));
+        // a project lists the corners, where a preset may join them into one
+        if matches!(
+            printer.settings.get("printable_area"),
+            Some(Value::String(_))
+        ) {
+            printer
+                .settings
+                .insert("printable_area".to_string(), Value::from(corners));
+        }
         // the model file names the plate the printer ships with and the
         // filaments it is set up with
         let model = printer

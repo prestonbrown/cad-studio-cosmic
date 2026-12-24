@@ -486,3 +486,37 @@ fn the_prime_tower_stays_inside_a_round_bed() {
         assert!(corner[0].hypot(corner[1]) < 150.0, "{corner:?} is outside");
     }
 }
+
+#[test]
+fn a_padded_bed_corner_does_not_move_the_prime_tower() {
+    let home = orca();
+    let spot = |home: &Home| {
+        let target = target(
+            &source(Slicer::OrcaSlicer, "Acme Ant 0.4 nozzle"),
+            &home.places(),
+        )
+        .unwrap();
+        // a part over the front left corner sends the tower to another
+        let plate = Plate {
+            name: "one".into(),
+            parts: vec![Part {
+                name: "part".into(),
+                positions: vec![[-100.0, -90.0, 0.0], [0.0, -90.0, 0.0], [-100.0, 0.0, 5.0]],
+                triangle_colors: vec![TriangleColor::None],
+            }],
+        };
+        let project = write_project(&[plate], &target).unwrap();
+        let settings: Value =
+            serde_json::from_str(&entry(&project, "Metadata/project_settings.config")).unwrap();
+        settings["wipe_tower_x"][0].clone()
+    };
+    let tidy = spot(&home);
+    home.printer(
+        "OrcaSlicer",
+        "Acme",
+        "Acme Ant",
+        "0.4",
+        json!({"printable_area": ["0x0", "200x0", "200x180", "0x180 "]}),
+    );
+    assert_eq!(spot(&home), tidy);
+}
