@@ -209,12 +209,14 @@ Double-click a part's name to show it alone.
 The Plate view reads these files in `output/`:
 
 - `plate.3mf`, then `plate-2.3mf`, `plate-3.3mf` and so on: one plate each.
-- Any other 3MF saved as a project by Bambu Studio or OrcaSlicer, with all its plates.
+- Any other 3MF saved as a project by Bambu Studio or OrcaSlicer, with all its plates. A project saved
+  under a numbered name counts as one of these, and is not joined with the plates.
 
 When there is more than one plate, the Parts card shows a list of plates under the three views. When there is
 more than one file, a second list chooses the file; the numbered plates count as one. The app starts with the
 first plate of the first slicer project, or with `plate.3mf` when there is none. A slicer project's plates are
-drawn on the bed it was saved for. A large project takes a moment to appear.
+drawn on the bed it was saved for. A large project takes a moment to appear. Colors painted on whole
+triangles in the slicer show; finer painting shows in the part's own color.
 
 Under the lists, the card names what would keep the plate in view from printing as drawn:
 
