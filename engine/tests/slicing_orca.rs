@@ -5,7 +5,7 @@
 
 use engine::parsing::slicer::{Plate, parse_slicer_project};
 use engine::parsing::{Part, TriangleColor};
-use engine::printers::{Places, Slicer, installed, target};
+use engine::printers::{Places, PrinterSource, Slicer, installed, target};
 use engine::slicing::presets::{PresetLibrary, Target, VendorDir};
 use engine::slicing::write::write_project;
 use std::collections::BTreeSet;
@@ -57,7 +57,7 @@ fn stock() -> PresetLibrary {
     .map(String::from)
     .to_vec();
     PresetLibrary::load(
-        engine::printers::Slicer::OrcaSlicer,
+        Slicer::OrcaSlicer,
         &[VendorDir {
             dir: &dir,
             only: Some(&wanted),
@@ -246,9 +246,9 @@ fn laid(gcode: &str) -> Laid {
                 let moves = word('X').is_some() || word('Y').is_some();
                 if extrudes && moves && layers {
                     for point in [from, at] {
-                        for axis in 0..2 {
-                            laid.low[axis] = laid.low[axis].min(point[axis]);
-                            laid.high[axis] = laid.high[axis].max(point[axis]);
+                        for (axis, value) in point.into_iter().enumerate() {
+                            laid.low[axis] = laid.low[axis].min(value);
+                            laid.high[axis] = laid.high[axis].max(value);
                         }
                     }
                     if object {

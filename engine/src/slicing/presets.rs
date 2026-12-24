@@ -267,8 +267,7 @@ impl PresetLibrary {
         let mut vendors: Vec<Vendor> = Vec::new();
         for VendorDir { dir, only } in dirs {
             for name in vendor_names(dir) {
-                let wanted =
-                    only.is_none_or(|only| name == LIBRARY || only.iter().any(|v| *v == name));
+                let wanted = only.is_none_or(|only| name == LIBRARY || only.contains(&name));
                 if wanted
                     && vendors.iter().all(|vendor| vendor.name != name)
                     && let Some(vendor) = read_vendor(dir, &name)
