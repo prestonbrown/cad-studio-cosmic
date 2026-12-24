@@ -169,6 +169,14 @@ pub struct Settings {
     pub measurement_unit: MeasurementUnit,
     pub printer_type: PrinterType,
     pub printer_model: Option<String>,
+    /// The printer of every project without one of its own. `printer_model`
+    /// holds its name, or a name typed by hand, which leaves this empty.
+    #[serde(deserialize_with = "crate::project::printer::readable")]
+    pub default_printer: Option<Printer>,
+    /// The filament type of a project that names none; `None` leaves it to
+    /// the printer.
+    #[serde(deserialize_with = "crate::project::printer::lenient")]
+    pub filament_type: Option<String>,
     /// The printer last chosen for a project, which new projects start with.
     #[serde(deserialize_with = "crate::project::printer::readable")]
     pub last_printer: Option<Printer>,
@@ -213,6 +221,8 @@ impl Default for Settings {
             measurement_unit: MeasurementUnit::Millimeters,
             printer_type: PrinterType::Fdm,
             printer_model: None,
+            default_printer: None,
+            filament_type: None,
             last_printer: None,
             printer_slots: BTreeMap::new(),
             slicer: None,

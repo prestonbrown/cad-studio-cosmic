@@ -435,7 +435,7 @@ fn every_own_printer_of_the_user_slices() {
         {
             continue;
         }
-        let target = match target(&printer.source, &places) {
+        let target = match target(&printer.source, &places, &Default::default()) {
             Ok(target) => target,
             Err(error) => {
                 failures.push(format!("{}: {error}", printer.name));

@@ -14,6 +14,7 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 
 use crate::parsing::slicer::bed_outline;
+use crate::project::materials::Materials;
 use crate::slicing::presets::{
     PresetError, PresetLibrary, Target, VendorDir, copy_profiles, profile_dirs, system_profile_dirs,
 };
@@ -302,9 +303,15 @@ pub fn find(places: &Places) -> Found {
 
 /// Everything a project for the printer of `source` says about how to print
 /// it. Reads the disk, so call it off the UI thread.
-pub fn target(source: &PrinterSource, places: &Places) -> Result<Target, PresetError> {
+pub fn target(
+    source: &PrinterSource,
+    places: &Places,
+    materials: &Materials,
+) -> Result<Target, PresetError> {
     match source {
         PrinterSource::Manual => Err(PresetError::Manual),
-        PrinterSource::Preset { slicer, preset } => library(*slicer, places).0.target(preset),
+        PrinterSource::Preset { slicer, preset } => {
+            library(*slicer, places).0.target_in(preset, materials)
+        }
     }
 }

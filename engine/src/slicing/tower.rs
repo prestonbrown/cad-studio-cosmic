@@ -395,6 +395,8 @@ mod tests {
             printer: preset(printer),
             process: preset(process),
             filament: preset(json!({})),
+            filaments: Default::default(),
+            missing: Vec::new(),
             bed: [200.0; 2],
             origin: [0.0; 2],
             reach: [[0.0; 2], [200.0; 2]],

@@ -1,6 +1,7 @@
 //! Installed slicer presets, over small preset trees built here.
 
 use engine::printers::Slicer;
+use engine::project::materials::Materials;
 use engine::slicing::presets::{
     PresetError, PresetLibrary, VendorDir, copy_profiles, profile_dirs,
 };
@@ -557,4 +558,65 @@ fn a_vendor_that_cannot_be_read_is_told_from_one_that_is_not_there() {
         PresetError::Unreadable { vendors } => assert_eq!(vendors, ["Cut", "Later"]),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn a_filament_type_asked_for_finds_the_preset_that_fits_the_printer() {
+    let (_dir, library) = library(|at| {
+        put(
+            at,
+            "machine",
+            json!({"type": "machine", "name": "P 0.4 nozzle", "instantiation": "true",
+                   "printer_model": "P", "printable_area": ["0x0", "100x100"],
+                   "default_print_profile": "fine", "default_filament_profile": ["Basic PLA"]}),
+        );
+        put(
+            at,
+            "machine",
+            json!({"type": "machine_model", "name": "P", "default_materials": "Basic PLA;Zed PETG"}),
+        );
+        put(at, "process", json!({"name": "fine"}));
+        for (name, kind, printer) in [
+            ("Basic PLA", "PLA", "P 0.4 nozzle"),
+            ("Another PETG", "PETG", "P 0.4 nozzle"),
+            ("Generic PETG", "PETG", "P 0.4 nozzle"),
+            ("Zed PETG", "PETG", "P 0.4 nozzle"),
+            ("Another TPU", "TPU", "P 0.4 nozzle"),
+            ("Generic TPU", "TPU", "P 0.4 nozzle"),
+            ("Generic ABS", "ABS", "Q 0.4 nozzle"),
+        ] {
+            put(
+                at,
+                "filament",
+                json!({"name": name, "filament_type": [kind], "compatible_printers": [printer]}),
+            );
+        }
+    });
+    let target = |default: Option<&str>, colors: &[&str]| {
+        let materials = Materials {
+            default: default.map(String::from),
+            colors: (0u8..)
+                .zip(colors)
+                .map(|(at, kind)| ([at; 3], kind.to_string()))
+                .collect(),
+        };
+        let target = library.target_in("P 0.4 nozzle", &materials).unwrap();
+        let of = |at| target.filaments.get(&[at; 3]).map(|one| one.name.clone());
+        (target.filament.name.clone(), of(0), of(1), target.missing)
+    };
+    let some = |name: &str| Some(name.to_string());
+    assert_eq!(target(None, &[]), ("Basic PLA".into(), None, None, vec![]));
+    assert_eq!(
+        target(Some("petg"), &["TPU", "PLA"]),
+        (
+            "Zed PETG".into(),
+            some("Generic TPU"),
+            some("Basic PLA"),
+            vec![]
+        )
+    );
+    assert_eq!(
+        target(Some("ABS"), &["ABS"]),
+        ("Basic PLA".into(), None, None, vec!["ABS".into()])
+    );
 }

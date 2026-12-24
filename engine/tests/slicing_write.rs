@@ -45,6 +45,8 @@ fn target() -> Target {
                        "filament_contact_safe": "1"}),
             )
         },
+        filaments: Default::default(),
+        missing: Vec::new(),
         bed: [200.0, 100.0],
         origin: [0.0, 0.0],
         reach: [[0.0, 0.0], [200.0, 100.0]],
@@ -1027,4 +1029,33 @@ fn room_for_the_slicers_estimate_is_taken_before_a_part() {
         (144.0..150.0).contains(&x) && (30.0..=36.0).contains(&y),
         "{x} {y}"
     );
+}
+
+#[test]
+fn each_color_prints_in_its_own_filament() {
+    let mut target = target();
+    let petg = Preset {
+        filament_id: Some("GF2".into()),
+        ..preset(
+            "PETG",
+            json!({"filament_extruder_variant": ["Standard"], "nozzle_temperature": ["250"],
+                   "filament_type": ["PETG"], "chamber_temperature": ["50"]}),
+        )
+    };
+    target.filaments.insert([0, 0, 255], petg);
+    let plates = [plate(
+        "",
+        vec![
+            part("a", [0.0; 3], &[RED]),
+            part("b", [20.0, 0.0, 0.0], &[Some([0, 0, 255])]),
+        ],
+    )];
+    let settings = settings(&write_project(&plates, &target).unwrap());
+    assert_eq!(settings["filament_settings_id"], json!(["PLA", "PETG"]));
+    assert_eq!(settings["filament_ids"], json!(["GF1", "GF2"]));
+    assert_eq!(settings["filament_type"], json!(["PLA", "PETG"]));
+    assert_eq!(settings["nozzle_temperature"], json!(["220", "230", "250"]));
+    assert_eq!(settings["filament_self_index"], json!(["1", "1", "2"]));
+    // a value for one alone would be read as the other's
+    assert_eq!(settings.get("chamber_temperature"), None);
 }

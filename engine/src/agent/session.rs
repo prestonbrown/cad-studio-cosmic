@@ -89,6 +89,7 @@ use crate::parsing::threemf::parse_3mf;
 use crate::processes::{Line, RunningProcess, spawn_streaming, tool_environment};
 use crate::project::folder;
 use crate::project::manifest::Manifest;
+use crate::project::materials;
 use crate::project::outputs::MissingCtx;
 use crate::project::printer;
 use crate::project::store::{
@@ -850,13 +851,16 @@ fn printer_news(root: &Path, settings: &Settings, metadata: &ProjectMetadata) ->
             "no longer has a"
         };
         let mut news = format!("the project {has} printer of its own.");
-        if let Some(model) = &settings.printer_model {
+        if let Some(model) = settings.default_briefing() {
             news.push_str(&format!(
                 " The default printer is {model}: design for it from here on."
             ));
         }
         if !now.is_empty() {
-            news.push_str(&format!(" Some plates have one: {now}. {OWN_PLATES}"));
+            news.push_str(&format!(" The user has set: {now}."));
+        }
+        if !printer::plates_briefing(root, metadata).is_empty() {
+            news.push_str(&format!(" {OWN_PLATES}"));
         }
         news.push('\n');
         news.push_str(settings.printer_type.prompt_guidelines());
@@ -880,8 +884,14 @@ const OWN_PLATES: &str = "Lay out each plate with a printer of its own for that 
 /// The line a session is told about the project's printer as it is.
 fn told_now(root: &Path, metadata: &ProjectMetadata) -> String {
     let project = printer::of(metadata).map(|(printer, slots)| printer::briefing(printer, slots));
-    let plates = Some(printer::plates_briefing(root, metadata)).filter(|line| !line.is_empty());
-    let told: Vec<String> = project.into_iter().chain(plates).collect();
+    let told: Vec<String> = [
+        printer::plates_briefing(root, metadata),
+        materials::briefing(metadata),
+    ]
+    .into_iter()
+    .filter(|line| !line.is_empty())
+    .collect();
+    let told: Vec<String> = project.into_iter().chain(told).collect();
     told.join("; ")
 }
 
@@ -1069,10 +1079,13 @@ fn prompt_ctx(root: &Path, settings: &Settings) -> PromptCtx {
         units: settings.measurement_unit.prompt_name().to_string(),
         printer: match made_for {
             Some((printer, slots)) => printer::briefing(printer, slots),
-            None => (settings.printer_model.clone()).unwrap_or_else(|| "not specified".to_string()),
+            None => (settings.default_briefing()).unwrap_or_else(|| "not specified".to_string()),
         } + &match printer::plates_briefing(root, &metadata) {
             plates if plates.is_empty() => plates,
             plates => format!("; {plates}. {OWN_PLATES}"),
+        } + &match materials::briefing(&metadata) {
+            own if own.is_empty() => own,
+            own => format!("; {own}"),
         },
         guidelines: made_for
             .map_or(settings.printer_type, |(_, slots)| {

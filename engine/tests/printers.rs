@@ -298,7 +298,7 @@ fn the_process_and_filament_are_the_printers_defaults_or_the_first_that_list_it(
     let printer = source(Slicer::OrcaSlicer, "Zed's printer");
     let chosen = |target: Target| (target.process.name, target.filament.name);
     assert_eq!(
-        chosen(target(&printer, &places).unwrap()),
+        chosen(target(&printer, &places, &Default::default()).unwrap()),
         ("Fine @Acme".into(), "PLA @Acme".into())
     );
 
@@ -324,7 +324,7 @@ fn the_process_and_filament_are_the_printers_defaults_or_the_first_that_list_it(
         json!({"name": "A PETG", "inherits": "PLA @Acme", "filament_type": ["PETG"]}),
     );
     assert_eq!(
-        chosen(target(&printer, &places).unwrap()),
+        chosen(target(&printer, &places, &Default::default()).unwrap()),
         ("My fine".into(), "PLA @Acme".into())
     );
 }
@@ -333,7 +333,7 @@ fn the_process_and_filament_are_the_printers_defaults_or_the_first_that_list_it(
 fn a_manual_printer_has_no_target() {
     let home = Home::new();
     assert!(matches!(
-        target(&PrinterSource::Manual, &home.places()),
+        target(&PrinterSource::Manual, &home.places(), &Default::default()),
         Err(PresetError::Manual)
     ));
 }
@@ -345,6 +345,7 @@ fn orcas_bed_type_is_the_presets_else_by_model() {
         target(
             &source(Slicer::OrcaSlicer, "Acme Ant 0.4 nozzle"),
             &home.places(),
+            &Default::default(),
         )
         .unwrap()
         .bed_type
@@ -409,7 +410,12 @@ fn entry(bytes: &[u8], name: &str) -> String {
 #[test]
 fn an_orca_project_names_the_users_presets_and_no_way_to_reach_a_printer() {
     let home = orca();
-    let target = target(&source(Slicer::OrcaSlicer, "Zed's printer"), &home.places()).unwrap();
+    let target = target(
+        &source(Slicer::OrcaSlicer, "Zed's printer"),
+        &home.places(),
+        &Default::default(),
+    )
+    .unwrap();
     let project = write_project(&[triangle()], &target).unwrap();
 
     for (name, content) in entries(&project) {
@@ -457,6 +463,7 @@ fn a_former_name_is_not_written_as_a_setting() {
     let target = target(
         &source(Slicer::OrcaSlicer, "Acme Ant 0.4 nozzle"),
         &home.places(),
+        &Default::default(),
     )
     .unwrap();
     let project = write_project(&[triangle()], &target).unwrap();
@@ -482,6 +489,7 @@ fn the_prime_tower_stays_inside_a_round_bed() {
     let target = target(
         &source(Slicer::OrcaSlicer, "Acme Ant 0.4 nozzle"),
         &home.places(),
+        &Default::default(),
     )
     .unwrap();
     let project = write_project(&[triangle()], &target).unwrap();
@@ -502,6 +510,7 @@ fn a_padded_bed_corner_does_not_move_the_prime_tower() {
         let target = target(
             &source(Slicer::OrcaSlicer, "Acme Ant 0.4 nozzle"),
             &home.places(),
+            &Default::default(),
         )
         .unwrap();
         // a part over the front left corner sends the tower to another
@@ -564,7 +573,10 @@ fn a_printer_is_found_in_the_copy_of_a_system_wide_install() {
         slicer: Slicer::BambuStudio,
         preset: "One 0.4 nozzle".into(),
     };
-    assert_eq!(target(&source, &places).unwrap().bed, [200.0, 180.0]);
+    assert_eq!(
+        target(&source, &places, &Default::default()).unwrap().bed,
+        [200.0, 180.0]
+    );
 }
 
 #[test]
@@ -620,7 +632,8 @@ fn a_look_for_printers_says_which_vendors_could_not_be_read() {
     assert!(matches!(
         target(
             &source(Slicer::OrcaSlicer, "Later One 0.4 nozzle"),
-            &home.places()
+            &home.places(),
+            &Default::default()
         ),
         Err(PresetError::Unreadable { .. })
     ));
@@ -635,6 +648,7 @@ fn an_orca_project_names_the_printers_extruder_variants() {
         let target = target(
             &source(Slicer::OrcaSlicer, "Acme Ant 0.4 nozzle"),
             &home.places(),
+            &Default::default(),
         )
         .unwrap();
         let project = write_project(&[triangle()], &target).unwrap();

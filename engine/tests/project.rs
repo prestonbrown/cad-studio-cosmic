@@ -27,6 +27,7 @@ fn metadata_roundtrips_upstream_shape() {
         printer: None,
         filament_slots: None,
         plate_printers: Default::default(),
+        filament_types: Default::default(),
         opens_without_printer: false,
         printer_told: None,
     };

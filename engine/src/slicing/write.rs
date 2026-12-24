@@ -515,31 +515,41 @@ const ORCA_DEVICE_KEYS: [&str; 8] = [
     "filament_dev_drying_cooling_temperature",
 ];
 
-/// The presets merged, the filament's settings repeated once per slot (a
+/// The presets merged, each slot's filament settings one after the other (a
 /// setting with a value per extruder variant contributes them all each time),
 /// and what only a project says.
 fn project_settings(target: &Target, slots: &[[u8; 3]], towers: &[[f64; 2]]) -> Value {
     let count = slots.len();
     let mut settings: Map<String, Value> = target.printer.settings.clone();
     settings.extend(target.process.settings.clone());
-    let variants = target
-        .filament
-        .strings("filament_extruder_variant")
-        .len()
-        .max(1);
-    for (key, value) in &target.filament.settings {
-        let mut items = match value {
-            Value::Array(items) => items.clone(),
-            one => vec![one.clone()],
+    let filaments: Vec<&Preset> = slots
+        .iter()
+        .map(|color| target.filaments.get(color).unwrap_or(&target.filament))
+        .collect();
+    let variants = |filament: &Preset| {
+        let variants = filament.strings("filament_extruder_variant");
+        variants.len().max(1)
+    };
+    for key in filaments.iter().flat_map(|one| one.settings.keys()) {
+        // values are found by their place, so a setting not every filament
+        // has would give one of them another's; the slicer's own then holds
+        let Some(values) = (filaments.iter())
+            .map(|filament| Some((*filament, filament.settings.get(key)?)))
+            .collect::<Option<Vec<_>>>()
+        else {
+            continue;
         };
-        if target.slicer == Slicer::OrcaSlicer {
-            fit_to_slot(key, &mut items, variants);
-        }
-        let repeated = std::iter::repeat_n(&items, count)
-            .flatten()
-            .cloned()
-            .collect();
-        settings.insert(key.clone(), Value::Array(repeated));
+        let items = values.into_iter().flat_map(|(filament, value)| {
+            let mut items = match value {
+                Value::Array(items) => items.clone(),
+                one => vec![one.clone()],
+            };
+            if target.slicer == Slicer::OrcaSlicer {
+                fit_to_slot(key, &mut items, variants(filament));
+            }
+            items
+        });
+        settings.insert(key.clone(), Value::Array(items.collect()));
     }
 
     let nozzles = target.printer.strings("nozzle_diameter").len().max(1);
@@ -550,12 +560,11 @@ fn project_settings(target: &Target, slots: &[[u8; 3]], towers: &[[f64; 2]]) -> 
     let each = |value: &str, times: usize| Value::from(vec![value; times]);
     let tower = |axis: usize| Value::from_iter(towers.iter().map(|spot| spot[axis].to_string()));
     let printer = &target.printer.name;
-    let filament_id = target.filament.filament_id.as_deref().unwrap_or_default();
     // For the slicer to choose a user's own preset again: the preset it is
     // built on and what it changes there. One entry for the process, one per
     // filament and one for the printer, empty for a vendor's preset.
     let chosen: Vec<&Preset> = std::iter::once(&target.process)
-        .chain(std::iter::repeat_n(&target.filament, count))
+        .chain(filaments.iter().copied())
         .chain([&target.printer])
         .collect();
     let parents: Vec<&str> = chosen
@@ -593,8 +602,9 @@ fn project_settings(target: &Target, slots: &[[u8; 3]], towers: &[[f64; 2]]) -> 
             }
         })
         .collect();
-    let self_index: Vec<String> = (1..=count)
-        .flat_map(|slot| std::iter::repeat_n(slot.to_string(), variants))
+    let self_index: Vec<String> = (1..)
+        .zip(&filaments)
+        .flat_map(|(slot, filament)| std::iter::repeat_n(i32::to_string(&slot), variants(filament)))
         .collect();
 
     for (key, value) in [
@@ -614,8 +624,16 @@ fn project_settings(target: &Target, slots: &[[u8; 3]], towers: &[[f64; 2]]) -> 
                 std::iter::once(printer.as_str()).chain(target.printer.inherits.as_deref()),
             ),
         ),
-        ("filament_settings_id", each(&target.filament.name, count)),
-        ("filament_ids", each(filament_id, count)),
+        (
+            "filament_settings_id",
+            Value::from_iter(filaments.iter().map(|one| one.name.as_str())),
+        ),
+        (
+            "filament_ids",
+            Value::from_iter(
+                (filaments.iter()).map(|one| one.filament_id.as_deref().unwrap_or_default()),
+            ),
+        ),
         ("filament_self_index", Value::from(self_index)),
         ("filament_colour", Value::from(colors.clone())),
         ("filament_multi_colour", Value::from(colors)),

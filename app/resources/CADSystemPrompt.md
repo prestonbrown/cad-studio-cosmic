@@ -246,7 +246,13 @@ writes, titles
 in the user's language, e.g. {"file": "schematic-2.svg", "title": "Lid"}),
 plates (only with several plates: list of {file, title} for every plate file, a
 short title in the user's language, e.g. {"file": "plate-2.3mf", "title":
-"Lid and poles"}) and
+"Lid and poles"}),
+filaments (list of {"type": "PETG", "color": "#RRGGBB"}: the filament type each
+color prints in, such as PLA, PETG, TPU, ABS or ASA, chosen for how the object is
+used and for what the user says; leave out `color` for every color not listed.
+The app chooses the slicer's filaments by it, one type per color, so give parts
+of different types different colors. The user's own choice, if given with the
+printer below, comes first) and
 bed ([width, depth] of the printer's bed in mm when you know it, else omit).
 
 UNITS

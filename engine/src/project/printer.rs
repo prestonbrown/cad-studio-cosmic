@@ -174,6 +174,28 @@ impl Settings {
         slots_or_default(self.printer_slots.get(&key(printer)).copied(), printer)
     }
 
+    /// Make `printer` the one of every project without its own.
+    pub fn set_default_printer(&mut self, printer: Option<(&Printer, u8)>) {
+        self.printer_model = printer.map(|(printer, _)| printer.name.clone());
+        self.default_printer = printer.map(|(printer, _)| printer.clone());
+        if let Some((printer, slots)) = printer {
+            self.printer_slots.insert(key(printer), slots);
+        }
+    }
+
+    /// The printer of every project without its own, with its filaments.
+    pub fn default_printer(&self) -> Option<(&Printer, u8)> {
+        let printer = self.default_printer.as_ref()?;
+        Some((printer, self.slots_for(printer)))
+    }
+
+    /// What the design agent is told about the default printer.
+    pub fn default_briefing(&self) -> Option<String> {
+        self.default_printer()
+            .map(|(printer, slots)| briefing(printer, slots))
+            .or_else(|| self.printer_model.clone())
+    }
+
     /// Keep the printer chosen and its filaments for new projects.
     pub fn remember_printer(&mut self, printer: &Printer, slots: u8) {
         self.printer_slots.insert(key(printer), slots);

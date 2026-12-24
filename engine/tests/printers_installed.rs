@@ -58,7 +58,7 @@ fn every_installed_printer_has_a_target() {
             "{} {:?}x{:?} nozzles {:?} {:?}",
             printer.name, printer.bed, printer.height, printer.nozzles, printer.filaments
         );
-        match target(&printer.source, &places) {
+        match target(&printer.source, &places, &Default::default()) {
             Ok(target) => println!(
                 "{line}\n    {:?} | {} | {} | {}",
                 target.slicer, target.process.name, target.filament.name, target.bed_type
@@ -121,7 +121,7 @@ fn every_slot_of_orca_gets_back_its_presets_values_on_every_installed_printer() 
     };
     let (mut passed, mut failed) = (0, Vec::new());
     for printer in installed(&places) {
-        let Ok(target) = target(&printer.source, &places) else {
+        let Ok(target) = target(&printer.source, &places, &Default::default()) else {
             continue;
         };
         // Bambu Studio shares the slots out by its own code, not this rule

@@ -140,6 +140,15 @@ pub struct ProjectMetadata {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub plate_printers: BTreeMap<String, PlatePrinter>,
+    /// The filament types the user set, by color as `#RRGGBB`, and for every
+    /// other color under an empty key ([`crate::project::materials`]).
+    #[serde(
+        default,
+        rename = "filamentTypes",
+        deserialize_with = "printer::lenient_or_default",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub filament_types: BTreeMap<String, String>,
     /// The user chose to open the project in the slicer without a printer.
     #[serde(
         default,
@@ -190,6 +199,7 @@ impl ProjectMetadata {
             printer: None,
             filament_slots: None,
             plate_printers: BTreeMap::new(),
+            filament_types: BTreeMap::new(),
             opens_without_printer: false,
             printer_told: None,
         }

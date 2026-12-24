@@ -12,7 +12,7 @@
 //! read, so it is in nothing this module gives out.
 
 use std::cmp::Ordering as Order;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,6 +23,7 @@ use super::opc;
 use crate::host::HostCommand;
 use crate::parsing::slicer::{BedOutline, bed_outline};
 use crate::printers::Slicer;
+use crate::project::materials::Materials;
 
 const VENDOR: &str = "BBL";
 /// The vendor whose filaments every other vendor's build on.
@@ -169,7 +170,12 @@ pub struct Target {
     pub slicer: Slicer,
     pub printer: Preset,
     pub process: Preset,
+    /// The filament of every color `filaments` does not name.
     pub filament: Preset,
+    /// The filaments of the colors that print in another.
+    pub filaments: BTreeMap<[u8; 3], Preset>,
+    /// The filament types asked for that no preset for the printer has.
+    pub missing: Vec<String>,
     /// Width and depth of the bed, in mm.
     pub bed: [f64; 2],
     /// The low corner of the printer's bed outline.
@@ -258,6 +264,12 @@ pub struct PresetLibrary {
     unreadable: BTreeSet<String>,
     /// The user's own, indexed by [`Kind`].
     user: [Files; 3],
+}
+
+fn same_type(filament: &Preset, kind: &str) -> bool {
+    filament
+        .first("filament_type")
+        .is_ok_and(|of| of.eq_ignore_ascii_case(kind.trim()))
 }
 
 impl PresetLibrary {
@@ -435,16 +447,26 @@ impl PresetLibrary {
     /// not there, the first compatible by `compatible_printers`: the user's
     /// own that list the printer, then its vendor's, by name.
     pub fn target(&self, printer: &str) -> Result<Target, PresetError> {
-        self.target_of_read(printer).map_err(|error| match error {
-            // what is not there may be in what could not be read
-            PresetError::Missing { .. } if !self.unreadable.is_empty() => PresetError::Unreadable {
-                vendors: self.unreadable.iter().cloned().collect(),
-            },
-            other => other,
-        })
+        self.target_in(printer, &Materials::default())
     }
 
-    fn target_of_read(&self, printer: &str) -> Result<Target, PresetError> {
+    /// [`Self::target`] with filaments of the types `materials` asks for. A
+    /// type without a preset for the printer prints in its default filament,
+    /// and is among the [`Target::missing`].
+    pub fn target_in(&self, printer: &str, materials: &Materials) -> Result<Target, PresetError> {
+        self.target_of_read(printer, materials)
+            .map_err(|error| match error {
+                // what is not there may be in what could not be read
+                PresetError::Missing { .. } if !self.unreadable.is_empty() => {
+                    PresetError::Unreadable {
+                        vendors: self.unreadable.iter().cloned().collect(),
+                    }
+                }
+                other => other,
+            })
+    }
+
+    fn target_of_read(&self, printer: &str, materials: &Materials) -> Result<Target, PresetError> {
         let vendor = self.merged(Kind::Machine, printer)?.vendor;
         let mut printer = self.machine(printer)?;
         let process = self.default_process(&printer, vendor)?;
@@ -473,7 +495,25 @@ impl PresetLibrary {
             .strings("printer_model")
             .first()
             .and_then(|model| self.model(model, vendor));
-        let filament = self.default_filament(&printer, vendor, model)?;
+        let mut filament = self.default_filament(&printer, vendor, model)?;
+        let mut missing = Vec::new();
+        let mut of_type = |kind: &String, filament: &Preset| {
+            if same_type(filament, kind) {
+                return Some(filament.clone());
+            }
+            let found = self.filament_of_type(kind, &printer, vendor, model);
+            if found.is_none() && !missing.contains(kind) {
+                missing.push(kind.clone());
+            }
+            found
+        };
+        if let Some(found) = (materials.default.as_ref()).and_then(|kind| of_type(kind, &filament))
+        {
+            filament = found;
+        }
+        let filaments = (materials.colors.iter())
+            .filter_map(|(color, kind)| Some((*color, of_type(kind, &filament)?)))
+            .collect();
         let bed_type = self.bed_type(&printer, model);
         let reach = reach(&printer, bed);
         Ok(Target {
@@ -482,6 +522,8 @@ impl PresetLibrary {
             printer,
             process,
             filament,
+            filaments,
+            missing,
             bed: bed.size,
             origin: bed.origin,
             bed_type,
@@ -646,6 +688,46 @@ impl PresetLibrary {
                 .next()
                 .or_else(|| self.compatible(Kind::Filament, printer, vendor, |_| true))
                 .ok_or(failed)
+        })
+    }
+
+    /// The filament of type `kind` for the printer: the first of the user's
+    /// own, one its model is set up with, the generic one, any.
+    fn filament_of_type(
+        &self,
+        kind: &str,
+        printer: &Preset,
+        vendor: Option<usize>,
+        model: Option<&Map<String, Value>>,
+    ) -> Option<Preset> {
+        let listed: Vec<&str> = model
+            .and_then(|model| text(model, "default_materials"))
+            .into_iter()
+            .flat_map(|list| list.split(';'))
+            .collect();
+        let rank = |choice: &Choice| {
+            if choice.own {
+                0
+            } else if listed.contains(&choice.name.as_str()) {
+                1
+            } else if choice.name.contains("Generic") {
+                2
+            } else {
+                3
+            }
+        };
+        let names = printer_names(&printer.name, printer.inherits.as_deref());
+        let mut choices: Vec<Choice> = (self.choices(Kind::Filament).into_iter())
+            .filter(|choice| {
+                choice.filament_type.eq_ignore_ascii_case(kind.trim())
+                    && self.of_printer(choice, vendor)
+                    && (choice.lists(&names) || choice.compatible.is_empty() && !choice.conditional)
+            })
+            .collect();
+        choices.sort_by_key(rank);
+        choices.into_iter().find_map(|choice| {
+            self.flatten_near(Kind::Filament, &choice.name, choice.vendor)
+                .ok()
         })
     }
 

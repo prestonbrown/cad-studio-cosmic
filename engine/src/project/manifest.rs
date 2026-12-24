@@ -32,6 +32,14 @@ pub struct PartRef {
     pub color: Option<String>,
 }
 
+/// The filament type the design calls for, in one color or in every other.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilamentChoice {
+    pub color: Option<String>,
+    #[serde(rename = "type")]
+    pub kind: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
 pub struct Manifest {
     pub name: Option<String>,
@@ -42,6 +50,7 @@ pub struct Manifest {
     pub bed: Option<[f64; 2]>,
     pub parts: Vec<PartRef>,
     pub plates: Vec<PlateTitle>,
+    pub filaments: Vec<FilamentChoice>,
 }
 
 impl<'de> Deserialize<'de> for Manifest {
@@ -116,6 +125,19 @@ impl<'de> Deserialize<'de> for Manifest {
                     .collect()
             })
             .unwrap_or_default();
+        let filaments = obj
+            .get("filaments")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|e| {
+                let kind = e.get("type")?.as_str()?.trim();
+                (!kind.is_empty()).then(|| FilamentChoice {
+                    color: e.get("color").and_then(|v| v.as_str()).map(String::from),
+                    kind: kind.to_string(),
+                })
+            })
+            .collect();
         let bounding_box = obj.get("bounding_box").and_then(|e| {
             Some(BBox {
                 x: e.get("x").and_then(|v| v.as_f64())?,
@@ -132,6 +154,7 @@ impl<'de> Deserialize<'de> for Manifest {
             bed,
             parts,
             plates,
+            filaments,
         })
     }
 }

@@ -8,6 +8,7 @@
 pub mod folder;
 pub mod layout;
 pub mod manifest;
+pub mod materials;
 pub mod outputs;
 pub mod parameters;
 pub mod plates;
