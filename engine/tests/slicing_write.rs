@@ -972,18 +972,59 @@ fn a_tower_is_found_room_anywhere_on_the_bed() {
 /// Room with nothing to spare is taken before the tower goes onto a part.
 #[test]
 fn a_tower_takes_room_that_just_fits_it() {
-    // a 40 x 9.4 mm tower and a hole of 40.5 x 9.6 mm, off the search's grid
+    // a 40 x 10.4 mm tower and a hole of 40.5 x 10.6 mm, off the search's grid
     let parts = slabs(&[
         [0.0, 150.0, 0.0, 100.0],
         [190.5, 200.0, 0.0, 100.0],
         [150.0, 190.5, 0.0, 40.2],
-        [150.0, 190.5, 49.8, 100.0],
+        [150.0, 190.5, 50.8, 100.0],
     ]);
     let process = json!({"prime_tower_width": "40", "prime_tower_brim_width": "0",
                          "wipe_tower_wall_type": "rectangle"});
     let [x, y] = tower_at(parts, json!({}), process);
     assert!(
-        (150.0..=150.5).contains(&x) && (40.2..=40.4).contains(&y),
+        (150.0..=150.5).contains(&x) && (40.2..=40.6).contains(&y),
+        "{x} {y}"
+    );
+}
+
+/// Bambu Studio shares a project's lists out by its own code, so its filament
+/// settings are written as the preset holds them.
+#[test]
+fn bambu_studios_filament_lists_are_left_uncut() {
+    let mut target = orca_target(2, 1);
+    target.slicer = Slicer::BambuStudio;
+    let plates = [plate("", vec![part("a", [0.0; 3], &[RED, BLUE])])];
+    let project = settings(&write_project(&plates, &target).unwrap());
+    for (key, value) in [
+        ("filament_cost", json!(["20", "30", "20", "30"])),
+        ("fan_max_speed", json!(["25", "25"])),
+        ("filament_flow_ratio", json!(["1", "2", "3", "1", "2", "3"])),
+    ] {
+        assert_eq!(project[key], value, "{key}");
+    }
+}
+
+/// The plan of OrcaSlicer's own generator is larger than the slicer's estimate.
+/// Where only the smaller has room, the tower goes there and not onto a part.
+#[test]
+fn room_for_the_slicers_estimate_is_taken_before_a_part() {
+    // a hole of 46 x 46 mm: the estimate's tower is 41 wide, the plan 53
+    let mut parts = slabs(&[
+        [0.0, 144.0, 0.0, 100.0],
+        [190.0, 200.0, 0.0, 100.0],
+        [144.0, 190.0, 0.0, 30.0],
+        [144.0, 190.0, 76.0, 100.0],
+    ]);
+    // three colors, for the plan to outgrow the estimate
+    parts[2].triangle_colors = vec![GRAY];
+    let [x, y] = tower_at(
+        parts,
+        json!({"wipe_tower_type": "type2"}),
+        json!({"prime_tower_brim_width": "0"}),
+    );
+    assert!(
+        (144.0..150.0).contains(&x) && (30.0..=36.0).contains(&y),
         "{x} {y}"
     );
 }
