@@ -648,7 +648,7 @@ fn a_part_over_a_corner_of_a_centered_bed_moves_the_tower() {
 #[test]
 fn the_colors_a_project_takes_are_counted_as_they_are_written() {
     // a color only a triangle without area has is on no plate
-    let mut lost = part("b", [0.0; 3], &[None, BLUE]);
+    let mut lost = part("b", [0.0; 3], &[None, Some([1, 2, 3])]);
     lost.positions[3] = lost.positions[4];
     let plates = [
         plate("", vec![part("a", [0.0; 3], &[RED, BLUE]), lost.clone()]),
@@ -656,6 +656,7 @@ fn the_colors_a_project_takes_are_counted_as_they_are_written() {
     ];
     let need = color_need(&plates);
     assert_eq!(need.plates, [3, 1]);
+    assert_eq!(need.total, 4);
     assert_eq!(need.total, slot_colors(&plates).len());
     let listed = settings(&write_project(&plates, &target()).unwrap());
     assert_eq!(
@@ -797,7 +798,7 @@ fn the_tower_keeps_a_margin_from_the_beds_edge() {
     let at = tower_at(
         three_colors(),
         json!({"printable_area":
-               ["32x0", "200x0", "200x100", "0x100", "0x32"]}),
+               ["29x0", "200x0", "200x100", "0x100", "0x29"]}),
         json!({}),
     );
     assert_eq!(at, [25.0, 42.0]);
