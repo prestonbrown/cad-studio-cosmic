@@ -134,9 +134,8 @@ fn scene(triangles: usize) -> PartScene {
     PartScene::from_parts(std::slice::from_ref(&part), NEUTRAL)
 }
 
-/// Prepare and draw one frame into a target of `side` pixels, submit it, and
-/// return how many pixels it changed. `target` is allocated by the caller so
-/// that it exists before memory runs out.
+/// What frames draw into and are read back from, allocated before memory runs
+/// out.
 struct Screen {
     texture: wgpu::Texture,
     readback: wgpu::Buffer,
@@ -172,6 +171,7 @@ impl Screen {
         }
     }
 
+    /// Prepare, draw and submit one frame, and count the pixels it inked.
     fn draw(&self, gpu: &Gpu, pipeline: &mut MeshPipeline, scene: &PartScene, msaa: u32) -> usize {
         let camera = default_camera(scene, 1.0);
         let poses = vec![Some(glam::Mat4::IDENTITY.to_cols_array_2d()); scene.parts.len()];

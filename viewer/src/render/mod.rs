@@ -92,10 +92,9 @@ pub use scene::{ModelPrimitive, ModelScene, Themed};
 pub use shaders::{COLLISION_LINEAR, CUT_FACE_LINEAR, GHOST_ALPHA};
 
 pub use engine::parsing::Box3;
-use std::time::Instant;
 use wgpu::util::DeviceExt;
 
-use memory::{OutOfMemory, guarded};
+use memory::{Item, OutOfMemory, Resting, guarded};
 use pipelines::{Blit, Pipelines};
 use residency::{ResidentGhostPart, ResidentGrid, ResidentPart, ghost_identity, stage_overlay};
 use targets::Targets;
@@ -347,9 +346,8 @@ pub struct MeshPipeline {
     format: wgpu::TextureFormat,
     /// Present iff `sample_count > 1`.
     blit: Option<Blit>,
-    /// When allocations may be tried again after one failed; `None` while
-    /// everything fits.
-    retry_at: Option<Instant>,
+    /// What did not fit in graphics memory, and when to try it again.
+    resting: Resting,
     /// The last prepared frame lacks something the scene has.
     incomplete: bool,
     /// The frame mode last prepared (facts #44).
@@ -492,7 +490,7 @@ impl MeshPipeline {
             sample_count,
             format: target_format,
             blit,
-            retry_at: None,
+            resting: Resting::default(),
             incomplete: false,
             wireframe: false,
             upload_count: 0,
@@ -549,36 +547,32 @@ impl MeshPipeline {
     }
 
     /// Make the attachments match `size`, at `count` samples if they fit and
-    /// single-sample if not. `may_retry` allows another attempt at a count
-    /// that did not fit before. Returns whether the frame has what it asked
-    /// for.
-    fn fit_targets(
-        &mut self,
-        device: &wgpu::Device,
-        size: (u32, u32),
-        count: u32,
-        may_retry: bool,
-    ) -> bool {
+    /// single-sample if not. What failed a moment ago is not tried again yet.
+    fn fit_targets(&mut self, device: &wgpu::Device, size: (u32, u32), count: u32) {
         let sized = self.targets.is_some() && self.size == size;
         if sized && self.sample_count == count {
-            return true;
+            return;
         }
-        if may_retry {
-            if !sized {
-                self.targets = None;
-            }
+        if !sized {
+            self.targets = None;
+        }
+        if count > 1 && self.resting.may_try(Item::Antialiasing) {
             if self.rebuild_targets(device, size, count).is_ok() {
-                return true;
+                return;
             }
+            self.resting.failed(Item::Antialiasing);
         }
-        if self.targets.is_some() && self.size == size && self.sample_count == 1 {
-            return false;
+        if self.targets.is_some() && self.sample_count == 1 {
+            return;
         }
         self.targets = None;
-        // the dropped attachments return their memory on a poll
-        let _ = device.poll(wgpu::PollType::Poll);
-        let _ = self.rebuild_targets(device, size, 1);
-        false
+        if self.resting.may_try(Item::Targets(size)) {
+            // the dropped attachments return their memory on a poll
+            let _ = device.poll(wgpu::PollType::Poll);
+            if self.rebuild_targets(device, size, 1).is_err() {
+                self.resting.failed(Item::Targets(size));
+            }
+        }
     }
 
     /// Per-frame upload: camera uniform, depth-texture resize to the
@@ -626,8 +620,8 @@ impl MeshPipeline {
             frame.appearances.len(),
             scene.parts.len()
         );
-        let may_retry = self.retry_at.is_none_or(|at| Instant::now() >= at);
-        let mut fits = self.fit_targets(device, size, options.msaa, may_retry);
+        self.resting.start_frame();
+        self.fit_targets(device, size, options.msaa);
         self.incomplete = self.targets.is_none();
         queue.write_buffer(
             &self.uniform_buf,
@@ -650,8 +644,12 @@ impl MeshPipeline {
                 continue;
             }
             *slot = None;
-            if may_retry {
+            let item = Item::Mesh(part.content_hash);
+            if self.resting.may_try(item) {
                 *slot = ResidentPart::upload(device, queue, &self.model_layout, part).ok();
+                if slot.is_none() {
+                    self.resting.failed(item);
+                }
             }
             if slot.is_some() {
                 self.alloc_count += 1;
@@ -717,7 +715,7 @@ impl MeshPipeline {
                 markers.map(|m| (m.content_hash, &m.vertices[..], "measure marker")),
             ),
         ] {
-            if stage_overlay(slot, device, queue, mesh, may_retry).is_err() {
+            if stage_overlay(slot, device, queue, mesh, &mut self.resting).is_err() {
                 self.incomplete = true;
             }
         }
@@ -732,12 +730,15 @@ impl MeshPipeline {
             self.ghost_identity = None;
             let uploaded = match ghost {
                 None => Ok(Vec::new()),
-                Some(_) if !may_retry => Err(OutOfMemory),
+                Some(ghost) if !self.resting.may_try(Item::Ghost(ghost_identity(ghost))) => {
+                    Err(OutOfMemory)
+                }
                 Some(ghost) => ghost
                     .parts
                     .iter()
                     .map(|part| ResidentGhostPart::upload(device, queue, part))
-                    .collect(),
+                    .collect::<Result<_, _>>()
+                    .inspect_err(|_| self.resting.failed(Item::Ghost(ghost_identity(ghost)))),
             };
             match uploaded {
                 Ok(residents) => {
@@ -747,24 +748,6 @@ impl MeshPipeline {
                 }
                 Err(OutOfMemory) => self.incomplete = true,
             }
-        }
-        fits &= !self.incomplete;
-        if fits {
-            if self.retry_at.take().is_some() {
-                memory::log(format_args!("graphics memory is available again"));
-            }
-        } else if may_retry {
-            if self.retry_at.is_none() {
-                memory::log(format_args!(
-                    "not enough graphics memory: {}",
-                    if self.incomplete {
-                        "the picture is incomplete"
-                    } else {
-                        "drawing without antialiasing"
-                    }
-                ));
-            }
-            self.retry_at = Some(Instant::now() + RETRY_AFTER);
         }
     }
 

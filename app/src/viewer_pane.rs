@@ -1048,7 +1048,7 @@ impl ViewerPane {
             .width(Length::Fill)
             .height(Length::Fill)
             .push(content);
-        if self.memory_short {
+        if self.memory_short && !self.scene.scene.parts.is_empty() {
             let notice = parts_overlay::view_notice(fl!("memoria-grafica-insufficiente"));
             stack = stack.push(bottom_center(container(notice).padding([60, 10])));
         }

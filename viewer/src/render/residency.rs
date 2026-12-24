@@ -3,7 +3,7 @@
 
 use std::hash::Hasher;
 
-use super::memory::{OutOfMemory, filled_buffer, guarded};
+use super::memory::{Item, OutOfMemory, Resting, filled_buffer, guarded};
 use super::{GpuPart, GridVertex, Model, PartScene};
 
 /// A part's GPU residency: its vertex buffer, draw count, and the content
@@ -112,14 +112,13 @@ pub(super) struct ResidentGrid {
 /// the content identity differs from what the slot holds; `None` drops
 /// the slot entirely. `label` names the buffer for debuggers.
 ///
-/// A mesh that does not fit leaves the slot empty; `may_allocate` false
-/// leaves it empty without trying.
+/// A mesh that does not fit leaves the slot empty and rests in `resting`.
 pub(super) fn stage_overlay(
     slot: &mut Option<ResidentGrid>,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     mesh: Option<(u64, &[GridVertex], &str)>,
-    may_allocate: bool,
+    resting: &mut Resting,
 ) -> Result<(), OutOfMemory> {
     let Some((content_hash, vertices, label)) = mesh else {
         *slot = None;
@@ -132,7 +131,8 @@ pub(super) fn stage_overlay(
         return Ok(());
     }
     *slot = None;
-    if !may_allocate {
+    let item = Item::Mesh(content_hash);
+    if !resting.may_try(item) {
         return Err(OutOfMemory);
     }
     *slot = Some(ResidentGrid {
@@ -143,7 +143,8 @@ pub(super) fn stage_overlay(
             &format!("{label} vertices"),
             bytemuck::cast_slice(vertices),
             wgpu::BufferUsages::VERTEX,
-        )?,
+        )
+        .inspect_err(|_| resting.failed(item))?,
         vertex_count: vertices.len() as u32,
     });
     Ok(())

@@ -4,15 +4,21 @@
 //! viewer allocates, and [`install_handler`] covers the allocations iced
 //! makes on the same device.
 
+use std::collections::HashMap;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// How long a failed allocation rests before the next attempt. Every attempt
-/// costs a driver round trip, too much to repeat on each frame.
+/// How often to draw again during a shortage, so that what did not fit is
+/// tried again.
 pub const RETRY_AFTER: Duration = Duration::from_secs(1);
+
+/// How long a failed allocation rests. Every attempt costs a driver round
+/// trip, too much to repeat on each frame. Shorter than [`RETRY_AFTER`], or
+/// every other redraw would come just too soon.
+const REST: Duration = Duration::from_millis(900);
 
 /// At most one uncaptured-error line in this time: a resource iced could not
 /// allocate raises follow-up errors on every frame that uses it.
@@ -21,6 +27,48 @@ const LOG_EVERY: Duration = Duration::from_secs(5);
 /// The graphics card had no room for an allocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct OutOfMemory;
+
+/// Something the viewer allocates as a whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Item {
+    /// The multisample attachments, at any size.
+    Antialiasing,
+    /// The single-sample attachments at a size.
+    Targets((u32, u32)),
+    /// A part or overlay, by content hash.
+    Mesh(u64),
+    /// The compare ghost, by scene identity.
+    Ghost(u64),
+}
+
+/// The items that did not fit, each until its next attempt. One item's
+/// failure never holds back another: several windows draw through one
+/// pipeline, and a small part fits where the multisample attachments do not.
+#[derive(Default)]
+pub(super) struct Resting {
+    until: HashMap<Item, Instant>,
+    last_log: Option<Instant>,
+}
+
+impl Resting {
+    pub(super) fn start_frame(&mut self) {
+        let now = Instant::now();
+        self.until.retain(|_, until| *until > now);
+    }
+
+    pub(super) fn may_try(&self, item: Item) -> bool {
+        !self.until.contains_key(&item)
+    }
+
+    pub(super) fn failed(&mut self, item: Item) {
+        let now = Instant::now();
+        self.until.insert(item, now + REST);
+        if self.last_log.is_none_or(|at| now - at >= LOG_EVERY) {
+            self.last_log = Some(now);
+            log(format_args!("not enough graphics memory for {item:?}"));
+        }
+    }
+}
 
 /// Run `make`, which creates GPU resources, and report whether they all fit.
 /// Validation errors that follow from a failed allocation are part of it;
@@ -109,16 +157,17 @@ impl std::fmt::Debug for ShortageSignal {
     }
 }
 
-pub(super) fn log(message: std::fmt::Arguments<'_>) {
+fn log(message: std::fmt::Arguments<'_>) {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0.0, |d| d.as_secs_f64());
     eprintln!("[{now:.3}] viewer: {message}");
 }
 
-/// Keep the app running when an allocation outside [`guarded`] fails: the
-/// frame that needed it is lost. Errors that follow from it are logged too.
-/// Any other error is a bug and panics, as wgpu does by default. So does the
+/// Keep the app running when an allocation outside [`guarded`] fails. iced
+/// keeps the unusable resource, so its window may stay blank until it is
+/// reopened, but the other windows and any running agent carry on. Errors
+/// that follow from the failure are logged too. Any other error is a bug and panics, as wgpu does by default. So does the
 /// loss of the device, which wgpu declares when its own upload buffers do not
 /// fit: nothing would ever draw again.
 pub fn install_handler(device: &wgpu::Device) {
@@ -146,7 +195,12 @@ fn uncaptured_handler() -> impl Fn(wgpu::Error) + Send + Sync + 'static {
             let cause = std::error::Error::source(&error)
                 .map(|source| format!(" ({source})"))
                 .unwrap_or_default();
-            log(format_args!("graphics memory ran out: {error}{cause}"));
+            let what = if matches!(error, wgpu::Error::OutOfMemory { .. }) {
+                "graphics memory ran out"
+            } else {
+                "error after graphics memory ran out"
+            };
+            log(format_args!("{what}: {error}{cause}"));
         }
     }
 }
@@ -154,9 +208,10 @@ fn uncaptured_handler() -> impl Fn(wgpu::Error) + Send + Sync + 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::test_support::golden_3mf_parts;
+    use crate::render::test_support::{cube_part, golden_3mf_parts};
     use crate::render::{
-        Frame, MeshPipeline, NEUTRAL, Options, PartAppearance, PartScene, default_camera, gpu,
+        Frame, MeshPipeline, ModelScene, NEUTRAL, Options, PartAppearance, PartScene,
+        default_camera, gpu,
     };
     use std::cell::Cell;
 
@@ -215,18 +270,17 @@ mod tests {
         assert_eq!(pipeline.sample_count, 1);
         assert!(!pipeline.is_incomplete());
         assert_eq!(pipeline.drawn_part_count_for_tests(), 2);
-        // too soon to try again, also at a new size
+        // too soon to try antialiasing again, also at a new size
         prepare(&mut pipeline, &scene, 80, 0);
         assert_eq!((pipeline.sample_count, pipeline.size), (1, (80, 80)));
         // a retry that fails keeps what is there
-        pipeline.retry_at = Some(Instant::now());
+        pipeline.resting = Resting::default();
         prepare(&mut pipeline, &scene, 80, 1);
         assert_eq!(pipeline.sample_count, 1);
         assert!(pipeline.targets.is_some());
-        pipeline.retry_at = Some(Instant::now());
+        pipeline.resting = Resting::default();
         prepare(&mut pipeline, &scene, 80, 0);
         assert_eq!(pipeline.sample_count, 4);
-        assert!(pipeline.retry_at.is_none());
     }
 
     #[test]
@@ -235,6 +289,52 @@ mod tests {
         prepare(&mut pipeline, &scene, 64, 2);
         assert!(pipeline.targets.is_none());
         assert!(pipeline.is_incomplete());
+        prepare(&mut pipeline, &scene, 64, 0);
+        assert!(pipeline.targets.is_none(), "too soon to try again");
+        prepare(&mut pipeline, &scene, 80, 0);
+        assert!(pipeline.targets.is_some(), "a new size is tried at once");
+    }
+
+    /// Two windows alternate on the one pipeline, one of them with a new
+    /// model, while antialiasing does not fit.
+    #[test]
+    fn lost_antialiasing_does_not_hold_back_a_model() {
+        let (mut pipeline, scene) = (pipeline(), golden());
+        let other = PartScene::from_parts(&[cube_part()], NEUTRAL);
+        prepare(&mut pipeline, &scene, 64, 1);
+        for _ in 0..2 {
+            prepare(&mut pipeline, &other, 64, 0);
+            assert_eq!(pipeline.drawn_part_count_for_tests(), 1);
+            assert!(!pipeline.is_incomplete());
+            prepare(&mut pipeline, &scene, 64, 0);
+            assert_eq!(pipeline.drawn_part_count_for_tests(), 2);
+            assert!(!pipeline.is_incomplete());
+        }
+    }
+
+    #[test]
+    fn a_drawn_frame_reports_its_shortage() {
+        use iced::widget::shader::{Primitive, Program, Viewport};
+        use iced::{Rectangle, Size, mouse};
+        let (device, queue) = gpu::device_queue();
+        let mut pipeline = pipeline();
+        let mut model = ModelScene::new(Arc::new(golden()));
+        let (sender, reports) = std::sync::mpsc::channel();
+        model.shortage = ShortageSignal::new(move |short| sender.send(short).unwrap());
+        let bounds = Rectangle::with_size(Size::new(64.0, 64.0));
+        let viewport = Viewport::with_physical_size(Size::new(64, 64), 1.0);
+        for failures in [1, 0] {
+            FAILURES.set(failures);
+            pipeline.resting = Resting::default();
+            Program::<()>::draw(&model, &(), mouse::Cursor::Unavailable, bounds).prepare(
+                &mut pipeline,
+                device,
+                queue,
+                &bounds,
+                &viewport,
+            );
+        }
+        assert_eq!(reports.try_iter().collect::<Vec<_>>(), [true, false]);
     }
 
     #[test]
@@ -246,7 +346,7 @@ mod tests {
         assert_eq!(pipeline.drawn_part_count_for_tests(), 1);
         prepare(&mut pipeline, &scene, 64, 0);
         assert!(pipeline.is_incomplete(), "too soon to try again");
-        pipeline.retry_at = Some(Instant::now());
+        pipeline.resting = Resting::default();
         prepare(&mut pipeline, &scene, 64, 0);
         assert!(!pipeline.is_incomplete());
         assert_eq!(pipeline.drawn_part_count_for_tests(), 2);
