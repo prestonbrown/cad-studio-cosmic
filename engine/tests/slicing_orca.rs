@@ -53,6 +53,7 @@ fn stock() -> PresetLibrary {
         "Flashforge",
         "Prusa",
         "FLSun",
+        "Sovol",
     ]
     .map(String::from)
     .to_vec();
@@ -92,9 +93,6 @@ fn cube(x: f32, color: TriangleColor) -> Part {
         triangle_colors: vec![color; 12],
     }
 }
-
-/// OrcaSlicer's own place for a prime tower, along x.
-const DEFAULT_TOWER_X: f64 = 15.0;
 
 /// `count` plates, each with three cubes in one color or in three.
 fn plates(count: usize, colors: usize) -> Vec<Plate> {
@@ -149,20 +147,21 @@ fn sliced(plates: &[Plate], target: &Target) -> Result<Vec<String>, String> {
         .map(|number| {
             let gcode = std::fs::read_to_string(work.path().join(format!("plate_{number}.gcode")))
                 .map_err(|_| format!("no G-code for plate {number}"))?;
-            // the slicer drops the written tower spot for its own default when
-            // it takes the project for one it has to repair; a tower that does
-            // not fit is only nudged
-            let used = gcode
-                .lines()
-                .filter_map(|line| line.strip_prefix("; wipe_tower_x = "))
-                .find(|used| used.contains(','));
-            if let Some(used) = used
-                && numbers(used.split(','))
-                    .iter()
-                    .all(|&x| x == DEFAULT_TOWER_X)
-                && tower_x(&bytes).iter().any(|&x| x != DEFAULT_TOWER_X)
-            {
-                return Err(format!("the slicer put the tower at its default, x {used}"));
+            // a tower the slicer moves means it was written off the bed, or
+            // the project was taken for one to repair
+            for (key, written) in ["wipe_tower_x", "wipe_tower_y"].map(|k| (k, spots(&bytes, k))) {
+                let used = gcode
+                    .lines()
+                    .filter_map(|line| line.strip_prefix(&format!("; {key} = ")))
+                    .find(|used| used.contains(','));
+                if let Some(used) = used
+                    && numbers(used.split(','))
+                        .iter()
+                        .zip(&written)
+                        .any(|(used, written)| (used - written).abs() > 0.01)
+                {
+                    return Err(format!("{key} is {used}, written as {written:?}"));
+                }
             }
             Ok(gcode)
         })
@@ -173,22 +172,25 @@ fn numbers<'a>(words: impl Iterator<Item = &'a str>) -> Vec<f64> {
     words.filter_map(|word| word.trim().parse().ok()).collect()
 }
 
-/// Where the written project puts the prime tower on each plate, along x.
-fn tower_x(project: &[u8]) -> Vec<f64> {
+/// Where the written project puts the prime tower on each plate, along one
+/// axis.
+fn spots(project: &[u8], key: &str) -> Vec<f64> {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(project)).unwrap();
     let settings: serde_json::Value =
         serde_json::from_reader(archive.by_name("Metadata/project_settings.config").unwrap())
             .unwrap();
-    let values = settings["wipe_tower_x"].as_array().unwrap();
+    let values = settings[key].as_array().unwrap();
     numbers(values.iter().filter_map(|v| v.as_str()))
 }
 
 /// What a plate's G-code lays down: the tools that print walls, skins and
-/// infill, and the corners of everything extruded in the layers.
+/// infill, where those run, and the corners of everything extruded in the
+/// layers.
 struct Laid {
     tools: BTreeSet<u32>,
     low: [f64; 2],
     high: [f64; 2],
+    objects: Vec<[f64; 2]>,
 }
 
 fn laid(gcode: &str) -> Laid {
@@ -196,6 +198,7 @@ fn laid(gcode: &str) -> Laid {
         tools: BTreeSet::new(),
         low: [f64::MAX; 2],
         high: [f64::MIN; 2],
+        objects: Vec::new(),
     };
     let (mut tool, mut object, mut layers) = (0, false, false);
     let (mut relative, mut e_at) = (true, 0.0);
@@ -253,6 +256,7 @@ fn laid(gcode: &str) -> Laid {
                     }
                     if object {
                         laid.tools.insert(tool);
+                        laid.objects.extend([from, at]);
                     }
                 }
             }
@@ -267,6 +271,52 @@ fn laid(gcode: &str) -> Laid {
         }
     }
     laid
+}
+
+/// Where the printed objects are not the plate's parts: every line of theirs
+/// belongs within one part's outline, and the lines in an outline are centered
+/// on it.
+fn misplaced(plate: &Plate, objects: &[[f64; 2]], target: &Target) -> Option<String> {
+    // parts are centered on the bed, and the G-code says where the nozzle is,
+    // which its offset moves from where it prints
+    let offset = target
+        .printer
+        .settings
+        .get("extruder_offset")
+        .and_then(|offsets| offsets[0].as_str()?.split_once('x'))
+        .map_or([0.0; 2], |(x, y)| [x.parse().unwrap(), y.parse().unwrap()]);
+    let middle = [0, 1].map(|axis| target.origin[axis] + target.bed[axis] / 2.0 - offset[axis]);
+    let outlines: Vec<[[f64; 2]; 2]> = plate
+        .parts
+        .iter()
+        .filter_map(Part::aabb)
+        .map(|part| {
+            [part.min, part.max].map(|end| [0, 1].map(|axis| f64::from(end[axis]) + middle[axis]))
+        })
+        .collect();
+    let within = |point: &[f64; 2], [low, high]: &[[f64; 2]; 2]| {
+        (0..2).all(|axis| point[axis] >= low[axis] - 0.5 && point[axis] <= high[axis] + 0.5)
+    };
+    if let Some(stray) = objects
+        .iter()
+        .find(|point| !outlines.iter().any(|outline| within(point, outline)))
+    {
+        return Some(format!(
+            "a line at {stray:?} is on no part; parts {outlines:?}"
+        ));
+    }
+    outlines.iter().find_map(|outline @ [low, high]| {
+        let lines = objects.iter().filter(|point| within(point, outline));
+        let (from, to) = lines.fold(([f64::MAX; 2], [f64::MIN; 2]), |(from, to), point| {
+            (
+                [0, 1].map(|axis| from[axis].min(point[axis])),
+                [0, 1].map(|axis| to[axis].max(point[axis])),
+            )
+        });
+        let off =
+            (0..2).any(|axis| ((from[axis] + to[axis]) - (low[axis] + high[axis])).abs() > 1.0);
+        off.then(|| format!("the part at {outline:?} printed over {from:?} to {to:?}"))
+    })
 }
 
 /// Slice one and three plates in one and three colors; what went wrong.
@@ -284,8 +334,11 @@ fn check(name: &str, target: &Target) -> Vec<String> {
                 continue;
             }
         };
-        for (number, gcode) in gcode.iter().enumerate() {
+        for ((number, gcode), plate) in gcode.iter().enumerate().zip(&plates(count, colors)) {
             let laid = laid(gcode);
+            if let Some(off) = misplaced(plate, &laid.objects, target) {
+                failures.push(format!("{what}: plate {}: {off}", number + 1));
+            }
             let inside = (0..2).all(|axis| {
                 laid.low[axis] >= target.origin[axis] - 0.5
                     && laid.high[axis] <= target.origin[axis] + target.bed[axis] + 0.5
@@ -331,6 +384,16 @@ fn stock_printers_slice_every_plate_in_every_color() {
         "Bambu Lab P1S 0.4 nozzle",
         // a delta, its bed's center at 0, 0
         "FLSun V400 0.4 nozzle",
+        // a bed of a fraction of a mm
+        "Sovol Zero 0.4 nozzle",
+        // prime towers turned a quarter
+        "Creality Hi 0.4 nozzle",
+        "Snapmaker J1 (0.4 nozzle)",
+        "Snapmaker A350 Dual (0.4 nozzle)",
+        "Prusa XL 5T 0.4 nozzle",
+        "Snapmaker Artisan (0.4 nozzle)",
+        // a prime tower 180 mm wide
+        "Creality K1 Max_CFS-C 0.4 nozzle",
     ] {
         if only.as_ref().is_some_and(|only| !name.contains(only)) {
             continue;

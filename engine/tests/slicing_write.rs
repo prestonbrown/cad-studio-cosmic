@@ -5,7 +5,7 @@ use engine::parsing::slicer::{Plate, parse_slicer_project};
 use engine::parsing::{Part, TriangleColor};
 use engine::printers::Slicer;
 use engine::slicing::presets::{Preset, Target};
-use engine::slicing::write::{WriteError, slot_colors, write_project};
+use engine::slicing::write::{WriteError, color_need, slot_colors, write_project};
 use serde_json::{Value, json};
 use std::io::Read as _;
 
@@ -643,4 +643,149 @@ fn a_part_over_a_corner_of_a_centered_bed_moves_the_tower() {
     let settings = settings(&write_project(&[plate("", vec![front_left])], &target).unwrap());
     assert_eq!(settings["wipe_tower_x"], json!(["-75"]));
     assert_eq!(settings["wipe_tower_y"], json!(["-8"]));
+}
+
+#[test]
+fn the_colors_a_project_takes_are_counted_as_they_are_written() {
+    // a color only a triangle without area has is on no plate
+    let mut lost = part("b", [0.0; 3], &[None, BLUE]);
+    lost.positions[3] = lost.positions[4];
+    let plates = [
+        plate("", vec![part("a", [0.0; 3], &[RED, BLUE]), lost.clone()]),
+        plate("", vec![part("c", [0.0; 3], &[RED])]),
+    ];
+    let need = color_need(&plates);
+    assert_eq!(need.plates, [3, 1]);
+    assert_eq!(need.total, slot_colors(&plates).len());
+    let listed = settings(&write_project(&plates, &target()).unwrap());
+    assert_eq!(
+        listed["filament_colour"].as_array().unwrap().len(),
+        need.total
+    );
+}
+
+#[test]
+fn plates_of_a_bed_with_a_fraction_are_spaced_by_its_whole_mm() {
+    let target = Target {
+        bed: [152.4, 152.4],
+        reach: [[0.0, 0.0], [152.4, 152.4]],
+        ..target()
+    };
+    let one = || plate("", vec![part("p", [0.0; 3], &[RED])]);
+    let bytes = write_project(&[one(), one(), one()], &target).unwrap();
+    let model = entry(&bytes, "3D/3dmodel.model");
+    let spots: Vec<[f64; 2]> = model
+        .split("<item ")
+        .skip(1)
+        .map(|item| {
+            let numbers: Vec<f64> = item
+                .split('"')
+                .nth(3)
+                .unwrap()
+                .split(' ')
+                .map(|number| number.parse().unwrap())
+                .collect();
+            [numbers[9], numbers[10]]
+        })
+        .collect();
+    // 152 * 1.2 further along x and back, from the real bed's center
+    for (spot, wanted) in spots
+        .iter()
+        .zip([[76.2, 76.2], [258.6, 76.2], [76.2, -106.2]])
+    {
+        assert!(
+            (0..2).all(|axis| (spot[axis] - wanted[axis]).abs() < 1e-9),
+            "{spots:?}"
+        );
+    }
+    assert_eq!(spots.len(), 3);
+    let mut with_bed = target.clone();
+    with_bed.printer.settings.insert(
+        "printable_area".into(),
+        json!(["0x0", "152.4x0", "152.4x152.4", "0x152.4"]),
+    );
+    let bytes = write_project(&[one(), one()], &with_bed).unwrap();
+    let read = parse_slicer_project(&bytes).unwrap().unwrap();
+    assert_eq!(read.plates[1].parts[0].positions[0], [0.0, 0.0, 0.0]);
+}
+
+#[test]
+fn an_orca_printer_without_an_excluded_area_is_given_the_empty_one() {
+    let plates = [plate("", vec![part("p", [0.0; 3], &[RED])])];
+    let written = |target: &Target| settings(&write_project(&plates, target).unwrap());
+    let mut orca = Target {
+        slicer: Slicer::OrcaSlicer,
+        ..target()
+    };
+    assert_eq!(written(&orca)["bed_exclude_area"], json!(["0x0"]));
+    assert_eq!(written(&target()).get("bed_exclude_area"), None);
+    let corner = json!(["0x0", "18x0", "18x28", "0x28"]);
+    orca.printer
+        .settings
+        .insert("bed_exclude_area".into(), corner.clone());
+    assert_eq!(written(&orca)["bed_exclude_area"], corner);
+}
+
+/// Where the prime tower of one plate of three colors goes, with `process`
+/// and `printer` settings added.
+fn tower_at(plate_parts: Vec<Part>, printer: Value, process: Value) -> [f64; 2] {
+    let mut target = target();
+    for (preset, more) in [
+        (&mut target.printer, printer),
+        (&mut target.process, process),
+    ] {
+        for (key, value) in more.as_object().unwrap() {
+            preset.settings.insert(key.clone(), value.clone());
+        }
+    }
+    let written = settings(&write_project(&[plate("", plate_parts)], &target).unwrap());
+    ["wipe_tower_x", "wipe_tower_y"].map(|key| written[key][0].as_str().unwrap().parse().unwrap())
+}
+
+fn three_colors() -> Vec<Part> {
+    vec![part("p", [0.0; 3], &[RED, BLUE, GRAY])]
+}
+
+#[test]
+fn a_turned_tower_stays_on_the_bed() {
+    // turned a quarter, the tower grows to the left of the corner it is
+    // written by
+    let at = tower_at(
+        three_colors(),
+        json!({"wipe_tower_rotation_angle": "90"}),
+        json!({}),
+    );
+    assert_eq!(at, [71.0, 12.0]);
+}
+
+#[test]
+fn a_wide_tower_is_kept_on_the_bed() {
+    let [x, _] = tower_at(
+        three_colors(),
+        json!({}),
+        json!({"prime_tower_width": "180", "prime_tower_brim_width": "0",
+               "wipe_tower_wall_type": "rectangle"}),
+    );
+    assert!((1.0..=19.0).contains(&x), "{x}");
+}
+
+#[test]
+fn the_tower_keeps_off_the_excluded_area() {
+    let at = tower_at(
+        three_colors(),
+        json!({"bed_exclude_area": ["0x0", "60x0", "60x30", "0x30"]}),
+        json!({}),
+    );
+    assert_eq!(at, [25.0, 42.0]);
+}
+
+/// A tower 3 mm of brim around it needs more room than the usual margin.
+#[test]
+fn a_wide_brim_stays_on_the_bed() {
+    let [x, y] = tower_at(
+        three_colors(),
+        json!({}),
+        json!({"prime_tower_brim_width": "20"}),
+    );
+    assert!(x >= 20.0 && y >= 20.0, "{x} {y}");
 }
