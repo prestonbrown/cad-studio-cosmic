@@ -1,5 +1,6 @@
 //! Project types (spec §4.2): the on-disk layout lives in [`folder`], the
 //! manifest decoder in [`manifest`],
+//! the print plate files in [`plates`],
 //! the pane layout tree in [`layout`], persistence in [`store`], the
 //! parameter panel's model.py rewrite in [`parameters`], the version
 //! snapshots in [`versions`].
@@ -9,10 +10,11 @@ pub mod layout;
 pub mod manifest;
 pub mod outputs;
 pub mod parameters;
+pub mod plates;
 pub mod store;
 pub mod versions;
 
-pub use manifest::{BBox, Drawing, Manifest, PartRef};
+pub use manifest::{BBox, Drawing, Manifest, PartRef, PlateTitle};
 pub use outputs::MissingCtx;
 pub use store::{
     Action, ChatMessage, ProjectMetadata, ProjectNameError, ProjectStoreError, RecentProjects,

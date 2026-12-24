@@ -140,3 +140,19 @@ fn untouched_files_never_reload() {
         );
     }
 }
+
+#[test]
+fn any_3mf_but_the_model_is_a_plate_file() {
+    let d = tmp_output();
+    let (_h, rx) = watch_directory(&d, FAST).unwrap();
+    for name in ["plate-2.3mf", "Printer project.3MF"] {
+        write(&d.join(name), b"x");
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)),
+            Ok(ReloadKind::Plate),
+            "{name}"
+        );
+    }
+    write(&d.join("model.3mf"), b"x");
+    assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(ReloadKind::Mesh));
+}

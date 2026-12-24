@@ -18,6 +18,13 @@ pub struct Drawing {
     pub title: String,
 }
 
+/// The title of one plain plate file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlateTitle {
+    pub file: String,
+    pub title: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PartRef {
     pub name: String,
@@ -34,6 +41,7 @@ pub struct Manifest {
     pub drawings: Vec<Drawing>,
     pub bed: Option<[f64; 2]>,
     pub parts: Vec<PartRef>,
+    pub plates: Vec<PlateTitle>,
 }
 
 impl<'de> Deserialize<'de> for Manifest {
@@ -69,19 +77,29 @@ impl<'de> Deserialize<'de> for Manifest {
                     .collect()
             })
             .unwrap_or_default();
-        let drawings = obj
-            .get("drawings")
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|e| {
-                        let f = e.get("file")?.as_str()?.to_string();
-                        let t = e.get("title")?.as_str()?.to_string();
-                        Some(Drawing { file: f, title: t })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        // `drawings` and `plates` are both lists of {file, title}
+        let titled = |k: &str| -> Vec<(String, String)> {
+            obj.get(k)
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|e| {
+                            let file = e.get("file")?.as_str()?.to_string();
+                            let title = e.get("title")?.as_str()?.to_string();
+                            Some((file, title))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let drawings = titled("drawings")
+            .into_iter()
+            .map(|(file, title)| Drawing { file, title })
+            .collect();
+        let plates = titled("plates")
+            .into_iter()
+            .map(|(file, title)| PlateTitle { file, title })
+            .collect();
         let parts = obj
             .get("parts")
             .and_then(|v| v.as_array())
@@ -113,6 +131,7 @@ impl<'de> Deserialize<'de> for Manifest {
             drawings,
             bed,
             parts,
+            plates,
         })
     }
 }

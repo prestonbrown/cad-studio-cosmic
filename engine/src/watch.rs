@@ -127,9 +127,9 @@ fn kind_for(path: &Path) -> Option<ReloadKind> {
     let name = path.file_name()?.to_str()?;
     match name {
         folder::MANIFEST => Some(ReloadKind::Manifest),
-        folder::PLATE_3MF => Some(ReloadKind::Plate),
         folder::ANIMATION => Some(ReloadKind::Motion),
         folder::MODEL_3MF | folder::MODEL_STL => Some(ReloadKind::Mesh),
+        _ if folder::is_plate_file(name) => Some(ReloadKind::Plate),
         folder::SCHEMATIC_PNG => Some(ReloadKind::Schematic),
         _ if name.starts_with("schematic") && name.ends_with(".svg") => Some(ReloadKind::Schematic),
         _ => None,
