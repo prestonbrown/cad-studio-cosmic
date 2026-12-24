@@ -557,10 +557,15 @@ pub fn view_measure_badge(points: &[[f32; 3]], unit: MeasurementUnit) -> Element
         .into()
 }
 
+/// The widest a notice gets before its text wraps, so that it stays clear of
+/// the cards on either side of the canvas.
+const NOTICE_WIDTH: f32 = 340.0;
+
 /// A short notice over the canvas, in the measure badge's capsule.
 pub fn view_notice(message: String) -> Element<'static, Message> {
     container(text(message).size(12).class(Tone::Primary.text(BACKDROP)))
         .padding([5.0, 10.0])
+        .max_width(NOTICE_WIDTH)
         .class(surface::material_fill(Corner::Capsule))
         .into()
 }
