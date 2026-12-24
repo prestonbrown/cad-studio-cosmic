@@ -3,6 +3,7 @@
 //! opens as it is.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use engine::parsing::slicer::Plate;
 use engine::parsing::threemf::parse_3mf;
@@ -54,9 +55,12 @@ impl Request {
 /// What the user is told when not all plates reach the slicer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Note {
-    /// The printer setting names no one printer, so several plates could
-    /// not be joined.
+    /// No printer model is set, so several plates could not be joined.
+    PrinterNotSet,
+    /// The printer model set names no one printer.
     PrinterUnknown,
+    /// Bambu Studio's printer presets were not found.
+    NoPresets,
     /// Joining failed.
     NotJoined,
 }
@@ -106,18 +110,28 @@ fn join(request: &Request) -> Result<PathBuf, Skip> {
     if !request.slicer.as_deref().is_some_and(bambu) {
         return Err(Skip::Quietly);
     }
-    let profiles = profiles(request).ok_or(Skip::Quietly)?;
-    let failed = |_| Skip::Tell(Note::NotJoined);
-    let library = PresetLibrary::open(&profiles).map_err(failed)?;
     let files = plates::plain_plates(&folder::output_dir(&request.project_root));
-    let printer = request
+    // with one plate nothing is left behind, so nothing needs saying
+    let missed = |note| match files.len() {
+        0 | 1 => Skip::Quietly,
+        _ => Skip::Tell(note),
+    };
+    let failed = |_| Skip::Tell(Note::NotJoined);
+    let library = {
+        // the copy of the host's presets is shared by every window
+        static COPY: Mutex<()> = Mutex::new(());
+        let _copy = COPY.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let profiles = profiles(request).ok_or_else(|| missed(Note::NoPresets))?;
+        PresetLibrary::open(&profiles).map_err(failed)?
+    };
+    let model = request
         .printer_model
         .as_deref()
-        .and_then(|model| library.find_printer(model))
-        .ok_or_else(|| match files.len() {
-            0 | 1 => Skip::Quietly,
-            _ => Skip::Tell(Note::PrinterUnknown),
-        })?;
+        .filter(|model| !model.trim().is_empty())
+        .ok_or_else(|| missed(Note::PrinterNotSet))?;
+    let printer = library
+        .find_printer(model)
+        .ok_or_else(|| missed(Note::PrinterUnknown))?;
     let target = library.target(printer).map_err(failed)?;
     let plates = files
         .into_iter()
@@ -142,7 +156,9 @@ fn profiles(request: &Request) -> Option<PathBuf> {
         return Some(installed);
     }
     let into = request.host_copy.as_ref()?;
-    copy_profiles(&system_profile_dirs(&request.system), into).then(|| into.clone())
+    // a copy that cannot be refreshed still serves
+    copy_profiles(&system_profile_dirs(&request.system), into);
+    into.join("BBL").is_dir().then(|| into.clone())
 }
 
 #[cfg(test)]
@@ -317,24 +333,51 @@ mod tests {
         assert_ne!(prepare(&request).file, request.file);
     }
 
+    /// Leave the project with its first plate alone.
+    fn one_plate(request: &Request) {
+        for name in ["plate-2.3mf", "plate-10.3mf"] {
+            std::fs::remove_file(request.file.with_file_name(name)).unwrap();
+        }
+    }
+
     #[test]
-    fn without_installed_presets_the_plate_opens_as_it_is() {
+    fn without_installed_presets_it_says_so_when_there_are_plates_to_miss() {
         let (_dir, mut request) = chest();
         request.home = request.home.join("nobody");
+        as_it_is(&request, Some(Note::NoPresets));
+        one_plate(&request);
         as_it_is(&request, None);
     }
 
     #[test]
-    fn an_unknown_printer_is_told_only_when_there_are_plates_to_miss() {
+    fn a_printer_not_set_or_not_known_is_told_when_there_are_plates_to_miss() {
         let (_dir, mut request) = chest();
-        for model in [None, Some("Prusa MK4")] {
+        for (model, note) in [
+            (None, Note::PrinterNotSet),
+            (Some("  "), Note::PrinterNotSet),
+            (Some("Prusa MK4"), Note::PrinterUnknown),
+        ] {
             request.printer_model = model.map(String::from);
-            as_it_is(&request, Some(Note::PrinterUnknown));
+            as_it_is(&request, Some(note));
         }
-        for name in ["plate-2.3mf", "plate-10.3mf"] {
-            std::fs::remove_file(request.file.with_file_name(name)).unwrap();
-        }
+        one_plate(&request);
         as_it_is(&request, None);
+    }
+
+    #[test]
+    fn a_flatpak_joins_with_a_copy_of_the_hosts_presets() {
+        let (dir, mut request) = chest();
+        let home = std::mem::replace(&mut request.home, dir.path().join("nobody"));
+        let copy = dir.path().join("cache/profiles");
+        request.host_copy = Some(copy.clone());
+        // nothing on the host and nothing copied before
+        as_it_is(&request, Some(Note::NoPresets));
+        // an earlier copy serves when the host's cannot be read again
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::rename(home.join(PROFILES), &copy).unwrap();
+        let opening = prepare(&request);
+        assert_eq!(opening.note, None);
+        assert_ne!(opening.file, request.file);
     }
 
     #[test]

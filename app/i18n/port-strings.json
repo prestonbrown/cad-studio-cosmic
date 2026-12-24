@@ -119,12 +119,28 @@
       "fr": "et %@ de plus"
     }
   },
-  "slicer-printer-unknown": {
+  "slicer-printer-not-set": {
     "localizations": {
       "en": "Only this plate was opened; set the printer model in Settings to open all plates together.",
       "it": "È stato aperto solo questo piatto; indica il modello della stampante nelle Impostazioni per aprire tutti i piatti insieme.",
       "de": "Nur diese Platte wurde geöffnet; lege in den Einstellungen das Druckermodell fest, um alle Platten zusammen zu öffnen.",
       "fr": "Seul ce plateau a été ouvert ; indiquez le modèle d’imprimante dans les Paramètres pour ouvrir tous les plateaux ensemble."
+    }
+  },
+  "slicer-printer-unknown": {
+    "localizations": {
+      "en": "Only this plate was opened; the printer model in Settings was not recognized.",
+      "it": "È stato aperto solo questo piatto; il modello di stampante nelle Impostazioni non è stato riconosciuto.",
+      "de": "Nur diese Platte wurde geöffnet; das Druckermodell in den Einstellungen wurde nicht erkannt.",
+      "fr": "Seul ce plateau a été ouvert ; le modèle d’imprimante des Paramètres n’a pas été reconnu."
+    }
+  },
+  "slicer-no-presets": {
+    "localizations": {
+      "en": "Only this plate was opened; Bambu Studio's printer presets were not found.",
+      "it": "È stato aperto solo questo piatto; i profili stampante di Bambu Studio non sono stati trovati.",
+      "de": "Nur diese Platte wurde geöffnet; die Druckerprofile von Bambu Studio wurden nicht gefunden.",
+      "fr": "Seul ce plateau a été ouvert ; les profils d’imprimante de Bambu Studio sont introuvables."
     }
   },
   "slicer-join-failed": {

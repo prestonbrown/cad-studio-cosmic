@@ -121,6 +121,8 @@ fn printers(at: &Path) {
     printer(at, "Bambu Lab H3C", "0.4");
     printer(at, "Bambu Lab H3C", "0.6");
     printer(at, "Bambu Lab P1S", "0.4");
+    printer(at, "Bambu Lab A1", "0.4");
+    printer(at, "Bambu Lab A1 mini", "0.4");
     printer(at, "Bambu Lab X1", "0.4");
     printer(at, "Bambu Lab X1 Carbon", "0.4");
     printer(at, "Bambu Lab Q9", "0.6");
@@ -146,6 +148,8 @@ fn only_machines_that_can_be_instantiated_are_printers() {
     assert_eq!(
         library.printers(),
         [
+            "Bambu Lab A1 0.4 nozzle",
+            "Bambu Lab A1 mini 0.4 nozzle",
             "Bambu Lab H3C 0.4 nozzle",
             "Bambu Lab H3C 0.6 nozzle",
             "Bambu Lab P1S 0.4 nozzle",
@@ -172,6 +176,16 @@ fn a_printer_is_found_from_the_words_people_write() {
         ("X1 Carbon", "Bambu Lab X1 Carbon 0.4 nozzle"),
         ("Q9 0.6", "Bambu Lab Q9 0.6 nozzle"),
         ("bambu z1 0.4 nozzle", "Bambu Z1 0.4 nozzle"),
+        ("X1C", "Bambu Lab X1 Carbon 0.4 nozzle"),
+        ("Bambu X1C", "Bambu Lab X1 Carbon 0.4 nozzle"),
+        ("X1-Carbon", "Bambu Lab X1 Carbon 0.4 nozzle"),
+        ("BambuLab P1S", "Bambu Lab P1S 0.4 nozzle"),
+        ("A1mini", "Bambu Lab A1 mini 0.4 nozzle"),
+        ("A1 Mini Combo", "Bambu Lab A1 mini 0.4 nozzle"),
+        ("Bambu Lab P1S with AMS", "Bambu Lab P1S 0.4 nozzle"),
+        ("P1S + AMS", "Bambu Lab P1S 0.4 nozzle"),
+        ("H3C with 0.6 nozzle", "Bambu Lab H3C 0.6 nozzle"),
+        ("H3C 0,6", "Bambu Lab H3C 0.6 nozzle"),
     ] {
         assert_eq!(library.find_printer(wanted), Some(found), "{wanted:?}");
     }
@@ -312,6 +326,17 @@ fn the_first_installed_presets_are_copied_where_the_app_can_read_them() {
         ["One 0.4 nozzle"]
     );
     assert!(!copy_profiles(&[absent], &into));
+    // the earlier copy is still there, and nothing else
+    assert_eq!(
+        PresetLibrary::open(&into).unwrap().printers(),
+        ["One 0.4 nozzle"]
+    );
+    let mut left: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["copy", "first", "second"]);
 }
 
 #[test]

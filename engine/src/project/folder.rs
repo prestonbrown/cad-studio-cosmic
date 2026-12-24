@@ -95,13 +95,22 @@ pub fn chat_path(root: &Path) -> PathBuf {
     support_dir(root).join(CHAT_FILE)
 }
 
+/// The most of a folder's name the joined project takes.
+const SLICER_NAME_BYTES: usize = 180;
+
 /// `<root>/.cadstudio/slicer/<root's name>.3mf`: the plain plates as one
 /// slicer project. It is outside `output/`, so the app never lists it as a
 /// plate of its own.
 pub fn slicer_project_path(root: &Path) -> PathBuf {
-    let mut name = root.file_name().unwrap_or_default().to_os_string();
-    name.push(".3mf");
-    support_dir(root).join("slicer").join(name)
+    let folder = root.file_name().unwrap_or_default().to_string_lossy();
+    // the record beside the file and the temporary files add to the name
+    let mut end = folder.len().min(SLICER_NAME_BYTES);
+    while !folder.is_char_boundary(end) {
+        end -= 1;
+    }
+    support_dir(root)
+        .join("slicer")
+        .join(format!("{}.3mf", &folder[..end]))
 }
 
 /// `<root>/.cadstudio/logs`: one tee log per agent turn.

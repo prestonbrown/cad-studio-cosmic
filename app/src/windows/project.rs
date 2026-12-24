@@ -365,6 +365,8 @@ pub struct ProjectWindow {
     version_card: Option<time::OffsetDateTime>,
     /// The focus command's one-second pane highlight.
     focus_flash: Option<PaneKind>,
+    /// "Open in Slicer" is at work.
+    slicer_opening: bool,
     /// The pane the user last pointed at or focused by command; plain-key
     /// shortcuts (F fits the view) act on it.
     focused_pane: Option<PaneKind>,
@@ -586,6 +588,7 @@ impl ProjectWindow {
             shown_issues: None,
             version_card: None,
             focus_flash: None,
+            slicer_opening: false,
             focused_pane: None,
             grip_held: None,
             grip_hover: None,
@@ -1384,6 +1387,10 @@ impl ProjectWindow {
                 })
             }
             Command::OpenInSlicer => {
+                // one at a time: two would write the same project
+                if std::mem::replace(&mut self.slicer_opening, true) {
+                    return Task::none();
+                }
                 let request = self.slicer_request();
                 CosmicTask::future(async move {
                     let slicer = request.slicer.clone();
@@ -1409,11 +1416,14 @@ impl ProjectWindow {
     }
 
     fn slicer_opened(&mut self, note: Option<Note>) -> Task<Message> {
+        self.slicer_opening = false;
         let Some(note) = note else {
             return Task::none();
         };
         let number = self.viewer.show_notice(match note {
+            Note::PrinterNotSet => fl!("slicer-printer-not-set"),
             Note::PrinterUnknown => fl!("slicer-printer-unknown"),
+            Note::NoPresets => fl!("slicer-no-presets"),
             Note::NotJoined => fl!("slicer-join-failed"),
         });
         Task::future(async move {
@@ -3073,9 +3083,28 @@ mod tests {
         }
     }
 
-    /// A manifest written outside a build or turn (the output watch's
-    /// Manifest reload) refreshes the bridge's parameter list as well as
-    /// the overlay: a later slider commit reads the bridge's rows.
+    #[tokio::test]
+    async fn open_in_slicer_waits_for_the_one_under_way() {
+        let root = std::env::temp_dir().join(format!("cad-twice-{}", uuid::Uuid::new_v4()));
+        store::create_project(
+            root.parent().unwrap(),
+            root.file_name().unwrap().to_str().unwrap(),
+        )
+        .unwrap();
+        let store = SettingsStore::in_temp_dir();
+        let (mut window, _bridge_task) = ProjectWindow::new(root.clone(), &store);
+        let ran = |window: &mut ProjectWindow| {
+            window
+                .update(Message::Command(Command::OpenInSlicer))
+                .units()
+                > 0
+        };
+        assert!(ran(&mut window));
+        assert!(!ran(&mut window));
+        let _ = window.update(Message::SlicerOpened(None));
+        assert!(ran(&mut window));
+    }
+
     #[tokio::test]
     async fn a_slicer_opening_tells_what_was_left_out() {
         let _lang = crate::localize::pin_en();
@@ -3090,7 +3119,9 @@ mod tests {
         let _ = window.update(Message::SlicerOpened(None));
         assert_eq!(window.viewer.notice(), None);
         for (note, said) in [
-            (Note::PrinterUnknown, "printer model in Settings"),
+            (Note::PrinterNotSet, "set the printer model"),
+            (Note::PrinterUnknown, "was not recognized"),
+            (Note::NoPresets, "presets were not found"),
             (Note::NotJoined, "could not be prepared"),
         ] {
             let _ = window.update(Message::SlicerOpened(Some(note)));
@@ -3099,6 +3130,9 @@ mod tests {
         }
     }
 
+    /// A manifest written outside a build or turn (the output watch's
+    /// Manifest reload) refreshes the bridge's parameter list as well as
+    /// the overlay: a later slider commit reads the bridge's rows.
     #[tokio::test]
     async fn a_manifest_reload_refreshes_the_bridge_parameters() {
         let root = std::env::temp_dir().join(format!("cad-mfst-{}", uuid::Uuid::new_v4()));

@@ -335,3 +335,27 @@ fn an_outline_box_alone_does_not_hold_a_part_up() {
         }]
     );
 }
+
+#[test]
+fn a_part_drawn_twice_is_an_overlap() {
+    let at = [0.0, 0.0, 10.0, 10.0];
+    let copy = |name: &str, z: [f32; 2]| slab(name, at, z);
+    assert_eq!(
+        check(vec![copy("a", [0.0, 2.0]), copy("b", [0.04, 2.0])]),
+        [overlap("a", "b", [10.0, 10.0])]
+    );
+    // both on one base, which makes all three one print
+    assert_eq!(
+        check(vec![
+            slab("base", BASE, [0.0, 1.0]),
+            copy("a", [1.0, 2.0]),
+            copy("b", [1.0, 2.0]),
+        ]),
+        [overlap("a", "b", [10.0, 10.0])]
+    );
+    // one color stacked on another of the same outline is not a copy
+    assert_eq!(
+        check(vec![copy("a", [0.0, 1.0]), copy("b", [1.0, 2.0])]),
+        []
+    );
+}

@@ -225,6 +225,9 @@ Under the lists, the card names what would keep the plate in view from printing 
 Solids that make one print, such as an inlay or raised letters in another color, count as one: they are not
 named as overlapping or floating, and the project for Bambu Studio keeps them together.
 
+Two parts filling the same space are named as overlapping. Not detected: a part drawn by mistake inside
+another's outline, or resting on a part it should stand beside.
+
 ## Animation
 
 When the model has a motion study (`output/animation.json`), the animation button plays it. Ask for one in the

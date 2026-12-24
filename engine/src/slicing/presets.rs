@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Map, Value};
 
@@ -157,7 +158,7 @@ impl PresetLibrary {
         {
             return Some(exact);
         }
-        let (words, nozzle) = model_and_nozzle(wanted);
+        let (asked, nozzle) = model_and_nozzle(wanted);
         let nozzle = nozzle.unwrap_or(DEFAULT_NOZZLE);
         let mut found = printers.into_iter().filter(|name| {
             let Ok(printer) = self.machine(name) else {
@@ -174,7 +175,7 @@ impl PresetLibrary {
                 && printer
                     .strings("printer_model")
                     .first()
-                    .is_some_and(|model| names_model(&words, model))
+                    .is_some_and(|model| names_model(&asked, model))
         });
         let only = found.next()?;
         found.next().is_none().then_some(only)
@@ -347,37 +348,42 @@ fn read_folder(folder: &Path) -> Result<Files, PresetError> {
     Ok(files)
 }
 
-/// The words of a printer's name, lowercase, and the nozzle size among them.
-fn model_and_nozzle(wanted: &str) -> (Vec<String>, Option<f64>) {
-    let mut words = Vec::new();
+/// A printer's name brought to one spelling (lowercase, no spaces or brand,
+/// nothing about what it is sold with), and the nozzle size in it.
+fn model_and_nozzle(wanted: &str) -> (String, Option<f64>) {
+    let mut text: Vec<char> = wanted.to_lowercase().chars().collect();
+    // a comma between digits is a decimal point
+    for i in 1..text.len().saturating_sub(1) {
+        if text[i] == ',' && text[i - 1].is_ascii_digit() && text[i + 1].is_ascii_digit() {
+            text[i] = '.';
+        }
+    }
+    let text: String = text.into_iter().collect();
+    let mut name = String::new();
+    let mut extras = false;
     let mut nozzle = None;
-    for word in wanted
-        .to_lowercase()
-        .split(|c: char| c.is_whitespace() || matches!(c, ',' | '(' | ')' | '-' | '_'))
+    for word in
+        text.split(|c: char| c.is_whitespace() || matches!(c, ',' | '(' | ')' | '-' | '_' | '+'))
     {
         let number = word.strip_suffix("mm").unwrap_or(word);
         match number.parse::<f64>() {
             Ok(size) if number.contains('.') => nozzle = Some(size),
-            _ if matches!(word, "" | "mm" | "nozzle") => {}
-            _ => words.push(word.to_string()),
+            _ if matches!(word, "with" | "ams" | "combo") => extras = true,
+            _ if extras || matches!(word, "mm" | "nozzle") => {}
+            _ => name += word,
         }
     }
-    (words, nozzle)
+    let model = name
+        .strip_prefix("bambulab")
+        .or_else(|| name.strip_prefix("bambu"))
+        .unwrap_or(&name);
+    let model = if model == "x1c" { "x1carbon" } else { model };
+    (model.to_string(), nozzle)
 }
 
-/// Whether `words` are `model`'s name, the brand in front being optional.
-fn names_model(words: &[String], model: &str) -> bool {
-    let (model, _) = model_and_nozzle(model);
-    let asked = brandless(words);
-    !asked.is_empty() && asked == brandless(&model)
-}
-
-fn brandless(words: &[String]) -> &[String] {
-    match words {
-        [bambu, lab, rest @ ..] if bambu == "bambu" && lab == "lab" => rest,
-        [bambu, rest @ ..] if bambu == "bambu" => rest,
-        _ => words,
-    }
+/// Whether `asked` is `model`'s name.
+fn names_model(asked: &str, model: &str) -> bool {
+    !asked.is_empty() && asked == model_and_nozzle(model).0
 }
 
 /// The `profiles` directories of the Bambu Studios installed for the user
@@ -421,23 +427,37 @@ done
 exit 1"#;
 
 /// Copy the presets of the first of `dirs` holding some into `into`, in
-/// place of an earlier copy. `dirs` are the user's machine's (the host's,
+/// place of an earlier copy, which stays when this fails. `dirs` are the user's machine's (the host's,
 /// inside a Flatpak, which `into` has to be visible to), so this is how the
 /// app reads an install its sandbox hides. `false` when there is none, or it
 /// cannot be copied.
 pub fn copy_profiles(dirs: &[PathBuf], into: &Path) -> bool {
-    let copied = into.join(VENDOR);
-    if copied.exists() && std::fs::remove_dir_all(&copied).is_err() {
-        return false;
-    }
-    HostCommand::new("sh")
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let beside = |what: &str| {
+        let mut name = into.as_os_str().to_os_string();
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        name.push(format!(".{}.{number}.{what}", std::process::id()));
+        PathBuf::from(name)
+    };
+    let fresh = beside("new");
+    let copied = HostCommand::new("sh")
         .args(["-c", COPY_SCRIPT, "sh"])
-        .arg(into)
+        .arg(&fresh)
         .args(dirs)
         .into_std()
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .is_ok_and(|status| status.success())
+        .is_ok_and(|status| status.success());
+    let mut placed = false;
+    if copied {
+        let old = beside("old");
+        let _ = std::fs::rename(into, &old);
+        // refused when another copy got there first, which serves as well
+        placed = std::fs::rename(&fresh, into).is_ok() || into.join(VENDOR).is_dir();
+        let _ = std::fs::remove_dir_all(old);
+    }
+    let _ = std::fs::remove_dir_all(fresh);
+    placed
 }

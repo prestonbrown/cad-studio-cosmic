@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 
-use super::pieces::pieces;
+use super::pieces::{pieces, same_box};
 use crate::parsing::slicer::Plate;
 use crate::parsing::{Box3, Part};
 
@@ -105,7 +105,8 @@ pub fn check_plates(plates: &[Plate], bed: Option<[f64; 2]>) -> Vec<Problem> {
         }
         for (i, (piece, first, a)) in boxed.iter().enumerate() {
             for (other, second, b) in &boxed[i + 1..] {
-                if piece != other
+                // copies can be of one print through a third part
+                if (piece != other || same_box(a, b))
                     && let Some(size) = shared_ground(first, a, second, b)
                 {
                     problems.push(Problem::Overlap {

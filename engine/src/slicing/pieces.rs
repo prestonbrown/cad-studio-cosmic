@@ -4,12 +4,12 @@
 //!
 //! Two parts belong together when their footprints share ground, their
 //! heights touch or overlap, and either one's outline box lies inside the
-//! other's or one of them does not stand on the bed. Belonging carries over:
+//! other's or one of them does not stand on the bed, except two that fill the
+//! same box, which is a part drawn twice. Belonging carries over:
 //! letters on a backing plate are one print with each other.
 //!
 //! What this cannot tell from a print of several colors: a part drawn by
-//! mistake inside another's outline box (a copy on top of its original, a
-//! block in the crook of an L), and one resting on or sunk into another it
+//! mistake inside another's outline box (a block in the crook of an L), and one resting on or sunk into another it
 //! should stand beside. What it cannot join: an inlay that fills a hole
 //! right through its surround, whose footprints only touch. Both then stand
 //! on the bed, where the slicer keeps them in place.
@@ -39,6 +39,14 @@ pub(super) fn pieces(parts: &[Part]) -> Vec<usize> {
     piece
 }
 
+/// Whether the two boxes are equal on every axis.
+pub(super) fn same_box(a: &Box3, b: &Box3) -> bool {
+    (0..3).all(|axis| {
+        (a.min[axis] - b.min[axis]).abs() <= TOLERANCE
+            && (a.max[axis] - b.max[axis]).abs() <= TOLERANCE
+    })
+}
+
 fn one_print(a: &Part, a_box: &Box3, b: &Part, b_box: &Box3) -> bool {
     let touching =
         a_box.min[2] <= b_box.max[2] + TOLERANCE && b_box.min[2] <= a_box.max[2] + TOLERANCE;
@@ -50,6 +58,7 @@ fn one_print(a: &Part, a_box: &Box3, b: &Part, b_box: &Box3) -> bool {
     };
     let off_bed = |part: &Box3| part.min[2].abs() > TOLERANCE;
     touching
+        && !same_box(a_box, b_box)
         && (inside(a_box, b_box) || inside(b_box, a_box) || off_bed(a_box) || off_bed(b_box))
         && shared_ground(a, a_box, b, b_box).is_some()
 }
