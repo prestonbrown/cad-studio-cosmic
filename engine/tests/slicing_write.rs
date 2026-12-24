@@ -9,6 +9,8 @@ use engine::slicing::write::{WriteError, color_need, slot_colors, write_project}
 use serde_json::{Value, json};
 use std::io::Read as _;
 
+mod orca_split;
+
 const RED: TriangleColor = Some([0xff, 0x00, 0x00]);
 const BLUE: TriangleColor = Some([0x00, 0x00, 0xff]);
 const GRAY: TriangleColor = Some([0x80, 0x80, 0x80]);
@@ -802,4 +804,76 @@ fn the_tower_keeps_a_margin_from_the_beds_edge() {
         json!({}),
     );
     assert_eq!(at, [25.0, 42.0]);
+}
+
+/// An OrcaSlicer target whose filament has `variants` values where Orca keeps
+/// one per variant, as many different ones as the lists hold.
+fn orca_target(variants: usize, nozzles: usize) -> Target {
+    let numbered =
+        |from: usize, count: usize| Value::from_iter((0..count).map(|at| (from + at).to_string()));
+    let mut target = target();
+    target.slicer = Slicer::OrcaSlicer;
+    target
+        .printer
+        .settings
+        .insert("nozzle_diameter".into(), Value::from(vec!["0.4"; nozzles]));
+    target.filament.settings = json!({
+        "filament_extruder_variant": vec!["Direct Drive Standard"; variants],
+        "nozzle_temperature": numbered(200, variants),
+        "filament_max_volumetric_speed": numbered(10, variants),
+        // fewer values than variants, and more: Orca's own loading of a
+        // preset fills up and cuts such a list
+        "fan_max_speed": ["25"],
+        "filament_flow_ratio": numbered(1, variants + 1),
+        "filament_type": ["PLA"],
+        "filament_cost": ["20", "30"],
+        "filament_contact_safe": "1",
+        "compatible_printers": ["Printer 0.4 nozzle", "Printer 0.6 nozzle"],
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+    target
+}
+
+#[test]
+fn every_slot_of_orca_gets_back_its_presets_values() {
+    for (variants, nozzles) in [(6, 1), (1, 1), (4, 2), (1, 2)] {
+        for colors in [&[RED][..], &[RED, BLUE, GRAY]] {
+            let mut target = orca_target(variants, nozzles);
+            if colors.len() == 1 {
+                // one slot takes the lists as they stand
+                target.filament.settings.remove("compatible_printers");
+            }
+            let plates = [plate("", vec![part("a", [0.0; 3], colors)])];
+            let project = settings(&write_project(&plates, &target).unwrap());
+            let case = format!(
+                "{variants} variants, {nozzles} nozzles, {} slots",
+                colors.len()
+            );
+            assert_eq!(
+                orca_split::wrong(&project, &target.filament.settings),
+                Vec::<String>::new(),
+                "{case}"
+            );
+            assert_eq!(
+                project["extruder_variant_list"],
+                Value::from(vec!["Direct Drive Standard"; nozzles]),
+                "{case}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_printers_own_list_of_variants_is_kept() {
+    let mut target = orca_target(1, 1);
+    let own = json!(["Direct Drive Standard,Direct Drive High Flow"]);
+    target
+        .printer
+        .settings
+        .insert("extruder_variant_list".into(), own.clone());
+    let plates = [plate("", vec![part("a", [0.0; 3], &[RED])])];
+    let project = settings(&write_project(&plates, &target).unwrap());
+    assert_eq!(project["extruder_variant_list"], own);
 }

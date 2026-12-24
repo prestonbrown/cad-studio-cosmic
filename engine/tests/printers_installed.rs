@@ -1,9 +1,44 @@
 //! The printers of the slicers installed here. Ignored by default:
 //! `cargo test -p engine --test printers_installed -- --ignored --nocapture`.
 
-use engine::parsing::slicer::parse_slicer_project;
-use engine::printers::{Places, installed, target};
+use engine::parsing::slicer::{Plate, parse_slicer_project};
+use engine::parsing::{Part, TriangleColor};
+use engine::printers::{Places, Slicer, installed, target};
+use engine::slicing::write::write_project;
 use std::collections::BTreeSet;
+use std::io::Read as _;
+
+mod orca_split;
+
+/// A plate of three colors, so a project of three filament slots.
+fn three_colors() -> [Plate; 1] {
+    let colors: [TriangleColor; 3] = [Some([255, 0, 0]), Some([0, 255, 0]), Some([0, 0, 255])];
+    let positions = (0..colors.len())
+        .flat_map(|at| {
+            let x = 10.0 * at as f32;
+            [[x, 0.0, 0.0], [x + 5.0, 0.0, 0.0], [x, 5.0, 2.5]]
+        })
+        .collect();
+    [Plate {
+        name: String::new(),
+        parts: vec![Part {
+            name: "a".into(),
+            positions,
+            triangle_colors: colors.to_vec(),
+        }],
+    }]
+}
+
+fn project_settings(bytes: &[u8]) -> serde_json::Value {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("an archive");
+    let mut text = String::new();
+    archive
+        .by_name("Metadata/project_settings.config")
+        .expect("settings")
+        .read_to_string(&mut text)
+        .expect("text");
+    serde_json::from_str(&text).expect("JSON")
+}
 
 #[test]
 #[ignore = "needs an installed slicer with printers set up"]
@@ -72,5 +107,44 @@ fn saved_projects_show_their_plates_parts_and_colors() {
         }
     }
     assert!(read > 0, "no project found");
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// Names and pass or fail only: the presets are the user's own.
+#[test]
+#[ignore = "needs an installed slicer with printers set up"]
+fn every_slot_of_orca_gets_back_its_presets_values_on_every_installed_printer() {
+    let places = Places {
+        home: std::env::var_os("HOME").expect("HOME").into(),
+        system: "/".into(),
+        host_copy: None,
+    };
+    let (mut passed, mut failed) = (0, Vec::new());
+    for printer in installed(&places) {
+        let Ok(target) = target(&printer.source, &places) else {
+            continue;
+        };
+        // Bambu Studio shares the slots out by its own code, not this rule
+        if target.slicer != Slicer::OrcaSlicer {
+            continue;
+        }
+        let bytes = write_project(&three_colors(), &target).expect("a project");
+        let wrong = orca_split::wrong(&project_settings(&bytes), &target.filament.settings);
+        if wrong.is_empty() {
+            passed += 1;
+            println!("pass {:?} {}", target.slicer, printer.name);
+        } else {
+            // names of settings, never their values
+            println!(
+                "FAIL {:?} {}: {}",
+                target.slicer,
+                printer.name,
+                wrong.join(", ")
+            );
+            failed.push(printer.name);
+        }
+    }
+    println!("{passed} passed, {} failed", failed.len());
+    assert!(passed > 0, "no printer set up");
     assert!(failed.is_empty(), "{failed:#?}");
 }
