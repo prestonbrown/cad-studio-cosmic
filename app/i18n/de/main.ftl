@@ -484,3 +484,5 @@ slicer-missing = {$slicer} ist nicht installiert, daher wurde nur diese Platte g
 printer-default-setting = Standarddrucker:
 
 slicer-preset-missing = Das Druckerprofil wurde im Slicer nicht gefunden, daher wurde nur diese Platte geöffnet.
+
+slicer-not-started = Der Slicer ist nicht gestartet.

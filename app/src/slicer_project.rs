@@ -68,6 +68,8 @@ pub enum Note {
     SlicerMissing(Slicer),
     /// The project's printer is no longer among its slicer's presets.
     PresetMissing,
+    /// The slicer's launch did not come back.
+    NotStarted,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

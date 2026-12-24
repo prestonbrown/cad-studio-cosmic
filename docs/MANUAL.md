@@ -306,6 +306,8 @@ plate opens all the numbered plates as one project, set up with that printer's d
 kept in `.cadstudio/slicer/` in the project folder. If you save changes into it from the slicer, the app leaves
 that file alone and writes a new one beside it, such as `name 2.3mf`.
 
+If the slicer has not started after 10 seconds, a notice says so. A slow one still opens when it is ready.
+
 STL and 3MF files are always in millimeters. Look over wall thickness, fit and orientation in your slicer
 before printing.
 

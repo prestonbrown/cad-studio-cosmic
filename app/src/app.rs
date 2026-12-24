@@ -14,6 +14,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use ashpd::desktop::file_chooser::{FileFilter, SelectedFiles};
 use cosmic::app::ApplicationExt;
@@ -2120,9 +2121,9 @@ async fn installed_slicers() -> Vec<SlicerApp> {
 
 /// "Open in Slicer": `file` with the application the settings name, and with
 /// the system opener when they name none, or one that is gone or does not
-/// start.
-pub async fn open_in_slicer(setting: Option<String>, file: PathBuf) {
-    let _ = tokio::task::spawn_blocking(move || {
+/// start. `false` when the launch has not come back within [`LAUNCH_LIMIT`].
+pub async fn open_in_slicer(setting: Option<String>, file: PathBuf) -> bool {
+    answered_within(LAUNCH_LIMIT, move || {
         let started = setting.is_some_and(|id| {
             let apps = slicer_apps::installed();
             slicer_apps::stored(Some(&id), &apps).is_some_and(|app| {
@@ -2136,7 +2137,22 @@ pub async fn open_in_slicer(setting: Option<String>, file: PathBuf) {
             open_path(&file);
         }
     })
-    .await;
+    .await
+}
+
+/// How long a slicer's launch may take before the app stops waiting for it.
+const LAUNCH_LIMIT: Duration = Duration::from_secs(10);
+
+/// Run `launch` on a thread of its own and wait at most `limit` for it; `false`
+/// when it is still going. It is left to run, so that a slicer slow to start
+/// still starts, and on a plain thread, so that quitting never waits for it.
+async fn answered_within(limit: Duration, launch: impl FnOnce() + Send + 'static) -> bool {
+    let (done, answer) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        launch();
+        let _ = done.send(());
+    });
+    tokio::time::timeout(limit, answer).await.is_ok()
 }
 
 /// Open a URL with the system opener (upstream `NSWorkspace.open` for a
@@ -2624,6 +2640,39 @@ mod shell_behavior {
             "titled for the name: {}",
             pick.title
         );
+    }
+
+    /// A launch that does not come back is given up on and left running.
+    #[tokio::test]
+    async fn a_hanging_launch_is_given_up_on_without_being_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        // the stand-in runs for as long as `hold` is there, then says so
+        let (hold, ended) = (dir.path().join("hold"), dir.path().join("ended"));
+        std::fs::write(&hold, "").unwrap();
+        let mut command = std::process::Command::new("sh");
+        command
+            .args([
+                "-c",
+                r#"while [ -e "$1" ]; do sleep 0.02; done; : > "$2""#,
+                "sh",
+            ])
+            .args([&hold, &ended]);
+        let waited = answered_within(Duration::from_millis(200), move || {
+            let _ = command.status();
+        });
+        let answered = tokio::time::timeout(Duration::from_secs(5), waited)
+            .await
+            .expect("the app stops waiting");
+        assert!(!answered);
+        assert!(!ended.exists(), "still running");
+
+        std::fs::remove_file(&hold).unwrap();
+        let started = std::time::Instant::now();
+        while !ended.exists() {
+            assert!(started.elapsed() < Duration::from_secs(5), "it was stopped");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(answered_within(Duration::from_secs(5), || {}).await);
     }
 
     /// A new project starts with the printer chosen last, Escape leaves the

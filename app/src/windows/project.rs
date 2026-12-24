@@ -1396,8 +1396,12 @@ impl ProjectWindow {
                 let request = self.slicer_request();
                 CosmicTask::future(async move {
                     let opening = slicer_project::prepare_off_thread(request).await;
-                    crate::app::open_in_slicer(opening.slicer, opening.file).await;
-                    Message::SlicerOpened(opening.note)
+                    let answered = crate::app::open_in_slicer(opening.slicer, opening.file).await;
+                    Message::SlicerOpened(if answered {
+                        opening.note
+                    } else {
+                        Some(Note::NotStarted)
+                    })
                 })
             }
         }
@@ -1432,6 +1436,7 @@ impl ProjectWindow {
                 slicer = crate::printer_choice::slicer_name(slicer)
             ),
             Note::PresetMissing => fl!("slicer-preset-missing"),
+            Note::NotStarted => fl!("slicer-not-started"),
         });
         Task::future(async move {
             tokio::time::sleep(NOTICE_TIME).await;
@@ -3130,6 +3135,7 @@ mod tests {
             (Note::PrinterUnknown, "was not recognized"),
             (Note::NoPresets, "presets were not found"),
             (Note::NotJoined, "could not be prepared"),
+            (Note::NotStarted, "did not start"),
         ] {
             let _ = window.update(Message::SlicerOpened(Some(note)));
             let notice = window.viewer.notice().expect("a notice");

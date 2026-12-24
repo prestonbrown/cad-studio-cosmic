@@ -8,6 +8,7 @@
 - Set how many filaments the printer can load at once.
 - Open in Slicer uses the project's printer and its slicer, OrcaSlicer included.
 - Choose the slicer that Open in Slicer uses otherwise, in Settings.
+- A slicer that does not start is reported after 10 seconds, and Open in Slicer works again.
 - Open in Slicer opens the file chosen in the Plate view.
 - With Bambu Studio chosen and the printer model set, Open in Slicer opens all the numbered plates as one project. A project you have saved changes into is not overwritten.
 - The Plate view names parts that are past the edge of the bed, above or below it, or overlapping.

@@ -484,3 +484,5 @@ slicer-missing = {$slicer} is not installed, so only this plate was opened.
 printer-default-setting = Default printer:
 
 slicer-preset-missing = The printer’s preset was not found in its slicer, so only this plate was opened.
+
+slicer-not-started = The slicer did not start.

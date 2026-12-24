@@ -484,3 +484,5 @@ slicer-missing = {$slicer} non è installato, quindi è stato aperto solo questo
 printer-default-setting = Stampante predefinita:
 
 slicer-preset-missing = Il profilo della stampante non è stato trovato nel suo slicer, quindi è stato aperto solo questo piatto.
+
+slicer-not-started = Lo slicer non si è avviato.
