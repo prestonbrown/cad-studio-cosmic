@@ -92,7 +92,8 @@ use crate::project::manifest::Manifest;
 use crate::project::outputs::MissingCtx;
 use crate::project::printer;
 use crate::project::store::{
-    ProjectMetadata, SessionContext, load_metadata, load_metadata_or_new, update_metadata,
+    ProjectMetadata, SessionContext, TOLD_UNKNOWN, load_metadata, load_metadata_or_new,
+    update_metadata,
 };
 use crate::settings::Settings;
 
@@ -506,9 +507,6 @@ struct TurnDriver {
     root: PathBuf,
     state: TurnState,
     events: mpsc::Sender<EngineEvent>,
-    /// What this attempt tells the session about the printer, kept with the
-    /// session's id.
-    told: Option<String>,
 }
 
 /// Per-turn translation state (the mutable half of AgentSession).
@@ -680,30 +678,47 @@ async fn dance(ctx: &mut TurnCtx) {
     }
 }
 
+/// One attempt, keeping what the session has heard of the project's printer.
+/// Only a turn that succeeds shows that the agent got what was sent, so from
+/// the moment a printer line goes out until then it is stored as unknown, and
+/// the next turn sends the news again.
+async fn run_attempt(ctx: &mut TurnCtx, resume_sid: Option<&str>) -> Attempt {
+    let metadata = load_metadata_or_new(&ctx.root);
+    let told = told_now(&metadata);
+    // a new session reads the printer in its system prompt
+    let news = resume_sid.and_then(|_| printer_news(&ctx.settings, &metadata));
+    let line = (!told.is_empty()).then_some(told);
+    if news.is_some() || resume_sid.is_none() {
+        let _ = update_metadata(&ctx.root, |metadata| {
+            metadata.printer_told =
+                (news.is_some() || line.is_some()).then(|| TOLD_UNKNOWN.to_string());
+        });
+    }
+    let attempt = run_agent(ctx, resume_sid, news.as_deref()).await;
+    if matches!(attempt.outcome, TurnOutcome::Success { .. }) {
+        let _ = update_metadata(&ctx.root, |metadata| metadata.printer_told = line);
+    }
+    attempt
+}
+
 /// One spawned attempt: setup, spawn, translate, tee, persist, classify —
 /// everything a single upstream `run()` does short of emitting a terminal
 /// event. `resume_sid` is the id the argv resumes (None = fresh); the
 /// metadata the attempt persists into is re-read from disk here; the
 /// settings, engine included, are the turn's.
-async fn run_attempt(ctx: &mut TurnCtx, resume_sid: Option<&str>) -> Attempt {
+async fn run_agent(ctx: &mut TurnCtx, resume_sid: Option<&str>, news: Option<&str>) -> Attempt {
     let settings = ctx.settings.clone();
     let engine = settings.agent_kind();
     let mut driver = TurnDriver::new(&ctx.root, engine, ctx.events.clone());
 
-    let metadata = load_metadata_or_new(&ctx.root);
-    let told = told_now(&metadata);
-    driver.told = (!told.is_empty()).then_some(told);
-    // a new session reads the printer in its system prompt
-    let news = resume_sid.and_then(|_| printer_news(&settings, &metadata));
-
     if engine == AgentKind::Acp {
-        return run_acp_attempt(ctx, driver, &settings, resume_sid, news.as_deref()).await;
+        return run_acp_attempt(ctx, &settings, resume_sid, news).await;
     }
     let Some(executable) = resolve_executable(engine, &settings) else {
         return Attempt::ended(TurnOutcome::AgentMissing);
     };
 
-    let prompt = turn_prompt(ctx, &settings, news.as_deref());
+    let prompt = turn_prompt(ctx, &settings, news);
     let (argv, env) = command_line(
         &executable,
         &ctx.root,
@@ -829,7 +844,12 @@ fn printer_news(settings: &Settings, metadata: &ProjectMetadata) -> Option<Strin
         return None;
     }
     let Some((_, slots)) = printer::of(metadata) else {
-        let mut news = "the project no longer has a printer of its own.".to_string();
+        let has = if metadata.printer_told.as_deref() == Some(TOLD_UNKNOWN) {
+            "has no"
+        } else {
+            "no longer has a"
+        };
+        let mut news = format!("the project {has} printer of its own.");
         if let Some(model) = &settings.printer_model {
             news.push_str(&format!(
                 " The default printer is {model}: design for it from here on."
@@ -857,7 +877,6 @@ fn told_now(metadata: &ProjectMetadata) -> String {
 /// conversation protocol, the same chat events out.
 async fn run_acp_attempt(
     ctx: &mut TurnCtx,
-    driver: TurnDriver,
     settings: &Settings,
     resume_sid: Option<&str>,
     news: Option<&str>,
@@ -902,7 +921,6 @@ async fn run_acp_attempt(
             let _ = update_metadata(&root, |metadata| {
                 metadata.session_id = Some(session_id.to_string());
                 metadata.session_context = None;
-                metadata.printer_told = driver.told.clone();
             });
         },
     )
@@ -1095,7 +1113,6 @@ impl TurnDriver {
                 stdout_text: String::new(),
             },
             events,
-            told: None,
         }
     }
 
@@ -1123,7 +1140,6 @@ impl TurnDriver {
                     if let Some(session_id) = &system.session_id {
                         let _ = update_metadata(&self.root, |metadata| {
                             metadata.session_id = Some(session_id.clone());
-                            metadata.printer_told = self.told.clone();
                         });
                         self.state.session_id = Some(session_id.clone());
                     }
@@ -1252,7 +1268,6 @@ impl TurnDriver {
                 let _ = update_metadata(&self.root, |metadata| {
                     if let Some(session_id) = &result.session_id {
                         metadata.session_id = Some(session_id.clone());
-                        metadata.printer_told = self.told.clone();
                     }
                     metadata.session_context = context;
                 });

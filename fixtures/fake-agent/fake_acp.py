@@ -6,7 +6,7 @@ Usage: fake_acp.py SCENARIO [--log FILE]
   --log FILE  every JSON message received is appended to FILE, one per line.
 
 Scenarios: silent (never answers initialize), ignorecancel, permafter, badversion, crashlater (text, then exit after the first prompt), text, tools, permission, cancel, crash, refuse, authreq, load,
-           noise, fsprobe, maxtokens
+           noise, fsprobe, maxtokens, byprompt ([cancel] or [refuse] in the message)
 """
 import json
 import sys
@@ -85,13 +85,19 @@ while True:
                 "code": -32002, "message": "Session not found"}})
     elif method == "session/prompt":
         sid = msg["params"]["sessionId"]
-        if scenario in ("text", "load", "noise", "crashlater"):
+        turn = scenario
+        if scenario == "byprompt":
+            # the message says how this turn goes
+            said = msg["params"]["prompt"][0]["text"]
+            turn = ("cancel" if "[cancel]" in said
+                    else "refuse" if "[refuse]" in said else "text")
+        if turn in ("text", "load", "noise", "crashlater"):
             chunk(sid, "Hel")
             chunk(sid, "lo")
             send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
             if scenario == "crashlater":
                 sys.exit(0)
-        elif scenario == "tools":
+        elif turn == "tools":
             update(sid, {"sessionUpdate": "agent_thought_chunk",
                          "content": {"type": "text", "text": "thinking"}})
             chunk(sid, "Let me look. ")
@@ -109,7 +115,7 @@ while True:
                          "status": "failed", "rawOutput": "exit 1"})
             chunk(sid, "Done.")
             send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
-        elif scenario == "permission":
+        elif turn == "permission":
             update(sid, {"sessionUpdate": "tool_call", "toolCallId": "p1",
                          "title": "Run rm -rf build", "kind": "execute", "status": "pending"})
             send({"jsonrpc": "2.0", "id": 100, "method": "session/request_permission",
@@ -124,7 +130,7 @@ while True:
             chosen = outcome.get("optionId", outcome["outcome"])
             chunk(sid, "permission: " + chosen)
             send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
-        elif scenario == "cancel":
+        elif turn == "cancel":
             chunk(sid, "working")
             # waits for the client's cancel, then reports it
             while True:
@@ -132,12 +138,12 @@ while True:
                 if m.get("method") == "session/cancel":
                     break
             send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "cancelled"}})
-        elif scenario == "ignorecancel":
+        elif turn == "ignorecancel":
             chunk(sid, "working")
             # never answers and never looks at the client again
             while True:
                 time.sleep(60)
-        elif scenario == "permafter":
+        elif turn == "permafter":
             chunk(sid, "working")
             while True:
                 m = read()
@@ -150,7 +156,7 @@ while True:
                                           "kind": "allow_once"}]}})
             wait_response(100)
             send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "cancelled"}})
-        elif scenario == "cancelperm":
+        elif turn == "cancelperm":
             send({"jsonrpc": "2.0", "id": 100, "method": "session/request_permission",
                   "params": {"sessionId": sid, "toolCall": {"toolCallId": "p1", "title": "Run it"},
                              "options": [{"optionId": "allow-once", "name": "Allow once",
@@ -164,16 +170,16 @@ while True:
                 elif m.get("id") == 100:
                     got_reply = True
             send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "cancelled"}})
-        elif scenario == "crash":
+        elif turn == "crash":
             chunk(sid, "partial")
             sys.stderr.write("boom: out of memory\n")
             sys.stderr.flush()
             sys.exit(3)
-        elif scenario == "refuse":
+        elif turn == "refuse":
             send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "refusal"}})
-        elif scenario == "maxtokens":
+        elif turn == "maxtokens":
             send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "max_tokens"}})
-        elif scenario == "fsprobe":
+        elif turn == "fsprobe":
             send({"jsonrpc": "2.0", "id": 200, "method": "fs/read_text_file",
                   "params": {"sessionId": sid, "path": "/x"}})
             reply = wait_response(200)

@@ -627,7 +627,7 @@ impl Bridge {
                     metadata.current_version = Some(number);
                     // the session gone back to may have been told of
                     // another printer
-                    metadata.printer_told = None;
+                    metadata.printer_told = Some(store::TOLD_UNKNOWN.to_string());
                 });
                 let mut pipeline = self.pipeline();
                 pipeline.parameters = refresh_parameters(&self.root);

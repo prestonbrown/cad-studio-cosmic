@@ -95,6 +95,10 @@ pub struct ChatMessage {
     pub attachments: Vec<String>,
 }
 
+/// The `printer_told` of a session that may or may not have heard of a
+/// printer: its next turn is told how things stand, whatever that is.
+pub const TOLD_UNKNOWN: &str = "unknown";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProjectMetadata {
     pub session_id: Option<String>,
@@ -126,7 +130,8 @@ pub struct ProjectMetadata {
         skip_serializing_if = "Option::is_none"
     )]
     pub filament_slots: Option<u8>,
-    /// What the stored agent session was last told about the printer.
+    /// What the stored agent session was last told about the printer: the
+    /// line it got, nothing for no printer, or [`TOLD_UNKNOWN`].
     #[serde(
         default,
         rename = "printerTold",

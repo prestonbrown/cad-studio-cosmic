@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 use engine::agent::claude::TurnRequest;
 use engine::agent::session::{EngineEvent, Session, TurnOutcome};
 use engine::agent::tool_summary::{ToolAction, ToolTitle};
+use engine::printers::{Printer, PrinterSource};
+use engine::project::printer::choose;
 use engine::project::store::load_metadata;
 use engine::settings::Settings;
 
@@ -437,5 +439,73 @@ async fn codex_turn_failed_reports_stashed_error_message() {
             assert_eq!(exit_code, &Some(0), "the child exited clean");
         }
         other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codex_session_hears_of_the_printer_until_a_turn_succeeds() {
+    let root = mk_project();
+    let dump = root.join("argv-dump.jsonl");
+    let news = "the project's printer changed";
+    // whether the turn's message carried the news, and how the turn ended
+    let mut spawns = 0;
+    let mut turn = async |scenario: PathBuf, cancel: bool| {
+        let guard = ENV_LOCK.lock().await;
+        // SAFETY: all setters and readers of the CAD_* variables hold ENV_LOCK.
+        unsafe {
+            std::env::set_var("CAD_TEST_CLAUDE", fixture_fake("fake_codex.py"));
+            std::env::set_var("CAD_FAKE_SCENARIO", scenario);
+            std::env::set_var("CAD_STUDIO_RUNNING_PROCESSES", root.join("registry"));
+            std::env::set_var("CAD_FAKE_ARGV_OUT", &dump);
+            std::env::remove_var("CAD_FAKE_STDERR");
+        }
+        let mut session = Session::new(codex_settings()).with_system_template(system_template());
+        let mut handle = session.run_turn(&root, &codex_request());
+        if cancel {
+            loop {
+                match handle.events.recv().await {
+                    Some(EngineEvent::Started { .. }) => break,
+                    Some(_) => {}
+                    None => panic!("the turn never started"),
+                }
+            }
+            handle.cancel();
+        }
+        let events = collect_until_finished(&mut handle).await;
+        drop(guard);
+        spawns += 1;
+        let told = argv_of(&dump, spawns - 1)
+            .iter()
+            .any(|arg| arg.contains(news));
+        (told, finished(&events).clone())
+    };
+    let good = fixture_fake("scenarios/codex-turn.jsonl");
+    let bad = fixture_fake("scenarios/codex-failed.jsonl");
+    let slow = root.join("slow.jsonl");
+    std::fs::write(
+        &slow,
+        "{\"type\":\"thread.started\",\"thread_id\":\"th_codex_1\"}\n#sleep 5000\n",
+    )
+    .unwrap();
+    let printer = |side: f64| Printer {
+        source: PrinterSource::Manual,
+        name: format!("{side}"),
+        bed: [side, side],
+        height: None,
+        nozzles: vec![0.4],
+        filaments: Vec::new(),
+    };
+
+    turn(good.clone(), false).await;
+    for (side, cut_off, cancel) in [(350.0, &slow, true), (100.0, &bad, false)] {
+        choose(&root, &printer(side), 1).unwrap();
+        let (told, outcome) = turn(cut_off.clone(), cancel).await;
+        assert!(told);
+        assert!(
+            !matches!(outcome, TurnOutcome::Success { .. }),
+            "{outcome:?}"
+        );
+        assert!(turn(good.clone(), false).await.0, "said again");
+        assert!(!turn(good.clone(), false).await.0, "said once");
     }
 }

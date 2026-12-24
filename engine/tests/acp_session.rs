@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use engine::agent::claude::TurnRequest;
 use engine::agent::session::{EngineEvent, Session, TurnHandle, TurnOutcome};
+use engine::printers::{Printer, PrinterSource};
+use engine::project::printer::{choose, clear};
 use engine::project::store::{ProjectMetadata, load_metadata, save_metadata};
 use engine::settings::Settings;
 use serde_json::Value;
@@ -723,4 +725,78 @@ async fn an_agent_that_never_answers_the_handshake_fails_with_a_plain_message() 
         }
         other => panic!("{other:?}"),
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kept_connection_is_told_of_a_printer_once() {
+    let root = mk_project();
+    let log = root.join("received.jsonl");
+    let mut session =
+        Session::new(fake_settings("byprompt", &log)).with_system_template("SYSTEM RULES");
+    let news = "the project's printer changed";
+
+    // one turn on the kept connection: whether its prompt carried the news
+    let mut turn = async |said: &str| {
+        let mut handle = session.send(
+            &root,
+            &TurnRequest {
+                prompt: said.into(),
+                references: Vec::new(),
+                images: Vec::new(),
+            },
+        );
+        if said == "[cancel]" {
+            loop {
+                match handle.events.recv().await {
+                    Some(EngineEvent::TextStreaming { .. }) => break,
+                    Some(_) => {}
+                    None => panic!("the turn never spoke"),
+                }
+            }
+            handle.cancel();
+        }
+        let events = collect_until_finished(&mut handle).await;
+        assert_eq!(
+            matches!(outcome(&events), TurnOutcome::Success { .. }),
+            !said.starts_with('['),
+            "{events:?}"
+        );
+        let messages = received(&log);
+        let prompts = method_of(&messages, "session/prompt");
+        let text = prompts.last().unwrap()["params"]["prompt"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        (text.contains(news), text)
+    };
+    let printer = |side: f64| Printer {
+        source: PrinterSource::Manual,
+        name: format!("{side}"),
+        bed: [side, side],
+        height: None,
+        nozzles: vec![0.4],
+        filaments: Vec::new(),
+    };
+
+    turn("hello").await;
+    choose(&root, &printer(350.0), 1).unwrap();
+    assert!(turn("one").await.0);
+    assert!(!turn("two").await.0);
+    assert!(!turn("three").await.0);
+
+    for (side, cut_off) in [(100.0, "[cancel]"), (200.0, "[refuse]")] {
+        choose(&root, &printer(side), 1).unwrap();
+        assert!(turn(cut_off).await.0, "{cut_off}");
+        assert!(turn("again").await.0, "said again after {cut_off}");
+        assert!(!turn("more").await.0, "said once after {cut_off}");
+    }
+
+    choose(&root, &printer(350.0), 1).unwrap();
+    turn("[cancel]").await;
+    clear(&root).unwrap();
+    let text = turn("after").await.1;
+    assert!(
+        text.contains("the project has no printer of its own"),
+        "{text}"
+    );
 }

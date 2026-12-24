@@ -1135,3 +1135,98 @@ async fn unspawnable_agent_ends_turn_start_failed() {
         other => panic!("expected StartFailed, got {other:?}"),
     }
 }
+
+/// A turn canceled as soon as the agent has started; its message.
+async fn canceled(root: &Path, settings: &Settings) -> String {
+    let dump = root.join("argv-dump.jsonl");
+    let guard = ENV_LOCK.lock().await;
+    // SAFETY: all setters and readers of the CAD_* variables hold ENV_LOCK.
+    unsafe {
+        std::env::set_var("CAD_TEST_CLAUDE", fixture_fake("fake_claude.py"));
+        std::env::set_var(
+            "CAD_FAKE_SCENARIO",
+            fixture_fake("scenarios/cancel-mid-stream.jsonl"),
+        );
+        std::env::set_var("CAD_STUDIO_RUNNING_PROCESSES", root.join("registry"));
+        std::env::set_var("CAD_FAKE_ARGV_OUT", &dump);
+        std::env::remove_var("CAD_FAKE_STDERR");
+    }
+    let mut session = Session::new(settings.clone()).with_system_template(system_template());
+    let mut handle = session.run_turn(
+        root,
+        &TurnRequest {
+            prompt: "please respond".into(),
+            references: Vec::new(),
+            images: Vec::new(),
+        },
+    );
+    loop {
+        match handle.events.recv().await {
+            Some(EngineEvent::Started { .. }) => break,
+            Some(_) => {}
+            None => panic!("the turn never started"),
+        }
+    }
+    handle.cancel();
+    let events = collect_until_finished(&mut handle).await;
+    assert!(matches!(finished(&events), TurnOutcome::Cancelled));
+    drop(guard);
+    last_argv_value(&dump, "-p")
+}
+
+/// A turn the agent answers with an error; its message.
+async fn failed(root: &Path, settings: &Settings) -> String {
+    let dump = root.join("argv-dump.jsonl");
+    let events = run_fake_with(
+        root,
+        &fixture_fake("scenarios/error-result.jsonl"),
+        settings,
+        Some(&dump),
+    )
+    .await;
+    assert!(matches!(finished(&events), TurnOutcome::Failed { .. }));
+    last_argv_value(&dump, "-p")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_the_agent_may_not_have_received_is_sent_again() {
+    let root = mk_project();
+    let settings = Settings::default();
+    let news = "the project's printer changed";
+    said(&root, &settings).await;
+
+    choose(&root, &printer("Big One", 350.0), 1).unwrap();
+    assert!(canceled(&root, &settings).await.contains(news));
+    assert!(said(&root, &settings).await.1.contains(news));
+    assert!(!said(&root, &settings).await.1.contains(news));
+
+    choose(&root, &printer("Small One", 100.0), 1).unwrap();
+    assert!(failed(&root, &settings).await.contains(news));
+    assert!(said(&root, &settings).await.1.contains(news));
+    assert!(!said(&root, &settings).await.1.contains(news));
+
+    // the agent may have heard of a printer that is gone again by now
+    choose(&root, &printer("Big One", 350.0), 1).unwrap();
+    canceled(&root, &settings).await;
+    clear(&root).unwrap();
+    let message = said(&root, &settings).await.1;
+    assert!(
+        message.contains("the project has no printer of its own"),
+        "{message}"
+    );
+    let message = said(&root, &settings).await.1;
+    assert!(!message.contains("printer of its own"), "{message}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_session_that_was_cut_off_is_told_again() {
+    let root = mk_project();
+    let settings = Settings::default();
+    choose(&root, &printer("Mine", 200.0), 1).unwrap();
+    canceled(&root, &settings).await;
+    let (_, message) = said(&root, &settings).await;
+    assert!(
+        message.contains("the project's printer changed"),
+        "{message}"
+    );
+}
