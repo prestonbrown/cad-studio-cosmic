@@ -3,7 +3,7 @@
 use engine::parsing::slicer::{Plate, parse_slicer_project};
 use engine::parsing::{Part, TriangleColor};
 use engine::printers::{Places, Printer, PrinterSource, Slicer, installed, target};
-use engine::slicing::presets::{PresetError, Target};
+use engine::slicing::presets::{PresetError, PresetLibrary, Target, VendorDir};
 use engine::slicing::write::write_project;
 use serde_json::{Value, json};
 use std::io::Read as _;
@@ -203,6 +203,14 @@ fn a_user_preset_without_its_parent_or_under_a_stock_name_is_left_out() {
     );
     let printers = installed(&home.places());
     assert!(!names(&printers).contains(&"Orphan"));
+    let system = home.config("OrcaSlicer").join("system");
+    let user = home.config("OrcaSlicer").join("user/42");
+    let dirs = [VendorDir {
+        dir: &system,
+        only: None,
+    }];
+    let library = PresetLibrary::load(Slicer::OrcaSlicer, &dirs, Some(&user));
+    assert!(!library.printers().contains(&"Orphan"));
     let ant: Vec<&Printer> = printers
         .iter()
         .filter(|printer| printer.name == "Acme Ant 0.4 nozzle")
