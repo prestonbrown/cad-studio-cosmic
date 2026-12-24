@@ -127,16 +127,19 @@ use engine::parsing::slicer::Plate;
 use engine::parsing::stl::parse_stl;
 use engine::parsing::threemf::parse_3mf;
 use engine::parsing::{Box3, Part};
+use engine::printers::Printer;
 use engine::project::folder;
 use engine::project::manifest::Manifest;
+use engine::project::materials;
 use engine::project::outputs::{self, MissingCtx};
 use engine::project::parameters::ModelParameter;
 use engine::project::plates::{self, Listing};
 use engine::project::printer::{self, TooTall, too_tall};
-use engine::project::store::{self, ProjectStoreError};
+use engine::project::store::{self, ProjectMetadata, ProjectStoreError};
 use engine::settings::{MeasurementUnit, PartsLayout, Settings};
 use engine::slicing::check::Problem;
-use engine::slicing::write::color_need;
+use engine::slicing::fit::Needs;
+use engine::slicing::write::{color_need, slots_with_parts};
 use engine::watch::{ReloadKind, WatchHandle, watch_directory};
 use viewer::camera_input::CameraInput;
 use viewer::render::markers;
@@ -158,6 +161,7 @@ use crate::plate_choice::{self, PlateChoice, Plates, Step};
 use crate::printer_choice::{self, Outcome, PrinterChoice};
 use crate::settings_store::SettingsStore;
 use crate::slicer_printers::{self, Found};
+use crate::slicer_project;
 use crate::ui::{
     self, Backdrop, Symbol, Tone,
     icon::icon,
@@ -246,6 +250,15 @@ pub enum Message {
     PlatesListed(u64, Listing),
     /// The project's printer control and its card.
     Printer(printer_choice::Message),
+    /// The same for the printer of the plate in this file.
+    PlatePrinter(String, printer_choice::Message),
+    /// The filament type of a color, or of every other; `None` goes back to
+    /// the design's.
+    Material(Option<[u8; 3]>, Option<String>),
+    /// Open the project's settings.
+    ShowProjectSettings,
+    /// The colors of all the plates.
+    ColorsRead(Vec<([u8; 3], Vec<String>)>),
     /// The notice with this number has been up long enough.
     NoticeExpired(u64),
     /// A measure pick settled (the viewer-pick thread → relay): the
@@ -327,8 +340,42 @@ enum PaneEvent {
     Picked(Option<[f32; 3]>),
     PlateLoaded(plate_choice::Stamp, Option<Arc<plate_choice::Contents>>),
     PlatesListed(u64, Listing),
-    PrintersListed(u64, Found),
+    PrintersListed(PrinterOf, u64, Found, Option<Needs>),
     MemoryShortage(bool),
+    ColorsRead(Vec<([u8; 3], Vec<String>)>),
+}
+
+/// One plate's own printer.
+pub struct PlatePrinter {
+    pub file: String,
+    pub title: String,
+    pub choice: PrinterChoice,
+}
+
+impl PlatePrinter {
+    /// Take what `metadata` stores for the plate.
+    fn read(&mut self, metadata: &ProjectMetadata) {
+        let own = metadata.plate_printers.get(&self.file).cloned();
+        let slots = own.as_ref().and_then(|own| own.slots);
+        self.choice.show(own.map(|own| own.printer), slots);
+    }
+}
+
+/// Which printer control is meant: the project's, or that of the plate in a
+/// file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PrinterOf {
+    Project,
+    Plate(String),
+}
+
+impl PrinterOf {
+    fn message(self, message: printer_choice::Message) -> Message {
+        match self {
+            PrinterOf::Project => Message::Printer(message),
+            PrinterOf::Plate(file) => Message::PlatePrinter(file, message),
+        }
+    }
 }
 
 /// The PaneEvent → Message translation every consumer of the relay uses
@@ -340,10 +387,11 @@ fn relay_message(event: PaneEvent) -> Message {
         PaneEvent::Picked(hit) => Message::Picked(hit),
         PaneEvent::PlateLoaded(stamp, contents) => Message::PlateLoaded(stamp, contents),
         PaneEvent::PlatesListed(scan, listing) => Message::PlatesListed(scan, listing),
-        PaneEvent::PrintersListed(number, found) => {
-            Message::Printer(printer_choice::Message::Listed(number, found))
+        PaneEvent::PrintersListed(of, number, found, needs) => {
+            of.message(printer_choice::Message::Listed(number, found, needs))
         }
         PaneEvent::MemoryShortage(short) => Message::MemoryShortage(short),
+        PaneEvent::ColorsRead(colors) => Message::ColorsRead(colors),
     }
 }
 
@@ -448,8 +496,19 @@ pub struct ViewerPane {
     /// manifest's.
     plate_bed: Option<[f64; 2]>,
     /// The project's printer: it sets the bed and the height the plate is
-    /// checked against.
+    /// checked against, unless the plate has one of its own.
     pub printer: PrinterChoice,
+    /// The plates that can have a printer of their own.
+    pub plate_printers: Vec<PlatePrinter>,
+    /// The colors that print, a filament each, with the parts in each: read
+    /// for the project's settings.
+    pub printed_colors: Vec<([u8; 3], Vec<String>)>,
+    /// The filament types the user set, by color.
+    pub filament_types: BTreeMap<String, String>,
+    /// The filament type of projects that name none.
+    pub default_filament: Option<String>,
+    /// The printer of projects without one, and its filaments.
+    default_printer: Option<(Printer, u8)>,
     plate_too_tall: Vec<TooTall>,
     /// The colors the plate in view prints.
     plate_colors: usize,
@@ -593,8 +652,16 @@ impl ViewerPane {
             plate_bed: None,
             printer: {
                 let metadata = store::load_metadata_or_new(project_root);
-                PrinterChoice::new(metadata.printer, metadata.filament_slots)
+                let mut choice = PrinterChoice::new(metadata.printer, metadata.filament_slots);
+                choice.set_wider(printer_model.clone());
+                choice
             },
+            plate_printers: Vec::new(),
+            printed_colors: Vec::new(),
+            filament_types: store::load_metadata_or_new(project_root).filament_types,
+            default_filament: stored.filament_type.clone(),
+            default_printer: (stored.default_printer())
+                .map(|(printer, slots)| (printer.clone(), slots)),
             plate_too_tall: Vec::new(),
             plate_colors: 0,
             plate_problems: Vec::new(),
@@ -803,7 +870,21 @@ impl ViewerPane {
             Message::ToggleLoops => self.tools.player.loops = !self.tools.player.loops,
             Message::Tick(now) => self.tick(now),
             Message::MemoryShortage(short) => self.memory_short = short,
-            Message::Printer(message) => return self.update_printer(message),
+            Message::Printer(message) => return self.update_printer(PrinterOf::Project, message),
+            Message::PlatePrinter(file, message) => {
+                return self.update_printer(PrinterOf::Plate(file), message);
+            }
+            Message::Material(color, kind) => {
+                let saved = materials::choose(&self.project_root, color, kind.as_deref());
+                self.filament_types =
+                    store::load_metadata_or_new(&self.project_root).filament_types;
+                if saved.is_err() {
+                    return self.pass_notice(fl!("printer-not-saved"));
+                }
+            }
+            Message::ColorsRead(colors) => self.printed_colors = colors,
+            // the shell's
+            Message::ShowProjectSettings => {}
             Message::NoticeExpired(number) => {
                 if number == self.notices {
                     self.notice = None;
@@ -821,45 +902,82 @@ impl ViewerPane {
 
     /// Step back out of the open printer card; `false` when it is closed.
     pub fn take_escape(&mut self) -> bool {
-        if !self.printer.is_open() {
-            return false;
-        }
         let settings = self.settings.clone();
-        self.printer
-            .update(printer_choice::Message::Escape, || settings.load());
+        let plates = self
+            .plate_printers
+            .iter_mut()
+            .map(|plate| &mut plate.choice);
+        let Some(open) = std::iter::once(&mut self.printer)
+            .chain(plates)
+            .find(|choice| choice.is_open())
+        else {
+            return false;
+        };
+        open.update(printer_choice::Message::Escape, || settings.load());
         true
     }
 
     /// One message for the printer control: a listing it asks for is read
     /// off this thread, and a change is kept and drawn at once.
-    fn update_printer(&mut self, message: printer_choice::Message) -> Task<Message> {
+    fn update_printer(&mut self, of: PrinterOf, message: printer_choice::Message) -> Task<Message> {
         let settings = self.settings.clone();
-        let outcome = self.printer.update(message, || settings.load());
+        let choice = match &of {
+            PrinterOf::Project => &mut self.printer,
+            PrinterOf::Plate(file) => {
+                let plate = self
+                    .plate_printers
+                    .iter_mut()
+                    .find(|plate| plate.file == *file);
+                let Some(plate) = plate else {
+                    return Task::none();
+                };
+                &mut plate.choice
+            }
+        };
+        let outcome = choice.update(message, || settings.load());
         let saved = match outcome {
             Outcome::Nothing => return Task::none(),
             Outcome::List(number) => {
                 let events = self.events.clone();
+                let root = self.project_root.clone();
                 let _ = thread::Builder::new()
                     .name("viewer-printers".into())
                     .spawn(move || {
+                        let plate = match &of {
+                            PrinterOf::Project => None,
+                            PrinterOf::Plate(file) => Some(file.as_str()),
+                        };
                         let found = slicer_printers::find(&slicer_printers::here());
-                        let _ = events.send(PaneEvent::PrintersListed(number, found));
+                        let needs = slicer_project::needs(&root, plate);
+                        let _ = events.send(PaneEvent::PrintersListed(of, number, found, needs));
                     });
                 return Task::none();
             }
-            Outcome::Changed => self.save_printer(true),
+            Outcome::Changed => self.save_printer(&of, true),
             // the preset changed, not the user's choice: the printer new
             // projects start with stays theirs
-            Outcome::Refreshed => self.save_printer(false),
+            Outcome::Refreshed => self.save_printer(&of, false),
         };
+        self.printer_changed(saved)
+    }
+
+    /// Make `printer` the project's, as a pick in its card does.
+    pub fn give_printer(&mut self, printer: Printer, slots: u8) -> Task<Message> {
+        self.printer.show(Some(printer), Some(slots));
+        let saved = self.save_printer(&PrinterOf::Project, true);
+        self.printer_changed(saved)
+    }
+
+    /// Check and draw the plate for the printers as they are now, going back
+    /// to the stored ones when the change could not be `saved`.
+    fn printer_changed(&mut self, saved: Result<(), ProjectStoreError>) -> Task<Message> {
         let notice = saved.err().map(|_| {
             let metadata = store::load_metadata_or_new(&self.project_root);
+            for plate in &mut self.plate_printers {
+                plate.read(&metadata);
+            }
             self.printer.show(metadata.printer, metadata.filament_slots);
-            let number = self.show_notice(fl!("printer-not-saved"));
-            Task::future(async move {
-                tokio::time::sleep(crate::windows::project::NOTICE_TIME).await;
-                Message::NoticeExpired(number)
-            })
+            self.pass_notice(fl!("printer-not-saved"))
         });
         self.show_plate();
         self.check_heights();
@@ -870,7 +988,13 @@ impl ViewerPane {
 
     /// Keep the card's printer in the project; `chosen` when the user picked
     /// it, which new projects then start with.
-    fn save_printer(&mut self, chosen: bool) -> Result<(), ProjectStoreError> {
+    fn save_printer(&mut self, of: &PrinterOf, chosen: bool) -> Result<(), ProjectStoreError> {
+        if let PrinterOf::Plate(file) = of {
+            let plate = self.plate_printers.iter().find(|plate| plate.file == *file);
+            let choice = plate.map(|plate| &plate.choice);
+            let own = choice.and_then(|choice| Some((choice.printer.as_ref()?, choice.slots)));
+            return printer::choose_for_plate(&self.project_root, file, own);
+        }
         let Some(printer) = self.printer.printer.clone() else {
             // this project only: new ones keep the last one chosen
             return printer::clear(&self.project_root);
@@ -883,27 +1007,124 @@ impl ViewerPane {
         Ok(())
     }
 
-    /// The bed for a plate whose file names none: the project's printer's,
-    /// else the manifest's.
+    /// Have a printer control for each of the plates there are.
+    fn follow_plates(&mut self) {
+        let plates = self.plates.several();
+        let had = self.plate_printers.iter();
+        if had
+            .map(|plate| (&plate.file, &plate.title))
+            .eq(plates.iter().map(|(a, b)| (a, b)))
+        {
+            return;
+        }
+        let metadata = store::load_metadata_or_new(&self.project_root);
+        let mut had = std::mem::take(&mut self.plate_printers);
+        self.plate_printers = plates
+            .into_iter()
+            .map(|(file, title)| {
+                if let Some(at) = had.iter().position(|plate| plate.file == file) {
+                    return PlatePrinter {
+                        title,
+                        ..had.swap_remove(at)
+                    };
+                }
+                let mut plate = PlatePrinter {
+                    file,
+                    title,
+                    choice: PrinterChoice::of_plate(None, None),
+                };
+                plate.read(&metadata);
+                plate
+            })
+            .collect();
+    }
+
+    /// Take the default printer and filament from the settings.
+    pub fn set_defaults(&mut self, settings: &Settings) {
+        self.default_filament = settings.filament_type.clone();
+        self.default_printer =
+            (settings.default_printer()).map(|(printer, slots)| (printer.clone(), slots));
+        self.printer_model = settings.printer_model.clone();
+        self.printer.set_wider(settings.printer_model.clone());
+        self.show_plate();
+        self.check_heights();
+        self.apply_arrangement();
+        self.refresh_warnings();
+    }
+
+    /// The printer of the project, with its filaments: its own, else the
+    /// default one.
+    pub fn project_prints_on(&self) -> Option<(&Printer, u8)> {
+        let own = self.printer.printer.as_ref();
+        own.map(|printer| (printer, self.printer.slots))
+            .or_else(|| (self.default_printer.as_ref()).map(|(printer, slots)| (printer, *slots)))
+    }
+
+    /// The printer the plate in view prints on, with its filaments.
+    fn plate_prints_on(&self) -> Option<(&Printer, u8)> {
+        let shown = self.plates.chosen();
+        let file = shown.as_ref().and_then(|choice| choice.path.file_name());
+        let plate = (self.plate_printers.iter())
+            .find(|plate| file.is_some_and(|file| file == plate.file.as_str()));
+        plate
+            .and_then(|plate| Some((plate.choice.printer.as_ref()?, plate.choice.slots)))
+            .or_else(|| self.project_prints_on())
+    }
+
+    /// Read the colors that print, for the project's settings: the parts' now
+    /// and, once read, those of all the plates.
+    pub fn read_colors(&mut self) {
+        self.printed_colors = slots_with_parts(&[Plate {
+            name: String::new(),
+            parts: self.model_parts.clone(),
+        }]);
+        let events = self.events.clone();
+        let root = self.project_root.clone();
+        let _ = thread::Builder::new()
+            .name("viewer-colors".into())
+            .spawn(move || {
+                let colors = slicer_project::colors(&root);
+                if !colors.is_empty() {
+                    let _ = events.send(PaneEvent::ColorsRead(colors));
+                }
+            });
+    }
+
+    /// What the design wrote about its filaments and plates.
+    pub fn manifest(&self) -> Option<&Manifest> {
+        self.manifest.as_ref()
+    }
+
+    /// The bed for a plate whose file names none: its printer's, else the
+    /// manifest's.
     fn fallback_bed(&self) -> Option<[f64; 2]> {
-        (self.printer.printer.as_ref())
-            .map(|printer| printer.bed)
+        self.plate_prints_on()
+            .map(|(printer, _)| printer.bed)
             .or_else(|| self.manifest.as_ref().and_then(|manifest| manifest.bed))
     }
 
-    /// Colors of the plate in view that the project's printer cannot load;
+    /// Colors of the plate in view that its printer cannot load;
     /// nothing without one, or for a slicer project of the user's, which
     /// carries filaments of its own.
     fn filament_excess(&self) -> Option<Excess> {
-        self.printer.printer.as_ref()?;
+        let (_, slots) = self.plate_prints_on()?;
         if self.plates.shows_slicer_project() {
             return None;
         }
-        filaments::excess(self.plate_colors, self.printer.slots)
+        filaments::excess(self.plate_colors, slots)
+    }
+
+    /// The printer the overlay names: the shown plate's, else the project's.
+    fn printer_in_view(&self, layout: PartsLayout) -> Option<&Printer> {
+        let prints_on = match layout {
+            PartsLayout::Plate => self.plate_prints_on(),
+            _ => self.project_prints_on(),
+        };
+        prints_on.map(|(printer, _)| printer)
     }
 
     fn check_heights(&mut self) {
-        let height = self.printer.printer.as_ref().and_then(|p| p.height);
+        let height = (self.plate_prints_on()).and_then(|(printer, _)| printer.height);
         self.plate_too_tall =
             height.map_or_else(Vec::new, |height| too_tall(&self.plate_parts, height));
     }
@@ -1251,7 +1472,7 @@ impl ViewerPane {
                 &self.plate_problems,
                 &self.plate_too_tall,
                 self.filament_excess(),
-                &self.printer,
+                self.printer_in_view(effective),
                 self.unit,
             );
             stack = stack.push(
@@ -1263,7 +1484,9 @@ impl ViewerPane {
         }
         // the printer stays in view with nothing to list parts of
         if !self.shows_parts_panel() {
-            let card = parts_overlay::view_printer_card(&self.printer);
+            let card = parts_overlay::view_printer_card(
+                self.project_prints_on().map(|(printer, _)| printer),
+            );
             stack = stack.push(container(card).padding([32.0, 0.0, 0.0, 10.0]));
         }
         if let Some(ctx) = overlay.filter(|_| self.show_parameters_overlay()) {
@@ -1373,6 +1596,15 @@ impl ViewerPane {
         self.refresh_warnings();
     }
 
+    /// Show a notice for a while.
+    fn pass_notice(&mut self, notice: String) -> Task<Message> {
+        let number = self.show_notice(notice);
+        Task::future(async move {
+            tokio::time::sleep(crate::windows::project::NOTICE_TIME).await;
+            Message::NoticeExpired(number)
+        })
+    }
+
     /// Put a notice over the canvas in place of any there; the number
     /// returned takes it down with [`Message::NoticeExpired`].
     pub fn show_notice(&mut self, notice: String) -> u64 {
@@ -1408,6 +1640,7 @@ impl ViewerPane {
     /// fallback lays the model out instead. An unreadable or unparseable
     /// file keeps the LAST GOOD plate (the pane's established model law).
     fn show_plate(&mut self) {
+        self.follow_plates();
         self.plates.set_bed(self.fallback_bed());
         match self.plates.advance() {
             Some(Step::Load(stamp, kind)) => {
@@ -3328,6 +3561,48 @@ mod tests {
         assert_eq!(pane.filament_excess(), None);
     }
 
+    #[test]
+    fn a_plates_own_printer_checks_that_plate_alone() {
+        use printer_choice::Message as Choice;
+        let (root, mut pane) = pane("plate-printer", &[], &["golden/plate.3mf"]);
+        assert!(pane.plate_printers.is_empty(), "one plate has none");
+        let output = folder::output_dir(&root);
+        std::fs::copy(output.join("plate.3mf"), output.join("plate-2.3mf")).unwrap();
+        reload_plates(&mut pane);
+        enter_printer(&mut pane, "300", "300");
+        let outside = |pane: &ViewerPane| {
+            let past = |problem: &Problem| matches!(problem, Problem::OutsideBed { .. });
+            (
+                pane.plate_problems.iter().any(past),
+                !pane.plate_too_tall.is_empty(),
+            )
+        };
+        assert_eq!(outside(&pane), (false, false));
+
+        let small = Printer {
+            bed: [1.0, 1.0],
+            height: Some(1.0),
+            ..pane.printer.printer.clone().unwrap()
+        };
+        let own = "plate-2.3mf".to_string();
+        let _ = pane.update(Message::PlatePrinter(own.clone(), Choice::Pick(small)));
+        pane.settle_plate();
+        assert_eq!(outside(&pane), (false, false), "the first is in view");
+        let _ = pane.update(Message::ChoosePlate(PlateChoice {
+            path: output.join(&own),
+            plate: 0,
+        }));
+        pane.settle_plate();
+        assert_eq!(outside(&pane), (true, true));
+        let stored = store::load_metadata_or_new(&root);
+        assert_eq!(stored.plate_printers.keys().collect::<Vec<_>>(), [&own]);
+        assert_eq!(stored.printer.unwrap().bed[0], 300.0);
+
+        let _ = pane.update(Message::PlatePrinter(own, Choice::UseDefault));
+        pane.settle_plate();
+        assert_eq!(outside(&pane), (false, false));
+    }
+
     /// Every text the model view lays out.
     fn texts(pane: &ViewerPane) -> Vec<String> {
         use cosmic::iced::advanced::renderer::Headless;
@@ -3431,6 +3706,7 @@ mod tests {
                 printers: vec![preset(250.0)],
                 unreadable: Vec::new(),
             },
+            None,
         );
         let _ = pane.update(Message::Printer(listed));
         let metadata = store::load_metadata_or_new(&root);

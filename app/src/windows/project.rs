@@ -43,6 +43,7 @@ use engine::agent::session::EngineEvent;
 use engine::project::folder;
 use engine::project::layout::{LayoutNode, PaneKind};
 use engine::project::manifest::Manifest;
+use engine::project::materials::Materials;
 use engine::project::printer;
 use engine::project::store::Action;
 use engine::project::store::{self, ProjectMetadata};
@@ -58,15 +59,18 @@ use crate::chat_view::{self, ChatPane, QueueItem};
 use crate::fl;
 use crate::panes;
 use crate::parameters_view;
+use crate::printer_choice::{self, Outcome, PrinterChoice};
 use crate::schematic::SchematicPane;
 use crate::settings_store::SettingsStore;
 use crate::shortcuts::{Context, KeyBind, When, bare, ctrl, ctrl_shift};
-use crate::slicer_project::{self, Note};
+use crate::slicer_printers;
+use crate::slicer_project::{self, Note, Told};
 use crate::typography;
 use crate::ui::surface::{self, Corner, Shadow};
 use crate::ui::{self, Backdrop, Symbol, Tone};
 use crate::version_menu;
 use crate::viewer_pane::ViewerPane;
+use crate::windows::project_settings::{self, Ask, Sheet};
 use engine::settings::SettingsError;
 
 /// Upstream's default project window size (the WindowGroup
@@ -183,6 +187,7 @@ pub enum Command {
     Export,
     Reveal,
     OpenInSlicer,
+    ProjectSettings,
     /// An app command listed in the View menu.
     App(AppCommand),
 }
@@ -266,7 +271,13 @@ pub enum Message {
     /// on anything else — zip missing included (the failed activity row).
     ExportDone(Option<PathBuf>),
     /// "Open in Slicer" has handed its file over, with what to tell the user.
-    SlicerOpened(Vec<Note>),
+    SlicerOpened(Vec<Told>),
+    /// The project to open has no printer: ask for one.
+    AskSlicerPrinter,
+    SlicerPrinter(Ask),
+    /// Return (`false`) or Escape (`true`) with a sheet up.
+    SheetKey(bool),
+    CloseSheet,
     /// An issue button opened/closed its list (`None` closes).
     ToggleIssues(Option<IssueKind>),
     /// An outside click dismissed whichever header card was open.
@@ -368,6 +379,8 @@ pub struct ProjectWindow {
     focus_flash: Option<PaneKind>,
     /// "Open in Slicer" is at work.
     slicer_opening: bool,
+    /// The sheet up over the window.
+    pub sheet: Option<Sheet>,
     /// The pane the user last pointed at or focused by command; plain-key
     /// shortcuts (F fits the view) act on it.
     focused_pane: Option<PaneKind>,
@@ -590,6 +603,7 @@ impl ProjectWindow {
             version_card: None,
             focus_flash: None,
             slicer_opening: false,
+            sheet: None,
             focused_pane: None,
             grip_held: None,
             grip_hover: None,
@@ -787,7 +801,19 @@ impl ProjectWindow {
             Message::AttachChosen(Err(_cancelled)) => Task::none(),
             Message::ExportChosen(result) => self.export_chosen(result),
             Message::ExportDone(destination) => self.export_done(destination),
-            Message::SlicerOpened(notes) => self.slicer_opened(notes),
+            Message::SlicerOpened(told) => self.slicer_opened(told),
+            Message::AskSlicerPrinter => {
+                let mut choice = PrinterChoice::default();
+                let task = self.ask(&mut choice, printer_choice::Message::Open);
+                self.sheet = Some(Sheet::SlicerPrinter(choice));
+                task
+            }
+            Message::SlicerPrinter(answer) => self.slicer_printer(answer),
+            Message::SheetKey(escape) => self.sheet_key(escape),
+            Message::CloseSheet => {
+                self.sheet = None;
+                Task::none()
+            }
             Message::ToggleIssues(kind) => {
                 self.shown_issues = kind;
                 // the window's popover is a single slot: the two cards are
@@ -862,6 +888,10 @@ impl ProjectWindow {
             // localized prompt — the button is disabled while busy
             // (upstream `.disabled(project.isBusy)`); this guard is the
             // belt over the bridge's own busy refusal
+            Viewer::ShowProjectSettings => {
+                self.show_settings();
+                return Task::none();
+            }
             Viewer::RequestMotionStudy => {
                 if !self.is_busy() {
                     let _ = self.bridge.enqueue(
@@ -1400,14 +1430,115 @@ impl ProjectWindow {
                 if std::mem::replace(&mut self.slicer_opening, true) {
                     return Task::none();
                 }
-                let request = self.slicer_request();
-                CosmicTask::future(async move {
-                    let opening = slicer_project::prepare_off_thread(request).await;
-                    let open = crate::app::open_in_slicer;
-                    Message::SlicerOpened(slicer_project::hand_over(opening, open).await)
-                })
+                let settled = store::load_metadata_or_new(&self.root).opens_without_printer;
+                Self::open_slicer(self.slicer_request(), !settled)
+            }
+            Command::ProjectSettings => {
+                self.show_settings();
+                Task::none()
             }
         }
+    }
+
+    /// Open `request`, or with `ask` first ask for a printer it lacks.
+    fn open_slicer(request: slicer_project::Request, ask: bool) -> Task<Message> {
+        Task::future(async move {
+            if ask {
+                let asked = request.clone();
+                let lacks = tokio::task::spawn_blocking(move || asked.lacks_printer()).await;
+                if lacks.unwrap_or(false) {
+                    return Message::AskSlicerPrinter;
+                }
+            }
+            let openings = slicer_project::prepare_off_thread(request).await;
+            let open = crate::app::open_in_slicer;
+            Message::SlicerOpened(slicer_project::hand_over(openings, open).await)
+        })
+    }
+
+    /// Fold `message` into the choice of the slicer question, reading the
+    /// printers when it asks for them.
+    fn ask(&self, choice: &mut PrinterChoice, message: printer_choice::Message) -> Task<Message> {
+        let settings = self.settings.clone();
+        let Outcome::List(number) = choice.update(message, || settings.load()) else {
+            return Task::none();
+        };
+        let root = self.root.clone();
+        Task::future(async move {
+            let (found, needs) = tokio::task::spawn_blocking(move || {
+                let found = slicer_printers::find(&slicer_printers::here());
+                (found, slicer_project::needs(&root, None))
+            })
+            .await
+            .unwrap_or_default();
+            Message::SlicerPrinter(Ask::Choice(printer_choice::Message::Listed(
+                number, found, needs,
+            )))
+        })
+    }
+
+    /// The answer to which printer the project is for. The opening goes on
+    /// with the printer just chosen, also when it could not be saved.
+    fn slicer_printer(&mut self, answer: Ask) -> Task<Message> {
+        let Some(Sheet::SlicerPrinter(mut choice)) = self.sheet.take() else {
+            return Task::none();
+        };
+        match answer {
+            Ask::Cancel => {
+                self.slicer_opening = false;
+                Task::none()
+            }
+            Ask::Without => {
+                let _ = printer::open_without(&self.root);
+                Self::open_slicer(self.slicer_request(), false)
+            }
+            Ask::Choice(message) => {
+                let task = self.ask(&mut choice, message);
+                let Some(printer) = choice.printer.take() else {
+                    self.sheet = Some(Sheet::SlicerPrinter(choice));
+                    return task;
+                };
+                let given = self.viewer.give_printer(printer.clone(), choice.slots);
+                let request = slicer_project::Request {
+                    printer: Some((printer, choice.slots)),
+                    ..self.slicer_request()
+                };
+                Task::batch([
+                    given.map(Message::Viewer),
+                    Self::open_slicer(request, false),
+                ])
+            }
+        }
+    }
+
+    fn show_settings(&mut self) {
+        self.viewer.read_colors();
+        self.sheet = Some(Sheet::Settings);
+    }
+
+    /// Return presses the sheet's default button and Escape its cancel one,
+    /// after whatever is open on it.
+    fn sheet_key(&mut self, escape: bool) -> Task<Message> {
+        match &self.sheet {
+            Some(Sheet::Settings) if escape && self.viewer.take_escape() => {}
+            Some(Sheet::Settings) => self.sheet = None,
+            Some(Sheet::SlicerPrinter(choice)) if escape => {
+                let answer = if choice.is_typing() {
+                    Ask::Choice(printer_choice::Message::Escape)
+                } else {
+                    Ask::Cancel
+                };
+                return self.slicer_printer(answer);
+            }
+            Some(Sheet::SlicerPrinter(_)) | None => {}
+        }
+        Task::none()
+    }
+
+    /// The sheet's card, while one is up.
+    pub fn view_sheet(&self) -> Option<Element<'_, Message>> {
+        let sheet = self.sheet.as_ref()?;
+        Some(project_settings::view(sheet, &self.viewer))
     }
 
     /// What "Open in Slicer" is asked to open, under the settings as they
@@ -1419,18 +1550,22 @@ impl ProjectWindow {
         slicer_project::Request::new(
             self.root.clone(),
             slicer_target(&self.output_dir(), chosen),
-            settings.slicer,
-            settings.printer_model,
-            printer::of(&metadata).map(|(printer, slots)| (printer.clone(), slots)),
+            settings.slicer.clone(),
+            settings.printer_model.clone(),
+            (printer::of(&metadata))
+                .or(settings.default_printer())
+                .map(|(printer, slots)| (printer.clone(), slots)),
+            printer::own_of_plates(&metadata),
+            Materials::load(&self.root, &metadata, &settings),
         )
     }
 
-    fn slicer_opened(&mut self, notes: Vec<Note>) -> Task<Message> {
+    fn slicer_opened(&mut self, told: Vec<Told>) -> Task<Message> {
         self.slicer_opening = false;
-        if notes.is_empty() {
+        let lines: Vec<String> = told.into_iter().flat_map(slicer_lines).collect();
+        if lines.is_empty() {
             return Task::none();
         }
-        let lines: Vec<String> = notes.into_iter().map(slicer_note).collect();
         let number = self.viewer.show_notice(lines.join("\n"));
         Task::future(async move {
             tokio::time::sleep(NOTICE_TIME).await;
@@ -2075,6 +2210,8 @@ impl ProjectWindow {
             gate(has_3mf, fl!("esporta-pacchetto-2"), Command::Export),
             Item::Button(fl!("mostra-nel-finder"), None, Command::Reveal),
             gate(has_3mf, fl!("apri-in-slicer"), Command::OpenInSlicer),
+            Item::Divider,
+            Item::Button(fl!("project-settings"), None, Command::ProjectSettings),
         ]
     }
 
@@ -2452,6 +2589,24 @@ pub fn menu_key_binds() -> HashMap<KeyBind, Command> {
 }
 
 /// The line that tells a note of "Open in Slicer".
+/// What to say of one opening: which plates it took to which printer when
+/// there are others, then its notes.
+fn slicer_lines(told: Told) -> Vec<String> {
+    let share = told.share.map(|share| {
+        let plates: Vec<String> = (share.plates.iter())
+            .map(|(number, title)| crate::plate_choice::title(title, *number as usize))
+            .collect();
+        let printer = share.printer.unwrap_or_else(|| fl!("slicer-no-printer"));
+        fl!(
+            "slicer-opened-share",
+            printer = printer,
+            plates = plates.join(", ")
+        )
+    });
+    let notes = told.notes.into_iter().map(slicer_note);
+    share.into_iter().chain(notes).collect()
+}
+
 fn slicer_note(note: Note) -> String {
     match note {
         Note::PrinterNotSet => fl!("slicer-printer-not-set"),
@@ -2467,6 +2622,10 @@ fn slicer_note(note: Note) -> String {
         Note::NotStarted => fl!("slicer-not-started"),
         Note::TooManyColors(excess) => excess.project_line(),
         Note::FilamentChanges => fl!("filaments-between-plates"),
+        Note::PlatesLeft => fl!("slicer-plates-left"),
+        Note::FilamentMissing(kinds) => {
+            fl!("slicer-filament-missing", kinds = kinds.join(", "))
+        }
     }
 }
 
@@ -2511,6 +2670,7 @@ mod tests {
             Command::Export,
             Command::Reveal,
             Command::OpenInSlicer,
+            Command::ProjectSettings,
         ];
         for command in every_command {
             let in_map = binds.values().any(|c| *c == command);
@@ -3130,6 +3290,71 @@ mod tests {
         assert!(ran(&mut window));
     }
 
+    /// The notes of the one opening there was.
+    fn told(notes: Vec<Note>) -> Vec<Told> {
+        vec![Told { share: None, notes }]
+    }
+
+    #[tokio::test]
+    async fn the_slicer_question_keeps_the_printer_and_goes_on() {
+        let root = std::env::temp_dir().join(format!("cad-which-{}", uuid::Uuid::new_v4()));
+        store::create_project(
+            root.parent().unwrap(),
+            root.file_name().unwrap().to_str().unwrap(),
+        )
+        .unwrap();
+        let store = SettingsStore::in_temp_dir();
+        let (mut window, _bridge_task) = ProjectWindow::new(root.clone(), &store);
+        let printer = engine::printers::Printer {
+            source: engine::printers::PrinterSource::Manual,
+            name: "Mine".into(),
+            bed: [200.0, 200.0],
+            height: None,
+            nozzles: vec![0.4],
+            filaments: Vec::new(),
+        };
+        let choice = |message| Message::SlicerPrinter(Ask::Choice(message));
+
+        // canceled, it asks again next time
+        window.slicer_opening = true;
+        let _ = window.update(Message::AskSlicerPrinter);
+        let _ = window.update(choice(printer_choice::Message::Enter));
+        let _ = window.update(Message::SheetKey(true));
+        assert!(window.sheet.is_some(), "Escape leaves the form first");
+        let _ = window.update(Message::SheetKey(true));
+        assert!(window.sheet.is_none() && !window.slicer_opening);
+        assert!(!store::load_metadata_or_new(&root).opens_without_printer);
+
+        window.slicer_opening = true;
+        let _ = window.update(Message::AskSlicerPrinter);
+        let going = window.update(choice(printer_choice::Message::Pick(printer.clone())));
+        assert!(going.units() > 0 && window.sheet.is_none() && window.slicer_opening);
+        assert_eq!(
+            store::load_metadata_or_new(&root).printer,
+            Some(printer.clone())
+        );
+        assert_eq!(window.viewer.printer.printer, Some(printer));
+
+        let _ = window.update(Message::AskSlicerPrinter);
+        let _ = window.update(Message::SlicerPrinter(Ask::Without));
+        assert!(store::load_metadata_or_new(&root).opens_without_printer);
+    }
+
+    #[test]
+    fn several_openings_name_the_printer_and_plates_of_each() {
+        let _lang = crate::localize::pin_en();
+        let share = slicer_project::Share {
+            printer: Some("P1S".into()),
+            plates: vec![(1, String::new()), (2, "Lids".into())],
+        };
+        let lines = slicer_lines(Told {
+            share: Some(share),
+            notes: vec![Note::PlatesLeft],
+        });
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("P1S") && lines[0].ends_with("Plate 1, Lids"));
+    }
+
     #[tokio::test]
     async fn a_slicer_opening_tells_what_was_left_out() {
         let _lang = crate::localize::pin_en();
@@ -3159,12 +3384,12 @@ mod tests {
             (Note::NotJoined, "could not be prepared"),
             (Note::NotStarted, "did not start"),
         ] {
-            let _ = window.update(Message::SlicerOpened(vec![note]));
+            let _ = window.update(Message::SlicerOpened(told(vec![note])));
             let notice = window.viewer.notice().expect("a notice");
             assert!(notice.contains(said), "{notice}");
         }
         let both = vec![Note::PresetMissing, Note::NotStarted];
-        let _ = window.update(Message::SlicerOpened(both));
+        let _ = window.update(Message::SlicerOpened(told(both)));
         let notice = window.viewer.notice().expect("a notice");
         assert!(
             notice.contains("preset was not found") && notice.contains("did not start"),
@@ -3190,8 +3415,17 @@ mod tests {
         };
         printer::choose(&root, &printer, 3).unwrap();
         let store = SettingsStore::in_temp_dir();
+        let default = engine::printers::Printer {
+            name: "Default".into(),
+            ..printer.clone()
+        };
+        store
+            .update(|settings| settings.set_default_printer(Some((&default, 2))))
+            .unwrap();
         let (window, _bridge_task) = ProjectWindow::new(root.clone(), &store);
         assert_eq!(window.slicer_request().printer, Some((printer, 3)));
+        printer::clear(&root).unwrap();
+        assert_eq!(window.slicer_request().printer, Some((default, 2)));
     }
 
     /// A manifest written outside a build or turn (the output watch's

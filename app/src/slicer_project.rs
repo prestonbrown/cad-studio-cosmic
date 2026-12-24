@@ -1,19 +1,23 @@
 //! What "Open in Slicer" hands over, and to which slicer. A project made for
 //! a printer of a slicer has its plain plates joined into a project for that
-//! printer. Without one, Bambu Studio set as the slicer gets them joined for
-//! the app-wide printer. Anything else opens as it is.
+//! printer, one project for each printer when plates have their own. Without
+//! one, Bambu Studio set as the slicer gets them joined for the app-wide
+//! printer. Anything else opens as it is.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 
 use engine::parsing::slicer::Plate;
 use engine::parsing::threemf::parse_3mf;
 use engine::printers::{Printer, PrinterSource, Slicer};
-use engine::project::{folder, plates};
+use engine::project::materials::Materials;
+use engine::project::{folder, plates, printer, store};
 use engine::slicer_apps::{self, SlicerApp};
+use engine::slicing::fit::Needs;
 use engine::slicing::presets::{PresetError, Target};
 use engine::slicing::save::save_project;
-use engine::slicing::write::{color_need, write_project};
+use engine::slicing::write::{color_need, slots_with_parts, write_project};
 
 use crate::filaments::{self, Excess};
 use crate::slicer_printers::{self, Places};
@@ -28,6 +32,10 @@ pub struct Request {
     pub printer_model: Option<String>,
     /// The project's own printer and how many filaments it loads.
     pub printer: Option<(Printer, u8)>,
+    /// The printers of the plates that have one of their own, by file name.
+    pub plate_printers: BTreeMap<String, (Printer, u8)>,
+    /// The filament type of each color.
+    pub materials: Materials,
     /// Where the slicers' presets are.
     pub places: Places,
     /// The installed applications; `None` to have them listed.
@@ -42,6 +50,8 @@ impl Request {
         slicer: Option<String>,
         printer_model: Option<String>,
         printer: Option<(Printer, u8)>,
+        plate_printers: BTreeMap<String, (Printer, u8)>,
+        materials: Materials,
     ) -> Request {
         Request {
             project_root,
@@ -49,14 +59,166 @@ impl Request {
             slicer,
             printer_model,
             printer,
+            plate_printers,
+            materials,
             places: slicer_printers::here(),
             apps: None,
         }
     }
+
+    /// Whether a plate to be opened has no printer: none of its own, none of
+    /// the project's and none set in Settings. Reads the plate files.
+    pub fn lacks_printer(&self) -> bool {
+        if self.printer.is_some() || self.app_wide_printer().is_some() || !self.opens_plates() {
+            return false;
+        }
+        let plates = self.plates();
+        (plates.iter()).any(|(path, _)| self.own(path, plates.len()).is_none())
+    }
+
+    /// The printer model the plates are joined for when the project has no
+    /// printer, which only Bambu Studio's presets are looked up for.
+    fn app_wide_printer(&self) -> Option<&str> {
+        let bambu = |id: &str| id.to_lowercase().contains("bambu");
+        self.slicer.as_deref().filter(|id| bambu(id))?;
+        (self.printer_model.as_deref()).filter(|model| !model.trim().is_empty())
+    }
+
+    /// Whether the file to open is one of the plain plates.
+    fn opens_plates(&self) -> bool {
+        let name = self.file.file_name().and_then(|name| name.to_str());
+        name.and_then(folder::plate_number).is_some() && !plates::is_slicer_project(&self.file)
+    }
+
+    fn plates(&self) -> Vec<(PathBuf, String)> {
+        plates::plain_plates(&folder::output_dir(&self.project_root))
+    }
+
+    /// The printer the plate at `path`, one of `plates`, has to itself. One
+    /// that is alone has none.
+    fn own(&self, path: &Path, plates: usize) -> Option<&(Printer, u8)> {
+        let name = path.file_name()?.to_str()?;
+        self.plate_printers.get(name).filter(|_| plates > 1)
+    }
+}
+
+/// Plates that go to one printer.
+struct Group {
+    /// The plate opened when they cannot be joined.
+    file: PathBuf,
+    printer: Option<(Printer, u8)>,
+    plates: Vec<(PathBuf, String)>,
+    /// What tells its project's file from those of the other groups.
+    name: Option<String>,
+}
+
+/// The plates by printer, in the order of each printer's first plate. A file
+/// that is not a plain plate is a group of its own.
+fn groups(request: &Request) -> Vec<Group> {
+    let alone = || {
+        vec![Group {
+            file: request.file.clone(),
+            printer: request.printer.clone(),
+            plates: vec![(request.file.clone(), String::new())],
+            name: None,
+        }]
+    };
+    if !request.opens_plates() {
+        return alone();
+    }
+    let mut groups: Vec<Group> = Vec::new();
+    let plates = request.plates();
+    let count = plates.len();
+    for (path, title) in plates {
+        let printer = request
+            .own(&path, count)
+            .or(request.printer.as_ref())
+            .cloned();
+        let same = |group: &&mut Group| {
+            group.printer.as_ref().map(|(printer, _)| printer)
+                == printer.as_ref().map(|(printer, _)| printer)
+        };
+        match groups.iter_mut().find(same) {
+            Some(group) => {
+                if path == request.file {
+                    group.file = path.clone();
+                }
+                if let (Some((_, slots)), Some((_, more))) = (&mut group.printer, &printer) {
+                    *slots = (*slots).max(*more);
+                }
+                group.plates.push((path, title));
+            }
+            None => groups.push(Group {
+                file: path.clone(),
+                printer,
+                plates: vec![(path, title)],
+                name: None,
+            }),
+        }
+    }
+    match groups.len() {
+        0 => return alone(),
+        1 => {}
+        _ => name_apart(&mut groups, &request.project_root),
+    }
+    groups
+}
+
+/// Name each group after its printer, numbered where the files would be the
+/// same: one printer can be set up in two slicers.
+fn name_apart(groups: &mut [Group], root: &Path) {
+    let mut taken = Vec::new();
+    for group in groups {
+        let Some((printer, _)) = &group.printer else {
+            continue;
+        };
+        let numbered = (2..).map(|number| format!("{number} {}", printer.name));
+        let name = std::iter::once(printer.name.clone())
+            .chain(numbered)
+            .find(|name| !taken.contains(&folder::slicer_project_path(root, Some(name))));
+        taken.extend(
+            name.as_deref()
+                .map(|name| folder::slicer_project_path(root, Some(name))),
+        );
+        group.name = name;
+    }
+}
+
+/// What the plate `file` needs of a printer, or without one the plates that
+/// have none of their own; `None` when none can be read.
+pub fn needs(project_root: &Path, file: Option<&str>) -> Option<Needs> {
+    let metadata = store::load_metadata_or_new(project_root);
+    let files = plates::plain_plates(&folder::output_dir(project_root));
+    let count = files.len();
+    let plates: Vec<Plate> = files
+        .into_iter()
+        .filter(|(path, _)| {
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
+            match file {
+                Some(file) => name == file,
+                None => printer::own_of_plate(&metadata, name, count).is_none(),
+            }
+        })
+        .filter_map(|(path, name)| read_plate(&path, name))
+        .collect();
+    (!plates.is_empty()).then(|| Needs::of(&plates))
+}
+
+/// The colors of all the plain plates, each a filament of the project opened
+/// for them, with the names of the parts in it.
+pub fn colors(project_root: &Path) -> Vec<([u8; 3], Vec<String>)> {
+    let plates: Vec<Plate> = plates::plain_plates(&folder::output_dir(project_root))
+        .into_iter()
+        .filter_map(|(path, name)| read_plate(&path, name))
+        .collect();
+    slots_with_parts(&plates)
 }
 
 /// What the user is told about an opening.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Note {
     /// No printer model is set, so several plates could not be joined.
     PrinterNotSet,
@@ -79,6 +241,25 @@ pub enum Note {
     /// Every plate fits the printer, but not all of them with the same
     /// filaments loaded.
     FilamentChanges,
+    /// Of several plates for one of the printers, one was opened.
+    PlatesLeft,
+    /// The printer has no preset for these filament types.
+    FilamentMissing(Vec<String>),
+}
+
+/// Which plates an opening is for, where there are several.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Share {
+    pub printer: Option<String>,
+    /// The number and title of each plate opened.
+    pub plates: Vec<(u32, String)>,
+}
+
+/// What there is to tell of one opening.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Told {
+    pub share: Option<Share>,
+    pub notes: Vec<Note>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,7 +269,12 @@ pub struct Opening {
     /// The desktop id of the application to open it with; `None` for the
     /// system default.
     pub slicer: Option<String>,
+    /// `None` when it is the only one.
+    pub share: Option<Share>,
 }
+
+/// The project written, and the filament types it could not use.
+type Joined = (PathBuf, Vec<String>);
 
 /// Why the file opens as it is.
 enum Skip {
@@ -97,15 +283,23 @@ enum Skip {
     Tell(Note),
 }
 
-/// The file to open for `request`, joining the plates when that applies.
-/// Reads presets and plates and writes the project, so call it off the UI
-/// thread.
-pub fn prepare(request: &Request) -> Opening {
+/// The files to open for `request`, one for each printer, joining the plates
+/// when that applies. Reads presets and plates and writes the projects, so
+/// call it off the UI thread.
+pub fn prepare(request: &Request) -> Vec<Opening> {
+    let groups = groups(request);
+    let several = groups.len() > 1;
+    (groups.iter())
+        .map(|group| prepare_group(request, group, several))
+        .collect()
+}
+
+fn prepare_group(request: &Request, group: &Group, several: bool) -> Opening {
     let mut slicer = request.slicer.clone();
-    let source = request.printer.as_ref().map(|(printer, _)| &printer.source);
+    let source = group.printer.as_ref().map(|(printer, _)| &printer.source);
     let joined = match source {
         // a slicer project of the user's opens as itself
-        _ if plates::is_slicer_project(&request.file) => Err(Skip::Quietly),
+        _ if plates::is_slicer_project(&group.file) => Err(Skip::Quietly),
         Some(source @ PrinterSource::Preset { slicer: wanted, .. }) => {
             let apps = match &request.apps {
                 Some(apps) => apps.clone(),
@@ -114,41 +308,52 @@ pub fn prepare(request: &Request) -> Opening {
             match app_for(*wanted, &apps, request.slicer.as_deref()) {
                 Some(app) => {
                     slicer = Some(app);
-                    join_for_printer(request, source)
+                    join_for_printer(request, group, source)
                 }
                 None => Err(Skip::Tell(Note::SlicerMissing(*wanted))),
             }
         }
-        Some(PrinterSource::Manual) | None => join_for_setting(request),
+        Some(PrinterSource::Manual) | None => join_for_setting(request, group),
     };
+    let left = several && group.plates.len() > 1;
+    let opened: Vec<_> = (group.plates.iter())
+        .filter(|(path, _)| joined.is_ok() || *path == group.file)
+        .map(|(path, title)| {
+            let name = path.file_name().and_then(|name| name.to_str());
+            let number = name.and_then(folder::plate_number).unwrap_or(1);
+            (number, title.clone())
+        })
+        .collect();
     let (file, note) = match joined {
-        Ok(project) => (project, None),
-        Err(Skip::Quietly) => (request.file.clone(), None),
-        Err(Skip::Tell(note)) => (request.file.clone(), Some(note)),
+        Ok((project, missing)) => {
+            let missing = (!missing.is_empty()).then_some(Note::FilamentMissing(missing));
+            (project, missing)
+        }
+        Err(Skip::Quietly) => (group.file.clone(), left.then_some(Note::PlatesLeft)),
+        Err(Skip::Tell(note)) => (group.file.clone(), Some(note)),
     };
-    let notes = note.into_iter().chain(too_many_colors(request)).collect();
+    let notes = note.into_iter().chain(too_many_colors(group)).collect();
+    let share = several.then(|| Share {
+        printer: (group.printer.as_ref()).map(|(printer, _)| printer.name.clone()),
+        plates: opened,
+    });
     Opening {
         file,
         notes,
         slicer,
+        share,
     }
 }
 
-/// The note on colors the project's printer cannot load. A slicer project of
+/// The note on colors the group's printer cannot load. A slicer project of
 /// the user's carries filaments of its own.
-fn too_many_colors(request: &Request) -> Option<Note> {
-    let (_, slots) = request.printer.as_ref()?;
-    if plates::is_slicer_project(&request.file) {
+fn too_many_colors(group: &Group) -> Option<Note> {
+    let (_, slots) = group.printer.as_ref()?;
+    if plates::is_slicer_project(&group.file) {
         return None;
     }
-    // any other file is opened alone, and counts alone
-    let mut files = plates::plain_plates(&folder::output_dir(&request.project_root));
-    if files.iter().all(|(path, _)| *path != request.file) {
-        files = vec![(request.file.clone(), String::new())];
-    }
-    let plates: Vec<Plate> = files
-        .into_iter()
-        .filter_map(|(path, name)| read_plate(&path, name))
+    let plates: Vec<Plate> = (group.plates.iter())
+        .filter_map(|(path, name)| read_plate(path, name.clone()))
         .collect();
     let need = color_need(&plates);
     let largest = need.plates.iter().copied().max().unwrap_or(0);
@@ -157,17 +362,24 @@ fn too_many_colors(request: &Request) -> Option<Note> {
         .or_else(|| filaments::excess(need.total, *slots).map(|_| Note::FilamentChanges))
 }
 
-/// Open what was prepared with `open`, which answers whether the launch came
-/// back, and return everything there is to tell.
+/// Open what was prepared, one after the other, with `open`, which answers
+/// whether the launch came back, and return everything there is to tell.
 pub async fn hand_over<F: Future<Output = bool>>(
-    opening: Opening,
-    open: impl FnOnce(Option<String>, PathBuf) -> F,
-) -> Vec<Note> {
-    let mut notes = opening.notes;
-    if !open(opening.slicer, opening.file).await {
-        notes.push(Note::NotStarted);
+    openings: Vec<Opening>,
+    mut open: impl FnMut(Option<String>, PathBuf) -> F,
+) -> Vec<Told> {
+    let mut told = Vec::new();
+    for opening in openings {
+        let mut notes = opening.notes;
+        if !open(opening.slicer, opening.file).await {
+            notes.push(Note::NotStarted);
+        }
+        told.push(Told {
+            share: opening.share,
+            notes,
+        });
     }
-    notes
+    told
 }
 
 /// The installed application that is `wanted`: the one set in Settings if it
@@ -190,53 +402,53 @@ fn app_for(wanted: Slicer, apps: &[SlicerApp], setting: Option<&str>) -> Option<
 }
 
 /// [`prepare`] on a blocking thread.
-pub async fn prepare_off_thread(request: Request) -> Opening {
+pub async fn prepare_off_thread(request: Request) -> Vec<Opening> {
     let file = request.file.clone();
     let slicer = request.slicer.clone();
     tokio::task::spawn_blocking(move || prepare(&request))
         .await
-        .unwrap_or(Opening {
-            file,
-            notes: vec![Note::NotJoined],
-            slicer,
+        .unwrap_or_else(|_| {
+            vec![Opening {
+                file,
+                notes: vec![Note::NotJoined],
+                slicer,
+                share: None,
+            }]
         })
 }
 
-/// Whether the file to open is one of the plain plates.
-fn is_plain_plate(file: &Path) -> bool {
-    let name = file.file_name().and_then(|name| name.to_str());
-    name.and_then(folder::plate_number).is_some()
-}
-
-/// The plates for the project's printer, one plate or several, so that the
+/// The plates for the printer they have, one plate or several, so that the
 /// slicer opens with that printer chosen.
-fn join_for_printer(request: &Request, source: &PrinterSource) -> Result<PathBuf, Skip> {
-    if !is_plain_plate(&request.file) {
+fn join_for_printer(
+    request: &Request,
+    group: &Group,
+    source: &PrinterSource,
+) -> Result<Joined, Skip> {
+    if !request.opens_plates() {
         return Err(Skip::Quietly);
     }
-    let target = slicer_printers::target(source, &request.places).map_err(|error| {
-        Skip::Tell(match error {
-            PresetError::Unreadable { .. } => Note::PresetsUnreadable,
-            _ => Note::PresetMissing,
-        })
-    })?;
-    let files = plates::plain_plates(&folder::output_dir(&request.project_root));
-    save_joined(request, files, &target)
+    let target =
+        slicer_printers::target(source, &request.places, &request.materials).map_err(|error| {
+            Skip::Tell(match error {
+                PresetError::Unreadable { .. } => Note::PresetsUnreadable,
+                _ => Note::PresetMissing,
+            })
+        })?;
+    save_joined(request, group, &target)
 }
 
 /// The plates for the printer named in Settings, when Bambu Studio is the
 /// slicer set there.
-fn join_for_setting(request: &Request) -> Result<PathBuf, Skip> {
-    if !is_plain_plate(&request.file) {
+fn join_for_setting(request: &Request, group: &Group) -> Result<Joined, Skip> {
+    if !request.opens_plates() {
         return Err(Skip::Quietly);
     }
     let bambu = |id: &str| id.to_lowercase().contains("bambu");
     if !request.slicer.as_deref().is_some_and(bambu) {
         return Err(Skip::Quietly);
     }
-    let files = plates::plain_plates(&folder::output_dir(&request.project_root));
     // with one plate nothing is left behind, so nothing needs saying
-    let missed = |note| match files.len() {
+    let missed = |note| match group.plates.len() {
         0 | 1 => Skip::Quietly,
         _ => Skip::Tell(note),
     };
@@ -245,31 +457,27 @@ fn join_for_setting(request: &Request) -> Result<PathBuf, Skip> {
         .ok_or_else(|| missed(Note::NoPresets))?
         .map_err(failed)?;
     let model = request
-        .printer_model
-        .as_deref()
-        .filter(|model| !model.trim().is_empty())
+        .app_wide_printer()
         .ok_or_else(|| missed(Note::PrinterNotSet))?;
     let printer = library
         .find_printer(model)
         .ok_or_else(|| missed(Note::PrinterUnknown))?;
-    let target = library.target(printer).map_err(failed)?;
-    save_joined(request, files, &target)
+    let target = library
+        .target_in(printer, &request.materials)
+        .map_err(failed)?;
+    save_joined(request, group, &target)
 }
 
 /// Write the plates as one project for `target`.
-fn save_joined(
-    request: &Request,
-    files: Vec<(PathBuf, String)>,
-    target: &Target,
-) -> Result<PathBuf, Skip> {
-    let plates = files
-        .into_iter()
-        .map(|(path, name)| read_plate(&path, name))
+fn save_joined(request: &Request, group: &Group, target: &Target) -> Result<Joined, Skip> {
+    let plates = (group.plates.iter())
+        .map(|(path, name)| read_plate(path, name.clone()))
         .collect::<Option<Vec<_>>>()
         .ok_or(Skip::Tell(Note::NotJoined))?;
     let bytes = write_project(&plates, target).map_err(|_| Skip::Tell(Note::NotJoined))?;
-    save_project(&folder::slicer_project_path(&request.project_root), &bytes)
-        .map_err(|_| Skip::Tell(Note::NotJoined))
+    let wanted = folder::slicer_project_path(&request.project_root, group.name.as_deref());
+    let project = save_project(&wanted, &bytes).map_err(|_| Skip::Tell(Note::NotJoined))?;
+    Ok((project, target.missing.clone()))
 }
 
 fn read_plate(path: &Path, name: String) -> Option<Plate> {
@@ -284,6 +492,13 @@ mod tests {
     use std::io::Write as _;
 
     const PROFILES: &str = ".local/share/flatpak/app/com.bambulab.BambuStudio/current/active/files/share/BambuStudio/profiles";
+
+    /// The one opening of `request`.
+    fn only(request: &Request) -> Opening {
+        let mut openings = prepare(request);
+        assert_eq!(openings.len(), 1);
+        openings.remove(0)
+    }
 
     fn preset(profiles: &Path, kind: &str, name: &str, json: &str) {
         let folder = profiles.join("BBL").join(kind);
@@ -398,6 +613,8 @@ mod tests {
             slicer: Some("com.bambulab.BambuStudio.desktop".into()),
             printer_model: Some("P1S".into()),
             printer: None,
+            plate_printers: BTreeMap::new(),
+            materials: Materials::default(),
             places: Places {
                 home,
                 system: dir.path().join("system"),
@@ -424,14 +641,15 @@ mod tests {
 
     fn as_it_is(request: &Request, note: Option<Note>) {
         assert_eq!(
-            prepare(request),
+            only(request),
             Opening {
                 file: request.file.clone(),
                 notes: note.into_iter().collect(),
                 slicer: request.slicer.clone(),
+                share: None,
             }
         );
-        assert!(!folder::slicer_project_path(&request.project_root).exists());
+        assert!(!folder::slicer_project_path(&request.project_root, None).exists());
     }
 
     #[test]
@@ -439,7 +657,7 @@ mod tests {
         let (_dir, mut request) = chest();
         // whichever plain plate is in view
         request.file = request.file.with_file_name("plate-2.3mf");
-        let opening = prepare(&request);
+        let opening = only(&request);
         assert_eq!(opening.notes, []);
         assert_eq!(
             opening.file,
@@ -484,7 +702,7 @@ mod tests {
         as_it_is(&request, None);
 
         request.file = request.file.with_file_name("plate-2.3mf");
-        let names: Vec<_> = joined(&prepare(&request))
+        let names: Vec<_> = joined(&only(&request))
             .into_iter()
             .flat_map(|(_, parts)| parts)
             .collect();
@@ -499,7 +717,7 @@ mod tests {
             as_it_is(&request, None);
         }
         request.slicer = Some("BambuStudio.desktop".into());
-        assert_ne!(prepare(&request).file, request.file);
+        assert_ne!(only(&request).file, request.file);
     }
 
     /// Leave the project with its first plate alone.
@@ -544,7 +762,7 @@ mod tests {
         // an earlier copy serves when the host's cannot be read again
         std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
         std::fs::rename(home.join(PROFILES), &copy).unwrap();
-        let opening = prepare(&request);
+        let opening = only(&request);
         assert_eq!(opening.notes, []);
         assert_ne!(opening.file, request.file);
     }
@@ -612,13 +830,13 @@ mod tests {
             "Bambu Lab P1S 0.4 nozzle",
             vec![bambu()],
         );
-        let opening = prepare(&request);
+        let opening = only(&request);
         assert_eq!(opening.notes, []);
         assert_eq!(opening.slicer, Some(bambu().id));
         assert_eq!(joined(&opening).len(), 3);
 
         one_plate(&request);
-        let opening = prepare(&request);
+        let opening = only(&request);
         assert_ne!(opening.file, request.file);
         assert_eq!(joined(&opening).len(), 1);
     }
@@ -627,13 +845,13 @@ mod tests {
     fn a_missing_slicer_opens_the_plain_plate_with_the_settings_one_and_says_so() {
         let (_dir, request) = made_for(Slicer::OrcaSlicer, "Voron", vec![bambu()]);
         as_it_is(&request, Some(Note::SlicerMissing(Slicer::OrcaSlicer)));
-        assert!(!folder::slicer_project_path(&request.project_root).exists());
+        assert!(!folder::slicer_project_path(&request.project_root, None).exists());
     }
 
     #[test]
     fn a_preset_that_is_gone_is_told_and_a_typed_printer_changes_nothing() {
         let (_dir, mut request) = made_for(Slicer::BambuStudio, "gone", vec![bambu()]);
-        let opening = prepare(&request);
+        let opening = only(&request);
         assert_eq!(opening.notes, [Note::PresetMissing]);
         assert_eq!(
             (opening.file, opening.slicer),
@@ -741,7 +959,110 @@ mod tests {
         let system = request.places.home.join(".config/BambuStudio/system");
         std::fs::create_dir_all(&system).unwrap();
         std::fs::write(system.join("Later.opc"), "a form of tomorrow").unwrap();
-        assert_eq!(prepare(&request).notes, [Note::PresetsUnreadable]);
+        assert_eq!(only(&request).notes, [Note::PresetsUnreadable]);
+    }
+
+    #[test]
+    fn plates_of_two_printers_open_as_two_projects() {
+        let (_dir, mut request) = made_for(
+            Slicer::BambuStudio,
+            "Bambu Lab P1S 0.4 nozzle",
+            vec![bambu()],
+        );
+        let project = request.printer.clone().unwrap();
+        // the same printer as another slicer has it, which is not installed
+        let mut other = project.clone();
+        other.0.source = PrinterSource::Preset {
+            slicer: Slicer::OrcaSlicer,
+            preset: other.0.name.clone(),
+        };
+        let own = |file: &str, printer: &(Printer, u8)| (file.to_string(), printer.clone());
+        request.plate_printers = BTreeMap::from([own("plate-2.3mf", &other)]);
+        let openings = prepare(&request);
+        let share = |plates: &[(u32, &str)]| {
+            Some(Share {
+                printer: Some(project.0.name.clone()),
+                plates: (plates.iter())
+                    .map(|(number, title)| (*number, title.to_string()))
+                    .collect(),
+            })
+        };
+        assert_eq!(openings.len(), 2);
+        assert_eq!(openings[0].share, share(&[(1, ""), (10, "")]));
+        assert_eq!(openings[0].notes, []);
+        assert_eq!(joined(&openings[0]).len(), 2);
+        assert_eq!(openings[1].share, share(&[(2, "Lids")]));
+        assert_eq!(openings[1].notes, [Note::SlicerMissing(Slicer::OrcaSlicer)]);
+        assert_eq!(openings[1].file, request.file.with_file_name("plate-2.3mf"));
+
+        // a typed printer has no project, and leaves its other plate behind
+        let mut typed = project.clone();
+        typed.0.source = PrinterSource::Manual;
+        request.plate_printers =
+            BTreeMap::from([own("plate-2.3mf", &typed), own("plate-10.3mf", &typed)]);
+        let openings = prepare(&request);
+        assert_eq!(openings[1].notes, [Note::PlatesLeft]);
+        assert_eq!(openings[1].share, share(&[(2, "Lids")]));
+
+        // the only plate there is goes to the project's printer
+        for name in ["plate.3mf", "plate-10.3mf"] {
+            std::fs::remove_file(request.file.with_file_name(name)).unwrap();
+        }
+        request.file = request.file.with_file_name("plate-2.3mf");
+        let opening = only(&request);
+        assert_eq!((opening.share.clone(), joined(&opening).len()), (None, 1));
+    }
+
+    #[test]
+    fn projects_of_printers_with_one_name_are_two_files() {
+        let (_dir, mut request) = made_for(
+            Slicer::BambuStudio,
+            "Bambu Lab P1S 0.4 nozzle",
+            vec![bambu()],
+        );
+        let mut other = request.printer.clone().unwrap();
+        other.0.bed = [199.0, 200.0];
+        request.plate_printers = BTreeMap::from([("plate-2.3mf".to_string(), other)]);
+        let openings = prepare(&request);
+        assert_eq!(openings.len(), 2);
+        assert_ne!(openings[0].file, openings[1].file);
+        assert_eq!(joined(&openings[0]).len() + joined(&openings[1]).len(), 3);
+    }
+
+    #[test]
+    fn a_printer_is_lacking_while_a_plate_has_none_from_anywhere() {
+        let (_dir, mut request) = chest();
+        assert!(
+            !request.lacks_printer(),
+            "Bambu Studio has the one in Settings"
+        );
+        request.slicer = None;
+        assert!(request.lacks_printer());
+        let own = |name: &str| (name.to_string(), (typed(), 1));
+        let names = ["plate.3mf", "plate-2.3mf", "plate-10.3mf"];
+        request.plate_printers = names[..2].iter().map(|name| own(name)).collect();
+        assert!(request.lacks_printer());
+        request.plate_printers = names.iter().map(|name| own(name)).collect();
+        assert!(!request.lacks_printer());
+        request.plate_printers.clear();
+        request.printer = Some((typed(), 1));
+        assert!(!request.lacks_printer());
+        request.printer = None;
+        request.file = request.file.with_file_name("model.3mf");
+        assert!(!request.lacks_printer(), "nothing is made for a printer");
+    }
+
+    #[test]
+    fn a_filament_type_the_printer_has_no_preset_for_is_told() {
+        let (_dir, mut request) = made_for(
+            Slicer::BambuStudio,
+            "Bambu Lab P1S 0.4 nozzle",
+            vec![bambu()],
+        );
+        request.materials.default = Some("TPU".into());
+        let opening = only(&request);
+        assert_eq!(opening.notes, [Note::FilamentMissing(vec!["TPU".into()])]);
+        assert_eq!(joined(&opening).len(), 3);
     }
 
     #[tokio::test]
@@ -750,18 +1071,20 @@ mod tests {
             file: "a.3mf".into(),
             notes: vec![Note::PresetMissing],
             slicer: Some("orca.desktop".into()),
+            share: None,
         };
         for (started, told) in [
             (true, vec![Note::PresetMissing]),
             (false, vec![Note::PresetMissing, Note::NotStarted]),
         ] {
             let mut asked = None;
-            let notes = hand_over(opening.clone(), |slicer, file| {
+            let notes = hand_over(vec![opening.clone()], |slicer, file| {
                 asked = Some((slicer, file));
                 std::future::ready(started)
             })
             .await;
-            assert_eq!(notes, told);
+            let share = None;
+            assert_eq!(notes, [Told { share, notes: told }]);
             assert_eq!(asked, Some((opening.slicer.clone(), opening.file.clone())));
         }
     }

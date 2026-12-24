@@ -37,10 +37,12 @@ use cosmic::iced::Length;
 use cosmic::iced::widget::text::Wrapping;
 use cosmic::widget::{Column, Row, Space, container, scrollable};
 use engine::agent::locator::{AgentKind, AgentPath};
+use engine::project::materials;
 use engine::python::env::EnvState;
 use engine::settings::{MeasurementUnit, PrinterType, Settings};
 use engine::slicer_apps::{self, SlicerApp};
 
+use crate::printer_choice::PrinterChoice;
 use crate::sheets::PrintPrefMessage;
 use crate::ui::{self, Backdrop, Corner, Symbol, Tone, form};
 use crate::{fl, typography};
@@ -56,7 +58,7 @@ pub const WIDTH: f32 = 600.0;
 /// translation or a larger text scale run past it.
 pub fn height(tab: Tab, engine: AgentKind) -> f32 {
     match (tab, engine) {
-        (Tab::General, _) => 511.0,
+        (Tab::General, _) => 582.0,
         (Tab::Agent, AgentKind::Claude) => 667.0,
         (Tab::Agent, AgentKind::Codex) => 613.0,
         (Tab::Agent, AgentKind::Acp) => 400.0,
@@ -286,7 +288,9 @@ pub struct SettingsState {
     /// The shared print-preferences values (the Generale tab's third
     /// section renders them).
     pub printer_type: PrinterType,
-    pub printer_model: String,
+    pub printer: PrinterChoice,
+    /// The filament type of projects that name none.
+    pub filament: Option<String>,
     pub measurement_unit: MeasurementUnit,
     /// Generale: the stored slicer's desktop id, and the installed ones the
     /// picker offers (empty until the app has listed them).
@@ -325,7 +329,8 @@ impl SettingsState {
             location: settings.default_project_location.clone(),
             language: LanguageChoice::from_setting(settings.language.as_deref()),
             printer_type: settings.printer_type,
-            printer_model: settings.printer_model.clone().unwrap_or_default(),
+            printer: PrinterChoice::app_wide(settings),
+            filament: settings.filament_type.clone(),
             measurement_unit: settings.measurement_unit,
             slicer: settings.slicer.clone(),
             slicers: Vec::new(),
@@ -377,10 +382,12 @@ impl SettingsState {
             Message::LocationChosen(path) => self.location = path.clone(),
             Message::Language(language) => self.language = *language,
             Message::Slicer(id) => self.slicer = id.clone(),
+            Message::Filament(kind) => self.filament = kind.clone(),
             Message::SlicersFound(slicers) => self.slicers = slicers.clone(),
             Message::PrintPref(pref) => match pref {
                 PrintPrefMessage::PrinterType(kind) => self.printer_type = *kind,
-                PrintPrefMessage::PrinterModel(model) => self.printer_model = model.clone(),
+                // the app's, which lists the printers and keeps the choice
+                PrintPrefMessage::Printer(_) => {}
                 PrintPrefMessage::Unit(unit) => self.measurement_unit = *unit,
             },
             Message::Engine(engine) => self.engine = *engine,
@@ -439,6 +446,8 @@ pub enum Message {
     Language(LanguageChoice),
     /// The slicer picker (a desktop id; `None` is the system default).
     Slicer(Option<String>),
+    /// The default filament type; `None` leaves it to the printer.
+    Filament(Option<String>),
     /// The installed slicers were listed.
     SlicersFound(Vec<SlicerApp>),
     /// The shared print-preferences section.
@@ -493,6 +502,7 @@ pub fn persists(message: &Message) -> bool {
         Message::LocationChosen(_)
         | Message::Language(_)
         | Message::Slicer(_)
+        | Message::Filament(_)
         | Message::PrintPref(_)
         | Message::Engine(_)
         | Message::CustomPath(_, _)
@@ -522,6 +532,7 @@ pub fn stage(message: &Message, settings: &mut Settings) {
         | Message::SlicersFound(_)
         | Message::Located(_, _) => {}
         Message::Slicer(id) => settings.slicer = id.clone(),
+        Message::Filament(kind) => settings.filament_type = kind.clone(),
         Message::AcpAgent(id) => settings.acp_agent = id.clone(),
         Message::AcpCommand(line) => settings.acp_command = trimmed(line),
         Message::LocationChosen(path) => {
@@ -532,7 +543,7 @@ pub fn stage(message: &Message, settings: &mut Settings) {
         }
         Message::PrintPref(pref) => match pref {
             PrintPrefMessage::PrinterType(kind) => settings.printer_type = *kind,
-            PrintPrefMessage::PrinterModel(model) => settings.printer_model = trimmed(model),
+            PrintPrefMessage::Printer(_) => {}
             PrintPrefMessage::Unit(unit) => settings.measurement_unit = *unit,
         },
         Message::Engine(engine) => {
@@ -692,16 +703,31 @@ fn view_general(state: &SettingsState) -> Vec<Element<'_, Message>> {
             state.printer_type,
             // a project's own printer comes before this one
             fl!("printer-default-setting"),
-            &state.printer_model,
+            &state.printer,
             state.measurement_unit,
         )
         .map(|part| part.map(Message::PrintPref)),
     );
-    parts.push(form::section(vec![form::row(
-        fl!("slicer-setting"),
-        slicer_picker(state),
-    )]));
+    parts.push(form::section(vec![
+        form::row(fl!("filament-default-setting"), filament_picker(state)),
+        form::row(fl!("slicer-setting"), slicer_picker(state)),
+    ]));
     parts
+}
+
+/// "Printer's default", then the types the default printer has presets for.
+fn filament_picker(state: &SettingsState) -> Element<'_, Message> {
+    let chosen = state.filament.as_ref();
+    let kinds = materials::offered(state.printer.printer.as_ref(), chosen);
+    let selected = chosen
+        .and_then(|chosen| kinds.iter().position(|kind| kind == chosen))
+        .map_or(0, |index| index + 1);
+    let titles = std::iter::once(fl!("filament-printers"))
+        .chain(kinds.iter().cloned())
+        .collect();
+    ui::picker::picker(titles, Some(selected), move |index| {
+        Message::Filament(index.checked_sub(1).map(|at| kinds[at].clone()))
+    })
 }
 
 /// "System default", then the installed slicers. A stored slicer that is not
@@ -1222,7 +1248,14 @@ mod tests {
             ]
         );
         assert_eq!(state.printer_type, PrinterType::Resin);
-        assert_eq!(state.printer_model, "P1S");
+        let mut kept = Settings::default();
+        kept.printer_model = Some("P1S".into());
+        state.printer.store_app_wide(&mut kept);
+        assert_eq!(
+            kept.printer_model.as_deref(),
+            Some("P1S"),
+            "a typed name stays"
+        );
         assert_eq!(state.measurement_unit, MeasurementUnit::Inches);
         assert_eq!(state.location, PathBuf::from("/tmp/projects"));
     }
@@ -1359,7 +1392,7 @@ mod tests {
             &mut settings
         ));
         assert!(stage_and_persists(
-            &Message::PrintPref(PrintPrefMessage::PrinterModel("  P1S  ".into())),
+            &Message::Filament(Some("PETG".into())),
             &mut settings
         ));
         assert!(stage_and_persists(
@@ -1367,7 +1400,7 @@ mod tests {
             &mut settings
         ));
         assert_eq!(settings.printer_type, PrinterType::Sls);
-        assert_eq!(settings.printer_model.as_deref(), Some("P1S"));
+        assert_eq!(settings.filament_type.as_deref(), Some("PETG"));
         assert_eq!(settings.measurement_unit, MeasurementUnit::Centimeters);
     }
 
@@ -1442,16 +1475,14 @@ mod tests {
         state.update(&Message::Isolates(false));
         state.update(&Message::Language(LanguageChoice::English));
         state.update(&Message::LocationChosen(PathBuf::from("/tmp/loc")));
-        state.update(&Message::PrintPref(PrintPrefMessage::PrinterModel(
-            "P1S".into(),
-        )));
+        state.update(&Message::Filament(Some("PETG".into())));
         assert_eq!(state.effort, Effort::High);
         assert!(state.restricted_bash);
         assert!(!state.streaming);
         assert!(!state.isolates);
         assert_eq!(state.language, LanguageChoice::English);
         assert_eq!(state.location, PathBuf::from("/tmp/loc"));
-        assert_eq!(state.printer_model, "P1S");
+        assert_eq!(state.filament.as_deref(), Some("PETG"));
     }
 
     /// The locate rows: Verify marks the CURRENT engine checking (upstream

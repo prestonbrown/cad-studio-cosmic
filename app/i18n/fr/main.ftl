@@ -482,6 +482,7 @@ plate-too-tall = {$part} dépasse la hauteur de l’imprimante de {$distance}
 slicer-missing = {$slicer} n’est pas installé ; seul ce plateau a été ouvert.
 
 printer-default-setting = Imprimante par défaut :
+printer-filaments-setting = Filaments chargés en même temps :
 
 slicer-preset-missing = Le profil de l’imprimante est introuvable dans son slicer ; seul ce plateau a été ouvert.
 
@@ -508,3 +509,45 @@ quit-working =
        *[other] { $count } projets sont encore en cours. Quitter les arrête.
     }
 update-installed = La version {$version} est installée. Quittez puis rouvrez CAD Studio pour l’utiliser.
+
+project-settings = Réglages du projet…
+
+project-settings-title = Réglages du projet
+
+project-settings-plates = Imprimante de chaque plateau
+
+printer-default-named = Par défaut ({$printer})
+
+printer-projects = Imprimante du projet
+
+printer-use-projects = Utiliser l’imprimante du projet
+
+printer-no-default = Aucune imprimante par défaut
+
+printer-does-not-fit = Trop petites ou pas assez de filaments
+
+filament-type = Type de filament
+
+filament-default-setting = Filament par défaut :
+
+filament-as-project = {$kind} (comme ci-dessus)
+
+filament-from-design = {$kind} (conception)
+
+filament-default-named = {$kind} (par défaut)
+
+filament-printers = Par défaut de l’imprimante
+
+slicer-ask-title = Pour quelle imprimante ?
+
+slicer-ask-note = Elle est conservée pour ce projet.
+
+slicer-ask-without = Ouvrir sans imprimante
+
+slicer-no-printer = Aucune imprimante
+
+slicer-opened-share = {$printer}: {$plates}
+
+slicer-plates-left = Ses autres plateaux n’ont pas été ouverts.
+
+slicer-filament-missing = L’imprimante n’a pas de préréglage pour {$kinds} ; son filament par défaut a été utilisé.

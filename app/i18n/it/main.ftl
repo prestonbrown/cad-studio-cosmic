@@ -482,6 +482,7 @@ plate-too-tall = {$part} supera l’altezza della stampante di {$distance}
 slicer-missing = {$slicer} non è installato, quindi è stato aperto solo questo piatto.
 
 printer-default-setting = Stampante predefinita:
+printer-filaments-setting = Filamenti caricati insieme:
 
 slicer-preset-missing = Il profilo della stampante non è stato trovato nel suo slicer, quindi è stato aperto solo questo piatto.
 
@@ -508,3 +509,45 @@ quit-working =
        *[other] { $count } progetti sono ancora in lavorazione. Uscendo si interrompono.
     }
 update-installed = La versione {$version} è installata. Esci e riapri CAD Studio per usarla.
+
+project-settings = Impostazioni progetto…
+
+project-settings-title = Impostazioni progetto
+
+project-settings-plates = Stampante per ogni piatto
+
+printer-default-named = Predefinita ({$printer})
+
+printer-projects = Stampante del progetto
+
+printer-use-projects = Usa la stampante del progetto
+
+printer-no-default = Nessuna stampante predefinita
+
+printer-does-not-fit = Troppo piccole o con pochi filamenti
+
+filament-type = Tipo di filamento
+
+filament-default-setting = Filamento predefinito:
+
+filament-as-project = {$kind} (come sopra)
+
+filament-from-design = {$kind} (progetto)
+
+filament-default-named = {$kind} (predefinito)
+
+filament-printers = Predefinito della stampante
+
+slicer-ask-title = Per quale stampante?
+
+slicer-ask-note = Viene salvata per questo progetto.
+
+slicer-ask-without = Apri senza stampante
+
+slicer-no-printer = Nessuna stampante
+
+slicer-opened-share = {$printer}: {$plates}
+
+slicer-plates-left = Gli altri suoi piatti non sono stati aperti.
+
+slicer-filament-missing = La stampante non ha un profilo per {$kinds}: è stato usato il suo filamento predefinito.

@@ -35,6 +35,8 @@ const BOX: f32 = 16.0;
 const GLYPH: f32 = BOX;
 /// Between the value and the chevron box.
 const GAP: f32 = 6.0;
+/// Room beyond the widest option, so that rounding never cuts it short.
+const SLACK: f32 = 2.0;
 /// The chevron box fill against [`Tone::Quaternary`] (upstream's box
 /// reads 13 levels under the 232 form box).
 const BOX_FILL: f32 = 0.7;
@@ -102,7 +104,7 @@ fn list<'a, M: Clone + 'a>(
     .placeholder("")
     .text_size(typography::BODY)
     // the list reserves one text size for its own (hidden) handle
-    .padding([0.0, GAP + BOX - typography::BODY, 0.0, 0.0])
+    .padding([0.0, GAP + BOX - typography::BODY + SLACK, 0.0, 0.0])
     .handle(Handle::None);
     if let Some(opened) = opened {
         list = list.on_open(opened);

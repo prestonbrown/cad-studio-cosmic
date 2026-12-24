@@ -11,7 +11,6 @@
 //!
 //! ```text
 //! setup Continue                  # the first-run sheet's Continue
-//! setup PrinterModel <text>       # type into the model field
 //! welcome NewProject              # the Create New Project button
 //! sheet Name <text…>              # type a project name
 //! sheet Advance                   # the sheet's Next ( Return)
@@ -267,9 +266,6 @@ pub fn parse(script: &str) -> Result<Vec<Step>, String> {
                     ("Continue", "") => {
                         Step::Msg(Message::SetupSheet(sheets::SetupMessage::Continue))
                     }
-                    ("PrinterModel", text) => Step::Msg(Message::SetupSheet(
-                        sheets::SetupMessage::PrinterModel(text.to_string()),
-                    )),
                     _ => return Err(format!("line {}: unknown setup command", number + 1)),
                 }
             }
@@ -645,34 +641,26 @@ mod tests {
         assert!(parse("viewer Scrub soon").is_err());
     }
 
-    /// The arms the smoke-flow test executes but never asserts, plus
-    /// `PrinterModel` and `Cancel` which no test touched at all.
     #[test]
-    fn printer_model_welcome_and_cancel_arms_parse() {
+    fn welcome_and_sheet_arms_parse() {
         let steps = parse(
-            "setup PrinterModel Bambu P1S\n\
-             welcome NewProject\n\
+            "welcome NewProject\n\
              sheet Advance\n\
              sheet Cancel\n",
         )
         .unwrap();
         assert!(matches!(
-            &steps[0],
-            Step::Msg(Message::SetupSheet(sheets::SetupMessage::PrinterModel(model)))
-                if model == "Bambu P1S"
-        ));
-        assert!(matches!(
-            steps[1],
+            steps[0],
             Step::Msg(Message::Welcome(welcome::Message::NewProject))
         ));
         assert!(matches!(
-            steps[2],
+            steps[1],
             Step::Msg(Message::Welcome(welcome::Message::NewSheet(
                 welcome::new_project::Message::Advance
             )))
         ));
         assert!(matches!(
-            steps[3],
+            steps[2],
             Step::Msg(Message::Welcome(welcome::Message::NewSheet(
                 welcome::new_project::Message::Cancel
             )))

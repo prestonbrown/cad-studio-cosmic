@@ -116,6 +116,16 @@ pub fn own_of_plate<'a>(
     Some((&own.printer, slots_or_default(own.slots, &own.printer)))
 }
 
+/// The printers of the plates that have their own, by file name.
+pub fn own_of_plates(metadata: &ProjectMetadata) -> BTreeMap<String, (Printer, u8)> {
+    (metadata.plate_printers.iter())
+        .map(|(file, own)| {
+            let slots = slots_or_default(own.slots, &own.printer);
+            (file.clone(), (own.printer.clone(), slots))
+        })
+        .collect()
+}
+
 /// Give the plate `file` a printer of its own, or with `None` the project's.
 pub fn choose_for_plate(
     project_root: &Path,
@@ -174,12 +184,26 @@ impl Settings {
         slots_or_default(self.printer_slots.get(&key(printer)).copied(), printer)
     }
 
+    /// Keep the number of filaments, unless it is the printer's own and none
+    /// was set before.
+    fn remember_slots(&mut self, printer: &Printer, slots: u8) {
+        let key = key(printer);
+        if slots != default_slots(printer) || self.printer_slots.contains_key(&key) {
+            self.printer_slots.insert(key, slots);
+        }
+    }
+
+    /// The number of filaments the user set for this printer.
+    pub fn slots_set_for(&self, printer: &Printer) -> Option<u8> {
+        self.printer_slots.get(&key(printer)).copied()
+    }
+
     /// Make `printer` the one of every project without its own.
     pub fn set_default_printer(&mut self, printer: Option<(&Printer, u8)>) {
         self.printer_model = printer.map(|(printer, _)| printer.name.clone());
         self.default_printer = printer.map(|(printer, _)| printer.clone());
         if let Some((printer, slots)) = printer {
-            self.printer_slots.insert(key(printer), slots);
+            self.remember_slots(printer, slots);
         }
     }
 
@@ -198,7 +222,7 @@ impl Settings {
 
     /// Keep the printer chosen and its filaments for new projects.
     pub fn remember_printer(&mut self, printer: &Printer, slots: u8) {
-        self.printer_slots.insert(key(printer), slots);
+        self.remember_slots(printer, slots);
         self.last_printer = Some(printer.clone());
     }
 }

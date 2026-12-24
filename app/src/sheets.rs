@@ -34,6 +34,7 @@ use engine::agent::locator::{AgentKind, find_executable};
 use engine::python::env::{EnvEvent, EnvFailure, EnvState};
 use engine::settings::{MeasurementUnit, PrinterType, Settings};
 
+use crate::printer_choice::{self, PrinterChoice};
 use crate::ui::button::{PushRole, push_as};
 use crate::ui::{self, Backdrop, Corner, Symbol, Tone};
 use crate::{fl, typography};
@@ -235,7 +236,7 @@ pub fn view_quit<'a, M: Clone + 'static>(working: usize, cancel: M, quit: M) -> 
 #[derive(Debug, Clone)]
 pub enum SetupMessage {
     PrinterType(PrinterType),
-    PrinterModel(String),
+    Printer(printer_choice::Message),
     Unit(MeasurementUnit),
     Continue,
 }
@@ -245,7 +246,7 @@ pub enum SetupMessage {
 #[derive(Debug, Clone)]
 pub struct Setup {
     pub printer_type: PrinterType,
-    pub printer_model: String,
+    pub printer: PrinterChoice,
     pub unit: MeasurementUnit,
 }
 
@@ -253,7 +254,7 @@ impl Setup {
     pub fn from_settings(settings: &Settings) -> Self {
         Self {
             printer_type: settings.printer_type,
-            printer_model: settings.printer_model.clone().unwrap_or_default(),
+            printer: PrinterChoice::app_wide(settings),
             unit: settings.measurement_unit,
         }
     }
@@ -262,15 +263,15 @@ impl Setup {
     /// (SetupSheet.swift:31-34 writes the three preference keys).
     pub fn apply(&self, settings: &mut Settings) {
         settings.printer_type = self.printer_type;
-        settings.printer_model =
-            (!self.printer_model.trim().is_empty()).then(|| self.printer_model.trim().to_string());
+        self.printer.store_app_wide(settings);
         settings.measurement_unit = self.unit;
     }
 
     pub fn update(&mut self, message: &SetupMessage) {
         match message {
             SetupMessage::PrinterType(kind) => self.printer_type = *kind,
-            SetupMessage::PrinterModel(model) => self.printer_model = model.clone(),
+            // the app's, which lists the printers
+            SetupMessage::Printer(_) => {}
             SetupMessage::Unit(unit) => self.unit = *unit,
             SetupMessage::Continue => {}
         }
@@ -320,12 +321,12 @@ pub const MEASUREMENT_UNITS: [MeasurementUnit; 4] = [
 #[derive(Debug, Clone)]
 pub enum PrintPrefMessage {
     PrinterType(PrinterType),
-    PrinterModel(String),
+    Printer(printer_choice::Message),
     Unit(MeasurementUnit),
 }
 
 /// The PrintPreferencesSection port (PrintPreferences.swift:111-134): one
-/// grouped section — the printer-type picker, the model field, the unit
+/// grouped section — the printer-type picker, the printer, the unit
 /// picker — and its footer. One renderer for both surfaces that embed it:
 /// the first-run SetupSheet and the settings window's Generale tab
 /// (SettingsView.swift:57). Returns the section and the footer as two
@@ -333,34 +334,29 @@ pub enum PrintPrefMessage {
 pub fn print_preferences_parts<'a>(
     printer_type: PrinterType,
     model_label: String,
-    printer_model: &'a str,
+    printer: &'a PrinterChoice,
     unit: MeasurementUnit,
 ) -> [Element<'a, PrintPrefMessage>; 2] {
     let printer_types = PRINTER_TYPES.map(printer_type_title).to_vec();
     let units = MEASUREMENT_UNITS.map(measurement_unit_title).to_vec();
-    let section = ui::form::section(vec![
-        ui::form::row(
-            fl!("tipo-di-stampante"),
-            ui::picker::picker(printer_types, Some(printer_type as usize), |index| {
-                PrintPrefMessage::PrinterType(PRINTER_TYPES[index])
-            }),
-        ),
-        ui::form::row(
-            model_label,
-            ui::form::field(
-                fl!("facoltativo-ad-esempio-bambu-lab-p1s"),
-                printer_model,
-                false,
-                PrintPrefMessage::PrinterModel,
-            ),
-        ),
-        ui::form::row(
-            fl!("unit-di-misura"),
-            ui::picker::picker(units, Some(unit as usize), |index| {
-                PrintPrefMessage::Unit(MEASUREMENT_UNITS[index])
-            }),
-        ),
-    ]);
+    let mut rows = vec![ui::form::row(
+        fl!("tipo-di-stampante"),
+        ui::picker::picker(printer_types, Some(printer_type as usize), |index| {
+            PrintPrefMessage::PrinterType(PRINTER_TYPES[index])
+        }),
+    )];
+    rows.extend(
+        (printer_choice::form_rows(model_label, fl!("printer-filaments-setting"), printer)
+            .into_iter())
+        .map(|row| row.map(PrintPrefMessage::Printer)),
+    );
+    rows.push(ui::form::row(
+        fl!("unit-di-misura"),
+        ui::picker::picker(units, Some(unit as usize), |index| {
+            PrintPrefMessage::Unit(MEASUREMENT_UNITS[index])
+        }),
+    ));
+    let section = ui::form::section(rows);
     let footer = ui::form::footer(fl!(
         "l-agente-adatta-spessori-giochi-e-consigli-di-stampa-alla-tua-stampante-e-usa-l-unit-scelta-nelle-risposte-e-nella-tavola-i-file-stl-e-3mf-restano-sempre-in-millimetri"
     ));
@@ -384,7 +380,7 @@ pub fn view_setup(sheet: &Setup) -> Element<'_, SetupMessage> {
         print_preferences_parts(
             sheet.printer_type,
             fl!("modello-2"),
-            &sheet.printer_model,
+            &sheet.printer,
             sheet.unit,
         )
         .into_iter()
@@ -392,7 +388,7 @@ pub fn view_setup(sheet: &Setup) -> Element<'_, SetupMessage> {
     );
     let form: Element<'_, SetupMessage> = form.map(|message| match message {
         PrintPrefMessage::PrinterType(kind) => SetupMessage::PrinterType(kind),
-        PrintPrefMessage::PrinterModel(model) => SetupMessage::PrinterModel(model),
+        PrintPrefMessage::Printer(message) => SetupMessage::Printer(message),
         PrintPrefMessage::Unit(unit) => SetupMessage::Unit(unit),
     });
 
@@ -818,12 +814,12 @@ fn body<'a>(label: impl Into<String>) -> Text<'a> {
 }
 
 /// `.headline`: semibold at body size.
-fn headline<'a>(label: impl Into<String>) -> Text<'a> {
+pub(crate) fn headline<'a>(label: impl Into<String>) -> Text<'a> {
     typography::headline(body(label))
 }
 
 /// `.callout`.
-fn callout<'a>(label: impl Into<String>) -> Text<'a> {
+pub(crate) fn callout<'a>(label: impl Into<String>) -> Text<'a> {
     body(label).size(typography::CALLOUT)
 }
 
@@ -996,20 +992,11 @@ mod tests {
         assert_eq!(setup.unit, MeasurementUnit::Millimeters);
 
         setup.update(&SetupMessage::PrinterType(PrinterType::Resin));
-        setup.update(&SetupMessage::PrinterModel("  Bambu Lab P1S ".into()));
         setup.update(&SetupMessage::Unit(MeasurementUnit::Inches));
         setup.apply(&mut settings);
 
         assert_eq!(settings.printer_type, PrinterType::Resin);
-        assert_eq!(settings.printer_model.as_deref(), Some("Bambu Lab P1S"));
         assert_eq!(settings.measurement_unit, MeasurementUnit::Inches);
-
-        setup.update(&SetupMessage::PrinterModel("   ".into()));
-        setup.apply(&mut settings);
-        assert_eq!(
-            settings.printer_model, None,
-            "a blank model clears the field"
-        );
     }
 
     /// Element construction is pure (the python sheet's construction-test
@@ -1028,12 +1015,10 @@ mod tests {
             sheet.unit = unit;
             let _ = view_setup(&sheet);
         }
-        sheet.printer_model = "Bambu Lab P1S".into();
-        let _ = view_setup(&sheet);
         let _ = print_preferences_parts(
             PrinterType::FdmMultiMaterial,
             "Model".to_string(),
-            &String::new(),
+            &sheet.printer,
             MeasurementUnit::Inches,
         );
     }

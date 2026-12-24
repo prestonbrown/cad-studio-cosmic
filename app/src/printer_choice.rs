@@ -12,6 +12,7 @@ use cosmic::widget::{Column, Row, Space, container, popover, text};
 use engine::printers::{Found, Printer, PrinterSource, Slicer};
 use engine::project::printer::MAX_SLOTS;
 use engine::settings::Settings;
+use engine::slicing::fit::Needs;
 
 use crate::fl;
 use crate::typography;
@@ -38,8 +39,8 @@ pub enum Message {
     Close,
     /// Escape: from the form back to the list, from the list closed.
     Escape,
-    /// What the listing with this number found.
-    Listed(u64, Found),
+    /// What the listing with this number found, and what the plates need.
+    Listed(u64, Found, Option<Needs>),
     Filter(String),
     /// A printer of the list.
     Pick(Printer),
@@ -145,9 +146,24 @@ impl Form {
     }
 }
 
+/// Whose printer is chosen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Scope {
+    /// The project's; without one the app-wide setting is in force.
+    #[default]
+    Project,
+    /// One plate's; without one the project's is in force.
+    Plate,
+    /// The app-wide one, of projects without their own.
+    Default,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct PrinterChoice {
-    /// The printer chosen; `None` while the app-wide setting is in force.
+    scope: Scope,
+    /// The printer in force without a choice, by name.
+    wider: Option<String>,
+    /// The printer chosen; `None` while the wider choice is in force.
     pub printer: Option<Printer>,
     /// How many filaments it loads at once.
     pub slots: u8,
@@ -156,6 +172,9 @@ pub struct PrinterChoice {
     slots_menu: bool,
     /// The last printers found; `None` before the first answer.
     list: Option<Vec<Printer>>,
+    /// How many printers at the start of the list print the plates; `None`
+    /// when there are no plates to tell by.
+    fitting: Option<usize>,
     /// Whether that answer met presets it could not read.
     unreadable: bool,
     /// The number of the last listing asked for.
@@ -176,9 +195,44 @@ impl PrinterChoice {
         }
     }
 
-    /// The printer new projects start with: the one last chosen.
+    /// The choice of one plate's own printer.
+    pub fn of_plate(printer: Option<Printer>, slots: Option<u8>) -> PrinterChoice {
+        PrinterChoice {
+            scope: Scope::Plate,
+            ..PrinterChoice::new(printer, slots)
+        }
+    }
+
+    /// The choice of the app-wide printer. One typed by name before there
+    /// was a list to choose from shows as in force.
+    pub fn app_wide(settings: &Settings) -> PrinterChoice {
+        let printer = settings.default_printer.clone();
+        let slots = printer.as_ref().map(|printer| settings.slots_for(printer));
+        PrinterChoice {
+            scope: Scope::Default,
+            wider: settings.printer_model.clone(),
+            ..PrinterChoice::new(printer, slots)
+        }
+    }
+
+    /// Make the choice the app-wide printer; a name typed by hand stays while
+    /// nothing is chosen.
+    pub fn store_app_wide(&self, settings: &mut Settings) {
+        let chosen = self.printer.as_ref().map(|printer| (printer, self.slots));
+        if chosen.is_some() || self.wider.is_none() {
+            settings.set_default_printer(chosen);
+        }
+    }
+
+    /// Name the printer in force while none is chosen here.
+    pub fn set_wider(&mut self, name: Option<String>) {
+        self.wider = name;
+    }
+
+    /// The printer new projects start with: the default one, else the one
+    /// last chosen.
     pub fn last(settings: &Settings) -> PrinterChoice {
-        let printer = settings.last_printer.clone();
+        let printer = (settings.default_printer.clone()).or_else(|| settings.last_printer.clone());
         let slots = printer.as_ref().map(|printer| settings.slots_for(printer));
         PrinterChoice::new(printer, slots)
     }
@@ -218,10 +272,21 @@ impl PrinterChoice {
                     self.open = false;
                 }
             }
-            Message::Listed(number, found) => {
+            Message::Listed(number, found, needs) => {
                 if number == self.listing {
                     self.unreadable = !found.unreadable.is_empty();
-                    let printers = found.printers;
+                    let mut printers = found.printers;
+                    self.fitting = needs.map(|needs| {
+                        let settings = settings();
+                        let fits = |printer: &Printer| {
+                            needs.met_by(printer, settings.slots_set_for(printer))
+                        };
+                        let (mut fit, rest): (Vec<_>, Vec<_>) = printers.drain(..).partition(fits);
+                        let count = fit.len();
+                        fit.extend(rest);
+                        printers = fit;
+                        count
+                    });
                     let fresh = self.printer.as_ref().and_then(|mine| {
                         let same = |listed: &&Printer| {
                             matches!(mine.source, PrinterSource::Preset { .. })
@@ -253,7 +318,8 @@ impl PrinterChoice {
             Message::Back => self.form = None,
             Message::UseDefault => {
                 self.open = false;
-                if self.printer.take().is_some() {
+                let typed = self.scope == Scope::Default && self.wider.take().is_some();
+                if self.printer.take().is_some() || typed {
                     self.slots = 1;
                     self.slots_menu = false;
                     return Outcome::Changed;
@@ -302,12 +368,21 @@ impl PrinterChoice {
             .collect()
     }
 
+    fn unset_label(&self) -> String {
+        match (self.scope, &self.wider) {
+            (Scope::Plate, _) => fl!("printer-projects"),
+            (Scope::Project, Some(name)) => fl!("printer-default-named", printer = name.as_str()),
+            (Scope::Default, Some(name)) => name.clone(),
+            (_, None) => fl!("printer-choose"),
+        }
+    }
+
     /// The button showing the printer's name; it opens the card.
     fn button(&self) -> Element<'_, Message> {
         let name = self
             .printer
             .as_ref()
-            .map_or_else(|| fl!("printer-choose"), |printer| printer.name.clone());
+            .map_or_else(|| self.unset_label(), |printer| printer.name.clone());
         let face = picker::face(name, Tone::Primary);
         let pressed = button::borderless(face, Some(Message::Open)).width(Length::Fill);
         match &self.printer {
@@ -321,19 +396,38 @@ impl PrinterChoice {
         }
     }
 
-    /// The printer row and, once one is chosen, the filaments row. With
-    /// `popup` the card floats under the button; a host with its own place
-    /// for [`PrinterChoice::card`] passes `false`.
-    pub fn rows(&self, popup: bool) -> Element<'_, Message> {
+    /// The button and, with `popup`, the open card floating under it.
+    pub fn control(&self, popup: bool) -> Element<'_, Message> {
         let mut anchored = popover(self.button())
             .position(popover::Position::Bottom)
             .on_close(Message::Close);
         if popup && self.open {
             anchored = anchored.popup(self.card());
         }
+        anchored.into()
+    }
+
+    /// The menu of how many filaments the chosen printer loads at once.
+    pub fn slots_control(&self) -> Element<'_, Message> {
+        let counts: Vec<String> = (1..=MAX_SLOTS).map(|count| count.to_string()).collect();
+        picker::with_help(
+            counts,
+            Some(usize::from(self.slots) - 1),
+            |index| Message::Slots(index as u8 + 1),
+            self.slots_menu,
+            Message::SlotsMenu,
+            fl!("printer-filaments-help"),
+        )
+    }
+
+    /// The printer row and, once one is chosen, the filaments row. With
+    /// `popup` the card floats under the button; a host with its own place
+    /// for [`PrinterChoice::card`] passes `false`.
+    pub fn rows(&self, popup: bool) -> Element<'_, Message> {
+        let anchored = self.control(popup);
         let mut rows = Column::new()
             .spacing(6)
-            .push(labelled(fl!("printer-label"), anchored.into()));
+            .push(labelled(fl!("printer-label"), anchored));
         if let Some(printer) = &self.printer {
             // the name can be cut in the middle, where two presets differ
             rows = rows.push(
@@ -344,16 +438,9 @@ impl PrinterChoice {
                     .align_x(Alignment::End)
                     .class(Tone::Secondary.text(BACKDROP)),
             );
-            let counts: Vec<String> = (1..=MAX_SLOTS).map(|count| count.to_string()).collect();
-            let slots = picker::with_help(
-                counts,
-                Some(usize::from(self.slots) - 1),
-                |index| Message::Slots(index as u8 + 1),
-                self.slots_menu,
-                Message::SlotsMenu,
-                fl!("printer-filaments-help"),
-            );
-            let slots = container(slots).width(Length::Fill).align_x(Alignment::End);
+            let slots = container(self.slots_control())
+                .width(Length::Fill)
+                .align_x(Alignment::End);
             rows = rows.push(labelled(fl!("printer-filaments"), slots.into()));
         }
         rows.into()
@@ -361,15 +448,24 @@ impl PrinterChoice {
 
     /// The open card: the list, or the form for a typed printer.
     pub fn card(&self) -> Element<'_, Message> {
-        let content = match &self.form {
-            Some(form) => form_view(form),
-            None => self.list_view(),
-        };
-        container(content)
+        container(self.content())
             .padding(8)
             .width(Length::Fixed(CARD_WIDTH))
             .class(surface::card(Corner::S, Shadow::Overlay { radius: 6.0 }))
             .into()
+    }
+
+    /// The card's content without its surface.
+    pub fn content(&self) -> Element<'_, Message> {
+        match &self.form {
+            Some(form) => form_view(form),
+            None => self.list_view(),
+        }
+    }
+
+    /// Whether the content is the form, which has buttons of its own.
+    pub fn is_typing(&self) -> bool {
+        self.form.is_some()
     }
 
     fn list_view(&self) -> Element<'_, Message> {
@@ -392,10 +488,16 @@ impl PrinterChoice {
         };
         match &self.list {
             Some(list) if !list.is_empty() => {
+                let matching = self.matching();
+                let unfit = (self.fitting)
+                    .and_then(|count| matching.iter().copied().find(|index| *index >= count));
                 let rows =
-                    self.matching()
+                    matching
                         .into_iter()
-                        .fold(Column::new().spacing(1), |rows, index| {
+                        .fold(Column::new().spacing(1), |mut rows, index| {
+                            if Some(index) == unfit {
+                                rows = rows.push(status(fl!("printer-does-not-fit")));
+                            }
                             let printer = &list[index];
                             let chosen = self.printer.as_ref().is_some_and(|mine| {
                                 mine.source == printer.source && mine.name == printer.name
@@ -430,13 +532,33 @@ impl PrinterChoice {
             .on_press(message)
         };
         column = column.push(surface::divider());
-        if self.printer.is_some() {
-            column = column.push(action(fl!("printer-default"), Message::UseDefault));
+        if self.printer.is_some() || (self.scope == Scope::Default && self.wider.is_some()) {
+            let label = match self.scope {
+                Scope::Project => fl!("printer-default"),
+                Scope::Plate => fl!("printer-use-projects"),
+                Scope::Default => fl!("printer-no-default"),
+            };
+            column = column.push(action(label, Message::UseDefault));
         }
         column
             .push(action(fl!("printer-enter"), Message::Enter))
             .into()
     }
+}
+
+/// The choice as rows of a form: the printer and, once one is chosen, its
+/// filaments.
+pub fn form_rows(
+    label: String,
+    filaments: String,
+    choice: &PrinterChoice,
+) -> Vec<Element<'_, Message>> {
+    let control = container(choice.control(true)).width(Length::Fixed(CARD_WIDTH));
+    let mut rows = vec![ui::form::row(label, control)];
+    if choice.printer.is_some() {
+        rows.push(ui::form::row(filaments, choice.slots_control()));
+    }
+    rows
 }
 
 /// A control with its short label before it.
@@ -491,7 +613,7 @@ fn nozzles(sizes: &[f64]) -> Option<String> {
 }
 
 /// The printer button's tooltip: the whole name over its details.
-fn help(printer: &Printer) -> String {
+pub fn help(printer: &Printer) -> String {
     format!("{}\n{}", printer.name, details(printer))
 }
 
@@ -593,6 +715,7 @@ mod tests {
                 printers,
                 unreadable,
             },
+            None,
         )
     }
 
@@ -614,6 +737,43 @@ mod tests {
         send(&mut choice, listing(0, vec![preset("other", &[0.4])]));
         send(&mut choice, Message::Pick(shown));
         assert_eq!(choice.printer.unwrap().name, "shown");
+    }
+
+    #[test]
+    fn printers_that_print_the_plates_are_listed_first() {
+        let mut choice = PrinterChoice::default();
+        let Outcome::List(number) = send(&mut choice, Message::Open) else {
+            panic!("opening lists");
+        };
+        let small = Printer {
+            bed: [100.0, 100.0],
+            ..preset("A small", &[0.4])
+        };
+        let printers = vec![small, preset("B one color", &[0.4]), preset("C", &[0.4; 2])];
+        let needs = Needs {
+            bed: [150.0, 20.0],
+            height: 10.0,
+            filaments: 3,
+        };
+        let unreadable = Vec::new();
+        let found = Found {
+            printers,
+            unreadable,
+        };
+        let mut settings = Settings::default();
+        settings.remember_printer(&found.printers[1], 2);
+        let listed = Message::Listed(number, found.clone(), Some(needs));
+        choice.update(listed.clone(), || settings.clone());
+        let names = |choice: &PrinterChoice| -> Vec<String> {
+            let list = choice.list.iter().flatten();
+            list.map(|printer| printer.name.clone()).collect()
+        };
+        assert_eq!(names(&choice), ["C", "A small", "B one color"]);
+        assert_eq!(choice.fitting, Some(1));
+        settings.remember_printer(&found.printers[1], 3);
+        choice.update(listed, || settings.clone());
+        assert_eq!(names(&choice), ["B one color", "C", "A small"]);
+        assert_eq!(choice.fitting, Some(2));
     }
 
     #[test]
@@ -665,6 +825,7 @@ mod tests {
                     printers,
                     unreadable,
                 },
+                None,
             )
         };
         assert_eq!(choice.status(), Some(fl!("printer-loading")));

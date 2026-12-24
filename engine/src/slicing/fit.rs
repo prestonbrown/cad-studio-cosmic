@@ -33,14 +33,14 @@ impl Needs {
         needs
     }
 
-    /// Whether `printer`, loading `slots` filaments, prints all of them. A
-    /// printer whose height is not known is taken to be tall enough.
-    pub fn met_by(&self, printer: &Printer, slots: u8) -> bool {
+    /// Whether `printer`, loading `slots` filaments, prints all of them. What
+    /// is not known of the printer, its height or `slots`, is taken to do.
+    pub fn met_by(&self, printer: &Printer, slots: Option<u8>) -> bool {
         let wide = [0, 1]
             .iter()
             .all(|&axis| self.bed[axis] <= printer.bed[axis] as f32 + 2.0 * TOLERANCE);
         let tall = (printer.height).is_none_or(|height| self.height <= height as f32 + TOLERANCE);
-        wide && tall && self.filaments <= usize::from(slots)
+        wide && tall && slots.is_none_or(|slots| self.filaments <= usize::from(slots))
     }
 }
 
@@ -87,11 +87,12 @@ mod tests {
             nozzles: vec![0.4],
             filaments: Vec::new(),
         };
-        assert!(needs.met_by(&printer([180.0, 120.0], Some(30.0)), 1));
-        assert!(needs.met_by(&printer([180.0, 120.0], None), 1));
-        assert!(!needs.met_by(&printer([179.0, 120.0], None), 1));
-        assert!(!needs.met_by(&printer([180.0, 119.0], None), 1));
-        assert!(!needs.met_by(&printer([180.0, 120.0], Some(29.0)), 1));
-        assert!(!needs.met_by(&printer([180.0, 120.0], None), 0));
+        assert!(needs.met_by(&printer([180.0, 120.0], Some(30.0)), Some(1)));
+        assert!(needs.met_by(&printer([180.0, 120.0], None), Some(1)));
+        assert!(!needs.met_by(&printer([179.0, 120.0], None), Some(1)));
+        assert!(!needs.met_by(&printer([180.0, 119.0], None), Some(1)));
+        assert!(!needs.met_by(&printer([180.0, 120.0], Some(29.0)), Some(1)));
+        assert!(!needs.met_by(&printer([180.0, 120.0], None), Some(0)));
+        assert!(needs.met_by(&printer([180.0, 120.0], None), None));
     }
 }

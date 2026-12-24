@@ -5,5 +5,6 @@
 
 pub mod about;
 pub mod project;
+pub mod project_settings;
 pub mod settings;
 pub mod welcome;

@@ -93,6 +93,23 @@ pub struct PlateMenu {
     pub file: Option<usize>,
 }
 
+/// A plate's name, or its number when it has none.
+pub fn title(name: &str, number: usize) -> String {
+    if name.is_empty() {
+        fl!("plate-number", number = number)
+    } else {
+        name.to_string()
+    }
+}
+
+fn plain_title(file: &PlateFile) -> String {
+    let number = folder::plate_number(file.file_name()).unwrap_or(1);
+    title(
+        file.plates.first().map_or("", String::as_str),
+        number as usize,
+    )
+}
+
 #[derive(Default)]
 pub struct Plates {
     files: Vec<PlateFile>,
@@ -147,6 +164,16 @@ impl Plates {
 
     fn file(&self, path: &Path) -> Option<&PlateFile> {
         self.files.iter().find(|file| file.path == path)
+    }
+
+    /// The file name and title of each plain plate when there are several,
+    /// which is when they can have printers of their own.
+    pub fn several(&self) -> Vec<(String, String)> {
+        let plates: Vec<_> = (self.files.iter())
+            .filter(|file| file.kind == PlateKind::Plain)
+            .map(|file| (file.file_name().to_string(), plain_title(file)))
+            .collect();
+        if plates.len() > 1 { plates } else { Vec::new() }
     }
 
     /// Whether the plate in view is of a project saved by a slicer.
@@ -263,13 +290,6 @@ impl Plates {
                 .iter()
                 .filter(|f| f.kind == PlateKind::SlicerProject)
         };
-        let title = |name: &str, number: usize| {
-            if name.is_empty() {
-                fl!("plate-number", number = number)
-            } else {
-                name.to_string()
-            }
-        };
         let start = |file: &PlateFile| PlateChoice {
             path: file.path.clone(),
             plate: 0,
@@ -279,11 +299,7 @@ impl Plates {
         if self.files.iter().map(|f| f.plates.len()).sum::<usize>() > 1 {
             menu.plates = if in_plain {
                 plain()
-                    .map(|file| {
-                        let number = folder::plate_number(file.file_name()).unwrap_or(1);
-                        let name = file.plates.first().map_or("", String::as_str);
-                        (title(name, number as usize), start(file))
-                    })
+                    .map(|file| (plain_title(file), start(file)))
                     .collect()
             } else {
                 self.file(&chosen.path)

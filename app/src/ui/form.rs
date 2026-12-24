@@ -89,11 +89,11 @@ pub fn row<'a, M: 'a>(label: String, control: impl Into<Element<'a, M>>) -> Elem
 /// a monospaced field: `.fontDesign(.monospaced)` on a labeled `TextField`
 /// sets both).
 pub fn styled_row<'a, M: 'a>(
-    label: cosmic::widget::Text<'a, cosmic::Theme>,
+    label: impl Into<Element<'a, M>>,
     control: impl Into<Element<'a, M>>,
 ) -> Element<'a, M> {
     Row::new()
-        .push(label)
+        .push(label.into())
         .push(Space::new().width(Length::Fill))
         .push(control)
         .spacing(12.0)

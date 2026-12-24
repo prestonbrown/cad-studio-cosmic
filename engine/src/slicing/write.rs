@@ -103,6 +103,23 @@ pub fn slot_colors(plates: &[Plate]) -> Vec<[u8; 3]> {
     slots
 }
 
+/// Each slot of [`slot_colors`] with the names of the parts that use it.
+pub fn slots_with_parts(plates: &[Plate]) -> Vec<([u8; 3], Vec<String>)> {
+    let mut slots: Vec<_> = slot_colors(plates)
+        .into_iter()
+        .map(|color| (color, Vec::new()))
+        .collect();
+    for part in plates.iter().flat_map(|plate| &plate.parts) {
+        for (color, parts) in &mut slots {
+            let uses = |one: &TriangleColor| one.unwrap_or(UNCOLORED) == *color;
+            if !parts.contains(&part.name) && part.triangle_colors.iter().any(uses) {
+                parts.push(part.name.clone());
+            }
+        }
+    }
+    slots
+}
+
 /// The triangles of one color of a part, corners shared.
 #[derive(Default)]
 struct Mesh {

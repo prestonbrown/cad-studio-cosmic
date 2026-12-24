@@ -17,6 +17,7 @@ use cosmic::Element;
 use cosmic::iced::widget::text::Wrapping;
 use cosmic::iced::{Alignment, Background, Border, Color, Length};
 use cosmic::widget::{Column, Row, Space, container, mouse_area, text, tooltip};
+use engine::printers::Printer;
 use engine::project::printer::TooTall;
 use engine::settings::{MeasurementUnit, PartsLayout};
 use engine::slicing::check::Problem;
@@ -26,7 +27,6 @@ use viewer::tools::section;
 use crate::filaments::Excess;
 use crate::fl;
 use crate::plate_choice::{PlateChoice, PlateMenu};
-use crate::printer_choice::PrinterChoice;
 use crate::typography;
 use crate::ui::picker;
 use crate::ui::segmented::{Look, Size, segmented};
@@ -76,7 +76,7 @@ pub fn view_parts_panel<'a>(
     problems: &[Problem],
     too_tall: &[TooTall],
     excess: Option<Excess>,
-    printer: &'a PrinterChoice,
+    printer: Option<&Printer>,
     unit: MeasurementUnit,
 ) -> Element<'a, Message> {
     // The picker offers Exploded only with more than one PART
@@ -131,12 +131,37 @@ fn card<'a>(
         .class(surface::card(Corner::S, Shadow::Overlay { radius: 6.0 }))
 }
 
-fn printer_rows(printer: &PrinterChoice) -> Element<'_, Message> {
-    printer.rows(true).map(Message::Printer)
+/// The printer the plates are checked against; it opens the project's
+/// settings, where it is chosen.
+fn printer_rows(printer: Option<&Printer>) -> Element<'static, Message> {
+    let name = printer.map_or_else(|| fl!("printer-choose"), |printer| printer.name.clone());
+    let open = button::borderless(
+        picker::face(name, Tone::Primary),
+        Some(Message::ShowProjectSettings),
+    )
+    .width(Length::Fill);
+    let help = match printer {
+        Some(printer) => crate::printer_choice::help(printer),
+        None => fl!("project-settings"),
+    };
+    let label = text(fl!("printer-label"))
+        .size(typography::BODY)
+        .class(Tone::Primary.text(BACKDROP));
+    Row::new()
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .height(Length::Fixed(ROW_HEIGHT))
+        .push(label)
+        .push(button::with_help(
+            open,
+            help,
+            cosmic::widget::tooltip::Position::Bottom,
+        ))
+        .into()
 }
 
 /// The printer alone, when there are no parts to list.
-pub fn view_printer_card(printer: &PrinterChoice) -> Element<'_, Message> {
+pub fn view_printer_card(printer: Option<&Printer>) -> Element<'static, Message> {
     card(printer_rows(printer)).into()
 }
 

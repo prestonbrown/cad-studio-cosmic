@@ -112,6 +112,7 @@ fn project_label(command: Command) -> String {
         Command::Export => fl!("esporta-pacchetto-2"),
         Command::Reveal => fl!("mostra-nel-finder"),
         Command::OpenInSlicer => fl!("apri-in-slicer"),
+        Command::ProjectSettings => fl!("project-settings"),
         Command::App(command) => app_label(command),
     }
 }

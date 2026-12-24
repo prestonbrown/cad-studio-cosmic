@@ -305,7 +305,14 @@ impl Application for CadStudio {
     }
 
     fn update(&mut self, message: Message) -> Task<Action<Message>> {
-        let sheet_was_up = self.modal_sheet_up();
+        let sheet_up = |app: &Self| {
+            app.modal_sheet_up()
+                || app
+                    .windows
+                    .keys()
+                    .any(|id| app.project_sheet(*id).is_some())
+        };
+        let sheet_was_up = sheet_up(self);
         let task = match message {
             Message::Welcome(msg) => self.update_welcome(msg),
             Message::Project(id, msg) => self.update_project(id, msg),
@@ -507,7 +514,7 @@ impl Application for CadStudio {
         }
         // a sheet coming up over a project releases the focused text
         // widget, so no text cursor shows behind the sheet
-        if !sheet_was_up && self.modal_sheet_up() {
+        if !sheet_was_up && sheet_up(self) {
             Task::batch([task, release_focus()])
         } else {
             task
@@ -789,14 +796,10 @@ impl CadStudio {
                     return Task::none();
                 };
                 Task::future(async move {
-                    let printers = tokio::task::spawn_blocking(|| {
-                        slicer_printers::find(&slicer_printers::here())
-                    })
-                    .await
-                    .unwrap_or_default();
+                    let printers = list_printers().await;
                     Message::Welcome(welcome::Message::NewSheet(
                         welcome::new_project::Message::Printer(printer_choice::Message::Listed(
-                            number, printers,
+                            number, printers, None,
                         )),
                     ))
                 })
@@ -1035,6 +1038,18 @@ impl CadStudio {
                 self.python.presented = true;
             }
             return Task::none();
+        }
+        if let sheets::SetupMessage::Printer(message) = msg {
+            let settings = &self.settings;
+            let Outcome::List(number) = setup.printer.update(message, || settings.load()) else {
+                return Task::none();
+            };
+            return Task::future(async move {
+                Message::SetupSheet(sheets::SetupMessage::Printer(
+                    printer_choice::Message::Listed(number, list_printers().await, None),
+                ))
+            })
+            .map(Action::App);
         }
         setup.update(&msg);
         Task::none()
@@ -1298,11 +1313,52 @@ impl CadStudio {
         }
     }
 
+    /// One message for the default printer's control in the settings window:
+    /// a listing it asks for is read off this thread, and a change is kept.
+    fn update_default_printer(
+        &mut self,
+        message: printer_choice::Message,
+    ) -> Task<Action<Message>> {
+        let settings = self.settings.clone();
+        let Some((id, state)) = self.windows.iter_mut().find_map(|(id, kind)| match kind {
+            WindowKind::Settings(state) => Some((*id, state)),
+            _ => None,
+        }) else {
+            return Task::none();
+        };
+        match state.printer.update(message, || settings.load()) {
+            Outcome::Nothing => {}
+            Outcome::List(number) => {
+                return Task::future(async move {
+                    let listed =
+                        printer_choice::Message::Listed(number, list_printers().await, None);
+                    Message::Settings(
+                        id,
+                        settings::Message::PrintPref(sheets::PrintPrefMessage::Printer(listed)),
+                    )
+                })
+                .map(Action::App);
+            }
+            Outcome::Changed | Outcome::Refreshed => {
+                let choice = state.printer.clone();
+                if settings.update(|kept| choice.store_app_wide(kept)).is_ok() {
+                    self.push_settings_to_windows();
+                } else {
+                    self.reseed_settings_windows();
+                }
+            }
+        }
+        Task::none()
+    }
+
     /// The write, the mirror fold and the effects of one settings message,
     /// against whichever settings window is open (there is at most one; the
     /// portal's answer arrives here when the window that asked has since
     /// closed).
     fn update_settings_any(&mut self, msg: settings::Message) -> Task<Action<Message>> {
+        if let settings::Message::PrintPref(sheets::PrintPrefMessage::Printer(message)) = msg {
+            return self.update_default_printer(message);
+        }
         // the write: engine settings.json only, through the one store; an
         // effect message (a tab switch, a locate) writes nothing. The
         // mirror takes the message only when the write landed; a refused
@@ -1364,6 +1420,7 @@ impl CadStudio {
             | settings::Message::LocationChosen(_)
             | settings::Message::Language(_)
             | settings::Message::Slicer(_)
+            | settings::Message::Filament(_)
             | settings::Message::SlicersFound(_)
             | settings::Message::PrintPref(_)
             | settings::Message::Engine(_)
@@ -1376,6 +1433,14 @@ impl CadStudio {
             | settings::Message::RestrictedBash(_)
             | settings::Message::Streaming(_)
             | settings::Message::Isolates(_) => Task::none(),
+        }
+    }
+
+    /// Project window `id` while it has a sheet of its own up.
+    fn project_sheet(&self, id: window::Id) -> Option<&ProjectWindow> {
+        match self.windows.get(&id)? {
+            WindowKind::Project(project) if project.sheet.is_some() => Some(project),
+            _ => None,
         }
     }
 
@@ -1422,7 +1487,10 @@ impl CadStudio {
                 };
                 Some(Message::Welcome(welcome::Message::NewSheet(msg)))
             }
-            WindowKind::Project(_) => self.modal_sheet_key(role),
+            WindowKind::Project(_) if self.modal_sheet_up() => self.modal_sheet_key(role),
+            WindowKind::Project(project) => (project.sheet.as_ref()).map(|_| {
+                Message::Project(id, project::Message::SheetKey(role == SheetKey::Cancel))
+            }),
             WindowKind::About(_) | WindowKind::Shortcuts => {
                 (role == SheetKey::Cancel).then_some(Message::CloseWindow(id))
             }
@@ -1466,10 +1534,11 @@ impl CadStudio {
     /// the size label and measure badge live, ModelPane.swift:7), and the
     /// engine goes to the chat's empty state.
     fn push_settings_to_windows(&mut self) {
-        let unit = self.settings.load().measurement_unit;
+        let settings = self.settings.load();
         for window in self.windows.values_mut() {
             if let WindowKind::Project(project) = window {
-                project.viewer.unit = unit;
+                project.viewer.unit = settings.measurement_unit;
+                project.viewer.set_defaults(&settings);
                 project.refresh_engine();
             }
         }
@@ -1493,8 +1562,8 @@ impl CadStudio {
                 return Task::none();
             }
         }
-        // the project under the quit question gets no keys
-        if self.quit_asked == Some(id) {
+        // the project under a sheet of its own or the quit question gets none
+        if self.quit_asked == Some(id) || self.project_sheet(id).is_some() {
             return match app_shortcut(&key, &modifiers, Some(&physical)) {
                 Some(command @ (AppCommand::Quit | AppCommand::CloseWindow)) => {
                     self.app_command(id, command)
@@ -1784,6 +1853,10 @@ impl CadStudio {
             self.agent_missing
                 .as_ref()
                 .map(|sheet| sheets::view_agent_missing(sheet).map(Message::AgentSheet))
+                .or_else(|| {
+                    let card = self.project_sheet(id)?.view_sheet()?;
+                    Some(card.map(move |message| Message::Project(id, message)))
+                })
         };
         sheets::present(body, card, Message::Noop)
     }
@@ -1932,6 +2005,13 @@ fn settings_resize(id: window::Id, before: f32, after: f32) -> Task<Action<Messa
 }
 
 /// Drop keyboard focus from every focusable widget.
+/// The printers set up in the slicers installed here.
+async fn list_printers() -> slicer_printers::Found {
+    tokio::task::spawn_blocking(|| slicer_printers::find(&slicer_printers::here()))
+        .await
+        .unwrap_or_default()
+}
+
 fn release_focus() -> Task<Action<Message>> {
     cosmic::iced::advanced::widget::operate(
         cosmic::iced::advanced::widget::operation::focusable::unfocus::<()>(),

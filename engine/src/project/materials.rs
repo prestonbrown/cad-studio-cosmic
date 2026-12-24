@@ -5,16 +5,35 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use crate::printers::Printer;
 use crate::project::folder;
 use crate::project::manifest::Manifest;
 use crate::project::store::{ProjectMetadata, ProjectStoreError, update_metadata};
 use crate::settings::Settings;
 
-/// The filament types offered when a printer's presets name none.
-pub const COMMON: [&str; 8] = ["PLA", "PETG", "TPU", "ABS", "ASA", "PC", "PA", "PVA"];
+/// The usual filament types, the most printed first.
+const COMMON: [&str; 8] = ["PLA", "PETG", "TPU", "ABS", "ASA", "PC", "PA", "PVA"];
 
 /// The key of a project's own choice for every color without one.
 pub const EVERY_COLOR: &str = "";
+
+/// The filament types to offer for `printer`: the usual ones among those its
+/// presets name, then the others. The usual ones where they name none.
+/// `chosen` is always among them.
+pub fn offered(printer: Option<&Printer>, chosen: Option<&String>) -> Vec<String> {
+    let named = printer.map_or(&[][..], |printer| &printer.filaments);
+    let mut types: Vec<String> = COMMON.map(String::from).to_vec();
+    if !named.is_empty() {
+        types.retain(|kind| named.contains(kind));
+        types.extend(
+            (named.iter())
+                .filter(|kind| !COMMON.contains(&kind.as_str()))
+                .cloned(),
+        );
+    }
+    types.extend(chosen.filter(|kind| !types.contains(kind)).cloned());
+    types
+}
 
 /// The filament types of a project's colors.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -135,6 +154,7 @@ pub fn briefing(metadata: &ProjectMetadata) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::printers::PrinterSource;
     use crate::project::store::load_metadata_or_new;
 
     const RED: [u8; 3] = [255, 0, 0];
@@ -172,5 +192,26 @@ mod tests {
         choose(dir.path(), Some(BLUE), None).unwrap();
         assert_eq!(types(Some(&manifest)), ["TPU", "PETG"]);
         assert_eq!(briefing(&load_metadata_or_new(dir.path())), "");
+    }
+
+    #[test]
+    fn the_usual_types_a_printer_prints_are_offered_first() {
+        let printer = |filaments: &[&str]| Printer {
+            filaments: filaments.iter().map(|kind| kind.to_string()).collect(),
+            source: PrinterSource::Manual,
+            name: "P".into(),
+            bed: [200.0, 200.0],
+            height: None,
+            nozzles: vec![0.4],
+        };
+        let many = printer(&["ABS", "ASA-CF", "PLA"]);
+        let other = "PEEK".to_string();
+        assert_eq!(offered(Some(&many), None), ["PLA", "ABS", "ASA-CF"]);
+        assert_eq!(
+            offered(Some(&many), Some(&other)),
+            ["PLA", "ABS", "ASA-CF", "PEEK"]
+        );
+        assert_eq!(offered(Some(&printer(&[])), None)[0], "PLA");
+        assert_eq!(offered(None, Some(&"PLA".into())).len(), COMMON.len());
     }
 }

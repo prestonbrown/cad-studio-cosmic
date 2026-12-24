@@ -482,6 +482,7 @@ plate-too-tall = {$part} is {$distance} too tall for the printer
 slicer-missing = {$slicer} is not installed, so only this plate was opened.
 
 printer-default-setting = Default printer:
+printer-filaments-setting = Filaments loaded at once:
 
 slicer-preset-missing = The printer’s preset was not found in its slicer, so only this plate was opened.
 
@@ -508,3 +509,45 @@ quit-working =
        *[other] { $count } projects are still working. Quitting stops them.
     }
 update-installed = Version {$version} is installed. Quit and open CAD Studio again to use it.
+
+project-settings = Project Settings…
+
+project-settings-title = Project Settings
+
+project-settings-plates = Printer for each plate
+
+printer-default-named = Default ({$printer})
+
+printer-projects = Project’s printer
+
+printer-use-projects = Use the project’s printer
+
+printer-no-default = No default printer
+
+printer-does-not-fit = Too small, or too few filaments
+
+filament-type = Filament type
+
+filament-default-setting = Default filament:
+
+filament-as-project = {$kind} (as above)
+
+filament-from-design = {$kind} (design)
+
+filament-default-named = {$kind} (default)
+
+filament-printers = Printer’s default
+
+slicer-ask-title = Which printer is this for?
+
+slicer-ask-note = It is kept for this project.
+
+slicer-ask-without = Open Without a Printer
+
+slicer-no-printer = No printer
+
+slicer-opened-share = {$printer}: {$plates}
+
+slicer-plates-left = Its other plates were not opened.
+
+slicer-filament-missing = The printer has no preset for {$kinds}, so its default filament was used.
