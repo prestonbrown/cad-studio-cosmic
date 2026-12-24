@@ -34,7 +34,8 @@ const FLATPAK_ID: &str = "com.bambulab.BambuStudio";
 const DEFAULT_NOZZLE: f64 = 0.4;
 const DEFAULT_BED_TYPE: &str = "Textured PEI Plate";
 /// Keys that describe a preset file, not a print.
-const FILE_KEYS: [&str; 14] = [
+const FILE_KEYS: [&str; 15] = [
+    "renamed_from",
     "upward_compatible_machine",
     "name",
     "type",
@@ -51,7 +52,7 @@ const FILE_KEYS: [&str; 14] = [
     "compatible_prints_condition",
 ];
 /// Keys a user's preset file has beside its settings.
-const USER_FILE_KEYS: [&str; 10] = [
+const USER_FILE_KEYS: [&str; 9] = [
     "version",
     "is_custom_defined",
     "printer_settings_id",
@@ -60,7 +61,6 @@ const USER_FILE_KEYS: [&str; 10] = [
     "base_id",
     "user_id",
     "updated_time",
-    "renamed_from",
     "sync_info",
 ];
 /// The build plates, as OrcaSlicer numbers them from 1.
@@ -627,7 +627,12 @@ impl PresetLibrary {
 
     /// The vendor's preset of a name: `near`'s first, then the library's,
     /// then another vendor's, one that can be chosen before a template.
-    fn stock<'a>(&'a self, kind: Kind, name: &str, near: Option<usize>) -> Option<(usize, &'a str)> {
+    fn stock<'a>(
+        &'a self,
+        kind: Kind,
+        name: &str,
+        near: Option<usize>,
+    ) -> Option<(usize, &'a str)> {
         let in_vendor = |at: usize| {
             self.vendors[at].files[kind as usize]
                 .get_key_value(name)
@@ -652,9 +657,8 @@ impl PresetLibrary {
             vendor.files[kind as usize]
                 .iter()
                 .filter(|(_, file)| {
-                    text(file, "renamed_from").is_some_and(|old| {
-                        old.split(';').any(|old| old.trim_matches('"') == name)
-                    })
+                    text(file, "renamed_from")
+                        .is_some_and(|old| old.split(';').any(|old| old.trim_matches('"') == name))
                 })
                 .map(|(new, _)| (at, new.as_str()))
                 .min_by_key(|(_, new)| *new)
@@ -729,9 +733,8 @@ impl PresetLibrary {
         {
             let (from, source) = match at {
                 At::Vendor(vendor) => {
-                    let has = |at: &usize| {
-                        self.vendors[*at].files[kind as usize].contains_key(source)
-                    };
+                    let has =
+                        |at: &usize| self.vendors[*at].files[kind as usize].contains_key(source);
                     let library = self
                         .vendors
                         .iter()

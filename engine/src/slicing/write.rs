@@ -32,6 +32,8 @@ pub const UNCOLORED: [u8; 3] = [0x80, 0x80, 0x80];
 /// side and front or back edges of what every nozzle reaches, in mm.
 const TOWER: [f64; 2] = [66.0, 46.0];
 const TOWER_INSET: [f64; 2] = [25.0, 12.0];
+/// The least room between the tower and the edge of the bed, in mm.
+const TOWER_MARGIN: f64 = 5.0;
 
 #[derive(Debug, thiserror::Error)]
 pub enum WriteError {
@@ -77,7 +79,8 @@ pub fn slot_colors(plates: &[Plate]) -> Vec<[u8; 3]> {
 /// Where a plate's prime tower goes, in the bed outline's coordinates: the
 /// first corner of what every nozzle reaches (front left, back left, front
 /// right, back right) that no part's bounding box reaches into, else the front
-/// left one.
+/// left one. A corner outside the outline of a bed that is not a rectangle is
+/// moved toward the middle until the tower is on the bed.
 fn tower_spot(plate: &Plate, target: &Target) -> [f64; 2] {
     let [low, high] = target.reach;
     let [left, front] = [0, 1].map(|axis| low[axis] + TOWER_INSET[axis]);
@@ -93,10 +96,71 @@ fn tower_spot(plate: &Plate, target: &Target) -> [f64; 2] {
             })
         })
     };
-    [[left, front], [left, back], [right, front], [right, back]]
-        .into_iter()
-        .find(free)
+    let outline = outline(target);
+    let on_bed = |spot: &[f64; 2]| {
+        [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+            .iter()
+            .all(|corner| {
+                // the printed brim reaches a little past the room itself
+                let point = [0, 1].map(|axis| {
+                    spot[axis] - TOWER_MARGIN + corner[axis] * (TOWER[axis] + 2.0 * TOWER_MARGIN)
+                });
+                inside(&outline, point)
+            })
+    };
+    let corners = [[left, front], [left, back], [right, front], [right, back]];
+    let inward = (0..=20).flat_map(|step| {
+        corners.map(|corner| {
+            [0, 1].map(|axis| {
+                let centered = middle[axis] - TOWER[axis] / 2.0;
+                corner[axis] + (centered - corner[axis]) * f64::from(step) / 20.0
+            })
+        })
+    });
+    inward
+        .clone()
+        .find(|spot| on_bed(spot) && free(spot))
+        .or_else(|| inward.clone().find(on_bed))
         .unwrap_or([left, front])
+}
+
+/// The corners of the printer's bed, in order.
+fn outline(target: &Target) -> Vec<[f64; 2]> {
+    target
+        .printer
+        .strings("printable_area")
+        .iter()
+        .filter_map(|corner| {
+            let (x, y) = corner.split_once('x')?;
+            Some([x.parse().ok()?, y.parse().ok()?])
+        })
+        .collect()
+}
+
+/// Whether a point is in the polygon or on its edge. Every point is, where
+/// there is no polygon to speak of.
+fn inside(polygon: &[[f64; 2]], [x, y]: [f64; 2]) -> bool {
+    if polygon.len() < 3 {
+        return true;
+    }
+    let mut within = false;
+    let mut from = polygon[polygon.len() - 1];
+    for &to in polygon {
+        let along = (to[0] - from[0]) * (y - from[1]) - (to[1] - from[1]) * (x - from[0]);
+        let between = |axis: usize, v: f64| {
+            v >= from[axis].min(to[axis]) - 1e-6 && v <= from[axis].max(to[axis]) + 1e-6
+        };
+        if along.abs() < 1e-6 && between(0, x) && between(1, y) {
+            return true;
+        }
+        if (from[1] > y) != (to[1] > y)
+            && x < from[0] + (y - from[1]) / (to[1] - from[1]) * (to[0] - from[0])
+        {
+            within = !within;
+        }
+        from = to;
+    }
+    within
 }
 
 /// The triangles of one color of a part, corners shared.
@@ -500,7 +564,11 @@ fn project_settings(target: &Target, slots: &[[u8; 3]], towers: &[[f64; 2]]) -> 
         ),
         (
             "print_compatible_printers",
-            Value::from(vec![printer.as_str()]),
+            // OrcaSlicer checks a user's own printer by the preset it is
+            // built on
+            Value::from_iter(
+                std::iter::once(printer.as_str()).chain(target.printer.inherits.as_deref()),
+            ),
         ),
         ("filament_settings_id", each(&target.filament.name, count)),
         ("filament_ids", each(filament_id, count)),
