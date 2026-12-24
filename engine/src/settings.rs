@@ -167,6 +167,9 @@ pub struct Settings {
     pub measurement_unit: MeasurementUnit,
     pub printer_type: PrinterType,
     pub printer_model: Option<String>,
+    /// The desktop id of the application "Open in Slicer" uses; `None` opens
+    /// with the system default.
+    pub slicer: Option<String>,
     pub has_completed_setup: bool,
     /// Upstream stores a JSON-encoded LayoutNode here; it stays opaque JSON
     /// and the app decodes it (`panes::stored_layout`).
@@ -201,6 +204,7 @@ impl Default for Settings {
             measurement_unit: MeasurementUnit::Millimeters,
             printer_type: PrinterType::Fdm,
             printer_model: None,
+            slicer: None,
             has_completed_setup: false,
             default_layout: None,
             recent_projects: Vec::new(),
