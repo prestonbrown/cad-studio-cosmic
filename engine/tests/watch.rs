@@ -154,5 +154,8 @@ fn any_3mf_but_the_model_is_a_plate_file() {
         );
     }
     write(&d.join("model.3mf"), b"x");
-    assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(ReloadKind::Mesh));
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(5)),
+        Ok(ReloadKind::Mesh)
+    );
 }

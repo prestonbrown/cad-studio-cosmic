@@ -120,8 +120,5 @@ pub fn stored<'a>(setting: Option<&str>, apps: &'a [SlicerApp]) -> Option<&'a Sl
 /// Opens `file` with the application `id`, on the user's machine; the program
 /// keeps running after the app quits.
 pub fn launch_command(id: &str, file: &Path) -> HostCommand {
-    HostCommand::new("gtk-launch")
-        .arg(id)
-        .arg(file)
-        .detached()
+    HostCommand::new("gtk-launch").arg(id).arg(file).detached()
 }

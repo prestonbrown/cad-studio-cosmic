@@ -1,6 +1,6 @@
 //! Which print plate the Plate view shows: the plate files found in
 //! `output/`, the user's pick among them, and the parsed meshes of the one
-//! file in view. Parsing is the caller's: [`Plates::next`] names the file to
+//! file in view. Parsing is the caller's: [`Plates::advance`] names the file to
 //! read and [`Plates::loaded`] takes the answer.
 
 use std::path::{Path, PathBuf};
@@ -151,7 +151,7 @@ impl Plates {
 
     /// The next thing to do, `None` when the view is up to date (or the
     /// chosen file cannot be read, which leaves the last plate drawn).
-    pub fn next(&mut self) -> Option<Step> {
+    pub fn advance(&mut self) -> Option<Step> {
         let choice = self.chosen()?;
         let kind = self.file(&choice.path)?.kind;
         let stamp = Stamp {
@@ -339,7 +339,10 @@ mod tests {
         let menu = p.menu();
         assert_eq!(
             rows(&menu.plates),
-            [("Plate 1", choice("a.3mf", 0)), ("Base", choice("a.3mf", 1))]
+            [
+                ("Plate 1", choice("a.3mf", 0)),
+                ("Base", choice("a.3mf", 1))
+            ]
         );
         assert_eq!(menu.plate, Some(0));
         assert_eq!(
@@ -390,15 +393,15 @@ mod tests {
         }
         let second = files[1].path.clone();
         let mut p = plates(files);
-        let Some(Step::Load(first, _)) = p.next() else {
+        let Some(Step::Load(first, _)) = p.advance() else {
             panic!("the first file is read");
         };
-        assert!(p.next().is_none(), "one read is enough");
+        assert!(p.advance().is_none(), "one read is enough");
         p.pick(PlateChoice {
             path: second,
             plate: 0,
         });
-        let Some(Step::Load(wanted, _)) = p.next() else {
+        let Some(Step::Load(wanted, _)) = p.advance() else {
             panic!("the picked file is read");
         };
         let contents = || {
@@ -410,7 +413,10 @@ mod tests {
         assert!(!p.loaded(first, contents()));
         assert!(p.is_loading());
         assert!(p.loaded(wanted, contents()));
-        assert!(matches!(p.next(), Some(Step::Show { changed: true, .. })));
-        assert!(p.next().is_none(), "already drawn");
+        assert!(matches!(
+            p.advance(),
+            Some(Step::Show { changed: true, .. })
+        ));
+        assert!(p.advance().is_none(), "already drawn");
     }
 }

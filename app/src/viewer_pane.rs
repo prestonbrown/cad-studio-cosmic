@@ -1230,7 +1230,7 @@ impl ViewerPane {
     /// fallback lays the model out instead. An unreadable or unparseable
     /// file keeps the LAST GOOD plate (the pane's established model law).
     fn show_plate(&mut self) {
-        match self.plates.next() {
+        match self.plates.advance() {
             Some(Step::Load(stamp, kind)) => {
                 let events = self.events.clone();
                 let request = stamp.clone();
@@ -3049,7 +3049,11 @@ mod tests {
         pane.settle_plate();
         assert_eq!(plate_width(&pane), 150.0);
         let drawn = pane.scene.scene.aabb();
-        assert_eq!(drawn.max[0] - drawn.min[0], 150.0, "the drawn scene follows");
+        assert_eq!(
+            drawn.max[0] - drawn.min[0],
+            150.0,
+            "the drawn scene follows"
+        );
         assert!(pane.input.orbit.distance > small, "the camera re-framed");
 
         std::fs::write(&project, slicer_project(&[20.0, 90.0], true)).unwrap();
@@ -3089,11 +3093,7 @@ mod tests {
             manifest_with_bed(220.0, 220.0),
         )
         .unwrap();
-        std::fs::write(
-            root.join("output/a.3mf"),
-            slicer_project(&[20.0], true),
-        )
-        .unwrap();
+        std::fs::write(root.join("output/a.3mf"), slicer_project(&[20.0], true)).unwrap();
         std::fs::write(root.join("output/b.3mf"), slicer_project(&[30.0], false)).unwrap();
         let _ = pane.update(Message::Reload(ReloadKind::Manifest));
         let _ = pane.update(Message::SetLayout(PartsLayout::Plate));

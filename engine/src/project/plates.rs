@@ -71,8 +71,6 @@ pub fn discover(output_dir: &Path) -> Vec<PlateFile> {
         })
         .collect();
     // numbered files sort ahead of the projects
-    found.sort_by(|(a, x), (b, y)| {
-        (a.is_none(), a, &x.path).cmp(&(b.is_none(), b, &y.path))
-    });
+    found.sort_by(|(a, x), (b, y)| (a.is_none(), a, &x.path).cmp(&(b.is_none(), b, &y.path)));
     found.into_iter().map(|(_, file)| file).collect()
 }

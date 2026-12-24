@@ -25,13 +25,13 @@ use cosmic::iced::window;
 use cosmic::iced::{Length, Subscription, Task};
 use cosmic::widget::{Column, container, text};
 use cosmic::{Action, Application, Element};
-use engine::slicer_apps::{self, SlicerApp};
 use engine::agent::locator::{self, AgentKind};
 use engine::agent::session::{EngineEvent, TurnOutcome};
 use engine::project::store;
 use engine::python::env::{
     EnvEvent, EnvHandle, EnvState, check, command_probe, reinstall, streaming_spawn, venv_dir,
 };
+use engine::slicer_apps::{self, SlicerApp};
 
 use crate::fl;
 use crate::recents::{self, Recents};

@@ -3598,7 +3598,11 @@ mod tests {
         let target = |chosen: Option<&PathBuf>| slicer_target(&output, chosen.cloned());
         assert_eq!(target(Some(&project)), output.join("model.3mf"));
         std::fs::write(output.join("plate.3mf"), b"x").unwrap();
-        assert_eq!(target(Some(&project)), output.join("plate.3mf"), "it is gone");
+        assert_eq!(
+            target(Some(&project)),
+            output.join("plate.3mf"),
+            "it is gone"
+        );
         assert_eq!(target(None), output.join("plate.3mf"));
         std::fs::write(&project, b"x").unwrap();
         assert_eq!(target(Some(&project)), project);

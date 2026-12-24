@@ -17,7 +17,8 @@ url='https://prestonbrown.github.io/cad-studio-cosmic/'
 license=('MIT')
 depends=('zip' 'xdg-utils' 'vulkan-icd-loader' 'libxkbcommon' 'wayland' 'fontconfig')
 optdepends=('uv: creates the build123d virtual environment'
-            'python: fallback for creating the build123d virtual environment')
+            'python: fallback for creating the build123d virtual environment'
+            'gtk3: Open in Slicer with the slicer chosen in Settings (gtk-launch)')
 provides=('cad-studio')
 conflicts=('cad-studio-cosmic')
 options=('!strip')

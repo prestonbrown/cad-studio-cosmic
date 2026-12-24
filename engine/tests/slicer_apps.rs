@@ -57,7 +57,10 @@ fn applications_that_open_3mf_are_listed_by_name() {
 fn an_earlier_directory_overrides_a_later_one() {
     let user = data_dir(&[
         ("orca.desktop", &entry("My Orca", "model/3mf;", "")),
-        ("bambu.desktop", &entry("Bambu", "model/3mf;", "Hidden=true")),
+        (
+            "bambu.desktop",
+            &entry("Bambu", "model/3mf;", "Hidden=true"),
+        ),
     ]);
     let system = data_dir(&[
         ("orca.desktop", &entry("Orca", "model/3mf;", "")),
@@ -84,7 +87,10 @@ fn flatpak_exports_are_symlinks() {
 fn user_and_system_data_directories_include_flatpak_exports() {
     let env = HashMap::from([
         ("HOME".to_string(), "/home/u".to_string()),
-        ("XDG_DATA_DIRS".to_string(), "/opt/share:/usr/share".to_string()),
+        (
+            "XDG_DATA_DIRS".to_string(),
+            "/opt/share:/usr/share".to_string(),
+        ),
     ]);
     let dirs = data_dirs(&env);
     let expected = [

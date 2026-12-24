@@ -1,5 +1,11 @@
 # CAD Studio changelog
 
+## 1.2.0 (not released yet)
+
+- The Plate view shows several plates: `plate-2.3mf`, `plate-3.3mf` and so on, and the plates of Bambu Studio and OrcaSlicer projects in `output/`. Choose one in the Parts card.
+- Choose the slicer that Open in Slicer uses, in Settings.
+- Open in Slicer opens the file chosen in the Plate view.
+
 ## 1.1.0 (2026-12-23)
 
 - Running out of graphics memory no longer closes the app in most cases. The model is drawn without smoothed edges, or a notice says that parts are missing until there is room again.
