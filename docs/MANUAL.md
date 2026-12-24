@@ -212,6 +212,8 @@ When a plate has more colors than the printer loads filaments, the Plate view an
 When each plate fits but not all of them with the same filaments, **Open in Slicer** says to change filaments
 between plates. The file opens either way.
 
+If a newer slicer keeps its presets in a form the app cannot read, the list and **Open in Slicer** say so.
+
 The project's printer sets:
 
 - the bed in the Plate view, unless a slicer project there was saved for its own;

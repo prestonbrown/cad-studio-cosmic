@@ -127,7 +127,6 @@ use engine::parsing::slicer::Plate;
 use engine::parsing::stl::parse_stl;
 use engine::parsing::threemf::parse_3mf;
 use engine::parsing::{Box3, Part};
-use engine::printers::Printer;
 use engine::project::folder;
 use engine::project::manifest::Manifest;
 use engine::project::outputs::{self, MissingCtx};
@@ -158,7 +157,7 @@ use crate::parts_overlay;
 use crate::plate_choice::{self, PlateChoice, PlateMenu, Plates, Step};
 use crate::printer_choice::{self, Outcome, PrinterChoice};
 use crate::settings_store::SettingsStore;
-use crate::slicer_printers;
+use crate::slicer_printers::{self, Found};
 use crate::ui::{
     self, Backdrop, Symbol, Tone,
     icon::icon,
@@ -330,7 +329,7 @@ enum PaneEvent {
     Picked(Option<[f32; 3]>),
     PlateLoaded(plate_choice::Stamp, Option<Arc<plate_choice::Contents>>),
     PlatesListed(u64, Listing),
-    PrintersListed(u64, Vec<Printer>),
+    PrintersListed(u64, Found),
     MemoryShortage(bool),
 }
 
@@ -343,8 +342,8 @@ fn relay_message(event: PaneEvent) -> Message {
         PaneEvent::Picked(hit) => Message::Picked(hit),
         PaneEvent::PlateLoaded(stamp, contents) => Message::PlateLoaded(stamp, contents),
         PaneEvent::PlatesListed(scan, listing) => Message::PlatesListed(scan, listing),
-        PaneEvent::PrintersListed(number, printers) => {
-            Message::Printer(printer_choice::Message::Listed(number, printers))
+        PaneEvent::PrintersListed(number, found) => {
+            Message::Printer(printer_choice::Message::Listed(number, found))
         }
         PaneEvent::MemoryShortage(short) => Message::MemoryShortage(short),
     }
@@ -857,8 +856,8 @@ impl ViewerPane {
                 let _ = thread::Builder::new()
                     .name("viewer-printers".into())
                     .spawn(move || {
-                        let printers = slicer_printers::installed(&slicer_printers::here());
-                        let _ = events.send(PaneEvent::PrintersListed(number, printers));
+                        let found = slicer_printers::find(&slicer_printers::here());
+                        let _ = events.send(PaneEvent::PrintersListed(number, found));
                     });
                 return Task::none();
             }
@@ -2552,7 +2551,7 @@ mod tests {
     fn legend_view_wraps_at_twelve() {
         // 13 distinct colors -> 12 dots, the a11y count says 13; asserted
         // through the pure legend_colors input the view consumes.
-        crate::localize::select("en");
+        let _lang = crate::localize::pin_en();
         let parts: Vec<Part> = (0..13u8)
             .map(|i| Part {
                 name: format!("p{i}"),
@@ -3342,6 +3341,60 @@ mod tests {
         assert_eq!(pane.filament_excess(), None);
     }
 
+    /// Every text the model view lays out.
+    fn texts(pane: &ViewerPane) -> Vec<String> {
+        use cosmic::iced::advanced::renderer::Headless;
+        use cosmic::iced::advanced::widget::{Operation, Tree};
+        use cosmic::iced::advanced::{Layout, layout};
+        use cosmic::iced::{Rectangle, Size};
+
+        struct Texts(Vec<String>);
+        impl Operation for Texts {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+            fn text(&mut self, _id: Option<&cosmic::widget::Id>, _bounds: Rectangle, text: &str) {
+                self.0.push(text.to_string());
+            }
+        }
+
+        let renderer = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(<cosmic::Renderer as Headless>::new(
+                cosmic::font::default(),
+                14.0.into(),
+                Some("tiny-skia"),
+            ))
+            .expect("the software renderer");
+        let mut view = pane.view_model_3d(None);
+        let mut tree = Tree::new(view.as_widget());
+        view.as_widget_mut().diff(&mut tree);
+        let limits = layout::Limits::new(Size::ZERO, Size::new(900.0, 900.0));
+        let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
+        let mut found = Texts(Vec::new());
+        view.as_widget_mut()
+            .operate(&mut tree, Layout::new(&node), &renderer, &mut found);
+        found.0
+    }
+
+    #[test]
+    fn the_parts_card_names_a_plate_of_too_many_colors() {
+        let _lang = crate::localize::pin_en();
+        let (root, mut pane) = pane("colors-card", &[], &["golden/model.3mf"]);
+        std::fs::write(root.join("output/a.3mf"), slicer_project(&[20.0], true)).unwrap();
+        reload_plates(&mut pane);
+        let _ = pane.update(Message::SetLayout(PartsLayout::Plate));
+        enter_printer(&mut pane, "300", "300");
+        let named = |pane: &ViewerPane| {
+            let texts = texts(pane);
+            assert!(!texts.is_empty(), "the card's texts are found");
+            texts.iter().any(|text| text.contains("This plate needs"))
+        };
+        assert!(!named(&pane));
+        pane.plate_colors = 3;
+        assert!(named(&pane));
+    }
+
     #[test]
     fn each_plate_shown_is_counted_for_its_own_colors() {
         let (root, mut pane) = pane("color-count", &[], &["golden/model.3mf"]);
@@ -3372,7 +3425,7 @@ mod tests {
     #[test]
     fn a_preset_read_anew_updates_the_project_and_not_the_next_ones_printer() {
         let (root, mut pane) = pane("printer-refresh", &[], &["golden/model.3mf"]);
-        let preset = |side: f64| Printer {
+        let preset = |side: f64| engine::printers::Printer {
             source: engine::printers::PrinterSource::Preset {
                 slicer: engine::printers::Slicer::OrcaSlicer,
                 preset: "mine".into(),
@@ -3384,7 +3437,13 @@ mod tests {
             filaments: Vec::new(),
         };
         pane.printer.show(Some(preset(200.0)), Some(3));
-        let listed = printer_choice::Message::Listed(0, vec![preset(250.0)]);
+        let listed = printer_choice::Message::Listed(
+            0,
+            Found {
+                printers: vec![preset(250.0)],
+                unreadable: Vec::new(),
+            },
+        );
         let _ = pane.update(Message::Printer(listed));
         let metadata = store::load_metadata_or_new(&root);
         assert_eq!(metadata.printer, Some(preset(250.0)));

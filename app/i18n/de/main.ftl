@@ -493,6 +493,10 @@ filaments-excess = Eine Platte braucht {$needed} Filamente, der Drucker lädt {$
 
 filaments-between-plates = Filamente zwischen den Platten wechseln.
 
+printer-unreadable = Die Profile der Slicer konnten nicht gelesen werden.
+
+slicer-presets-unreadable = Die Profile des Slicers konnten nicht gelesen werden, daher wurde nur diese Platte geöffnet.
+
 slicer-not-started = Der Slicer ist nicht gestartet.
 
 printer-default = Standarddrucker verwenden

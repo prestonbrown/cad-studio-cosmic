@@ -2457,6 +2457,7 @@ fn slicer_note(note: Note) -> String {
             slicer = crate::printer_choice::slicer_name(slicer)
         ),
         Note::PresetMissing => fl!("slicer-preset-missing"),
+        Note::PresetsUnreadable => fl!("slicer-presets-unreadable"),
         Note::NotStarted => fl!("slicer-not-started"),
         Note::TooManyColors(excess) => excess.project_line(),
         Note::FilamentChanges => fl!("filaments-between-plates"),
@@ -3145,6 +3146,7 @@ mod tests {
                 "needs 6 filaments, the printer loads 4",
             ),
             (Note::FilamentChanges, "between plates"),
+            (Note::PresetsUnreadable, "could not be read"),
             (Note::PrinterNotSet, "set the printer model"),
             (Note::PrinterUnknown, "was not recognized"),
             (Note::NoPresets, "presets were not found"),

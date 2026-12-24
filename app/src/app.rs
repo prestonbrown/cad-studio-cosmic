@@ -763,7 +763,7 @@ impl CadStudio {
                 };
                 Task::future(async move {
                     let printers = tokio::task::spawn_blocking(|| {
-                        slicer_printers::installed(&slicer_printers::here())
+                        slicer_printers::find(&slicer_printers::here())
                     })
                     .await
                     .unwrap_or_default();

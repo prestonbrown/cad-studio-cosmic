@@ -493,6 +493,10 @@ filaments-excess = Un piatto richiede {$needed} filamenti, la stampante ne caric
 
 filaments-between-plates = Cambia i filamenti tra un piatto e l’altro.
 
+printer-unreadable = Non è stato possibile leggere i profili degli slicer.
+
+slicer-presets-unreadable = Non è stato possibile leggere i profili dello slicer, quindi è stato aperto solo questo piatto.
+
 slicer-not-started = Lo slicer non si è avviato.
 
 printer-default = Usa la stampante predefinita

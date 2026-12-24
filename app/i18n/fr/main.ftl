@@ -493,6 +493,10 @@ filaments-excess = Un plateau demande {$needed} filaments, l’imprimante en cha
 
 filaments-between-plates = Changez de filaments entre les plateaux.
 
+printer-unreadable = Les profils des slicers n’ont pas pu être lus.
+
+slicer-presets-unreadable = Les profils du slicer n’ont pas pu être lus ; seul ce plateau a été ouvert.
+
 slicer-not-started = Le slicer n’a pas démarré.
 
 printer-default = Utiliser l’imprimante par défaut

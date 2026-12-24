@@ -9,7 +9,7 @@ use cosmic::iced::widget::text::Wrapping;
 use cosmic::iced::{Alignment, Length};
 use cosmic::widget::{Column, Row, Space, container, popover, text};
 
-use engine::printers::{Printer, PrinterSource, Slicer};
+use engine::printers::{Found, Printer, PrinterSource, Slicer};
 use engine::project::printer::MAX_SLOTS;
 use engine::settings::Settings;
 
@@ -38,8 +38,8 @@ pub enum Message {
     Close,
     /// Escape: from the form back to the list, from the list closed.
     Escape,
-    /// The printers found for the listing with this number.
-    Listed(u64, Vec<Printer>),
+    /// What the listing with this number found.
+    Listed(u64, Found),
     Filter(String),
     /// A printer of the list.
     Pick(Printer),
@@ -152,6 +152,8 @@ pub struct PrinterChoice {
     open: bool,
     /// The last printers found; `None` before the first answer.
     list: Option<Vec<Printer>>,
+    /// Whether that answer met presets it could not read.
+    unreadable: bool,
     /// The number of the last listing asked for.
     listing: u64,
     filter: String,
@@ -210,8 +212,10 @@ impl PrinterChoice {
                     self.open = false;
                 }
             }
-            Message::Listed(number, printers) => {
+            Message::Listed(number, found) => {
                 if number == self.listing {
+                    self.unreadable = !found.unreadable.is_empty();
+                    let printers = found.printers;
                     let fresh = self.printer.as_ref().and_then(|mine| {
                         let same = |listed: &&Printer| {
                             matches!(mine.source, PrinterSource::Preset { .. })
@@ -263,6 +267,16 @@ impl PrinterChoice {
     pub fn show(&mut self, printer: Option<Printer>, slots: Option<u8>) {
         let stored = PrinterChoice::new(printer, slots);
         (self.printer, self.slots) = (stored.printer, stored.slots);
+    }
+
+    /// What stands in the card where there is no printer to list.
+    fn status(&self) -> Option<String> {
+        match &self.list {
+            None => Some(fl!("printer-loading")),
+            Some(list) if !list.is_empty() => None,
+            Some(_) if self.unreadable => Some(fl!("printer-unreadable")),
+            Some(_) => Some(fl!("printer-none-found")),
+        }
     }
 
     /// The places in the list of the printers the filter lets through.
@@ -363,12 +377,11 @@ impl PrinterChoice {
             )
             .padding([4.0, 6.0])
         };
+        if let Some(label) = self.status() {
+            column = column.push(status(label));
+        }
         match &self.list {
-            None => column = column.push(status(fl!("printer-loading"))),
-            Some(list) if list.is_empty() => {
-                column = column.push(status(fl!("printer-none-found")));
-            }
-            Some(list) => {
+            Some(list) if !list.is_empty() => {
                 let rows =
                     self.matching()
                         .into_iter()
@@ -390,6 +403,7 @@ impl PrinterChoice {
                     .max_height(LIST_HEIGHT),
                 );
             }
+            _ => {}
         }
         let action = |label: String, message: Message| {
             cosmic::widget::button::custom(
@@ -540,6 +554,7 @@ fn form_view(form: &Form) -> Element<'_, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engine::printers::Unreadable;
 
     fn preset(name: &str, nozzles: &[f64]) -> Printer {
         Printer {
@@ -555,6 +570,17 @@ mod tests {
         }
     }
 
+    fn listing(number: u64, printers: Vec<Printer>) -> Message {
+        let unreadable = Vec::new();
+        Message::Listed(
+            number,
+            Found {
+                printers,
+                unreadable,
+            },
+        )
+    }
+
     fn send(choice: &mut PrinterChoice, message: Message) -> Outcome {
         choice.update(message, Settings::default)
     }
@@ -568,15 +594,9 @@ mod tests {
     #[test]
     fn a_pick_takes_the_printer_shown_whatever_the_list_holds_by_now() {
         let mut choice = PrinterChoice::default();
-        send(
-            &mut choice,
-            Message::Listed(0, vec![preset("shown", &[0.4])]),
-        );
+        send(&mut choice, listing(0, vec![preset("shown", &[0.4])]));
         let shown = choice.list.as_ref().unwrap()[0].clone();
-        send(
-            &mut choice,
-            Message::Listed(0, vec![preset("other", &[0.4])]),
-        );
+        send(&mut choice, listing(0, vec![preset("other", &[0.4])]));
         send(&mut choice, Message::Pick(shown));
         assert_eq!(choice.printer.unwrap().name, "shown");
     }
@@ -598,7 +618,7 @@ mod tests {
         let Outcome::List(number) = send(&mut choice, Message::Open) else {
             panic!("opening lists");
         };
-        let listed = |printers| Message::Listed(number, printers);
+        let listed = |printers| listing(number, printers);
         // unchanged, and then gone: the stored copy stays
         let same = vec![preset("other", &[0.6]), preset("mine", &[0.4])];
         assert_eq!(send(&mut choice, listed(same)), Outcome::Nothing);
@@ -613,6 +633,35 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_list_says_when_presets_could_not_be_read() {
+        let _lang = crate::localize::pin_en();
+        let mut choice = PrinterChoice::default();
+        let found = |printers, unreadable: &[&str]| {
+            let unreadable = unreadable
+                .iter()
+                .map(|vendor| Unreadable {
+                    slicer: Slicer::OrcaSlicer,
+                    vendor: vendor.to_string(),
+                })
+                .collect();
+            Message::Listed(
+                0,
+                Found {
+                    printers,
+                    unreadable,
+                },
+            )
+        };
+        assert_eq!(choice.status(), Some(fl!("printer-loading")));
+        send(&mut choice, found(Vec::new(), &[]));
+        assert_eq!(choice.status(), Some(fl!("printer-none-found")));
+        send(&mut choice, found(Vec::new(), &["Later"]));
+        assert!(choice.status().unwrap().contains("could not be read"));
+        send(&mut choice, found(vec![preset("a", &[0.4])], &["Later"]));
+        assert_eq!(choice.status(), None);
+    }
+
+    #[test]
     fn a_stale_listing_is_dropped() {
         let mut choice = PrinterChoice::default();
         let Outcome::List(first) = send(&mut choice, Message::Open) else {
@@ -622,14 +671,8 @@ mod tests {
         let Outcome::List(second) = send(&mut choice, Message::Open) else {
             panic!("opening lists");
         };
-        send(
-            &mut choice,
-            Message::Listed(second, vec![preset("new", &[0.4])]),
-        );
-        send(
-            &mut choice,
-            Message::Listed(first, vec![preset("old", &[0.4])]),
-        );
+        send(&mut choice, listing(second, vec![preset("new", &[0.4])]));
+        send(&mut choice, listing(first, vec![preset("old", &[0.4])]));
         assert_eq!(pick(&mut choice, 0, &Settings::default()), Outcome::Changed);
         assert_eq!(choice.printer.unwrap().name, "new");
     }
@@ -641,7 +684,7 @@ mod tests {
         let mut choice = PrinterChoice::default();
         send(
             &mut choice,
-            Message::Listed(0, vec![preset("a", &[0.4, 0.4]), preset("b", &[0.4])]),
+            listing(0, vec![preset("a", &[0.4, 0.4]), preset("b", &[0.4])]),
         );
         pick(&mut choice, 0, &settings);
         assert_eq!(choice.slots, 2);
@@ -657,7 +700,7 @@ mod tests {
     fn the_filter_keeps_the_places_in_the_whole_list() {
         let mut choice = PrinterChoice::default();
         let list = ["Voron", "Prusa MK4", "Prusa XL"].map(|name| preset(name, &[0.4]));
-        send(&mut choice, Message::Listed(0, list.to_vec()));
+        send(&mut choice, listing(0, list.to_vec()));
         send(&mut choice, Message::Filter(" prusa ".into()));
         assert_eq!(choice.matching(), [1, 2]);
         assert_eq!(details(&list[0]), "OrcaSlicer · 256 × 256.5 mm · 0.4 mm");

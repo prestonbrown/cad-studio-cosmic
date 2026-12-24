@@ -343,6 +343,22 @@
       "fr": "Changez de filaments entre les plateaux."
     }
   },
+  "printer-unreadable": {
+    "localizations": {
+      "en": "The slicers’ presets could not be read.",
+      "it": "Non è stato possibile leggere i profili degli slicer.",
+      "de": "Die Profile der Slicer konnten nicht gelesen werden.",
+      "fr": "Les profils des slicers n’ont pas pu être lus."
+    }
+  },
+  "slicer-presets-unreadable": {
+    "localizations": {
+      "en": "The slicer’s presets could not be read, so only this plate was opened.",
+      "it": "Non è stato possibile leggere i profili dello slicer, quindi è stato aperto solo questo piatto.",
+      "de": "Die Profile des Slicers konnten nicht gelesen werden, daher wurde nur diese Platte geöffnet.",
+      "fr": "Les profils du slicer n’ont pas pu être lus ; seul ce plateau a été ouvert."
+    }
+  },
   "slicer-not-started": {
     "localizations": {
       "en": "The slicer did not start.",

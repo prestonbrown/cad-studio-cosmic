@@ -493,6 +493,10 @@ filaments-excess = A plate needs {$needed} filaments, the printer loads {$loads}
 
 filaments-between-plates = Change filaments between plates.
 
+printer-unreadable = The slicers’ presets could not be read.
+
+slicer-presets-unreadable = The slicer’s presets could not be read, so only this plate was opened.
+
 slicer-not-started = The slicer did not start.
 
 printer-default = Use the default printer

@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use engine::printers::installed_profiles;
-pub use engine::printers::{Places, installed, target};
+pub use engine::printers::{Found, Places, find, target};
 use engine::slicing::presets::{PresetError, PresetLibrary};
 
 /// This user's slicer files on this machine.

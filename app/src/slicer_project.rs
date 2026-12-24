@@ -11,7 +11,7 @@ use engine::parsing::threemf::parse_3mf;
 use engine::printers::{Printer, PrinterSource, Slicer};
 use engine::project::{folder, plates};
 use engine::slicer_apps::{self, SlicerApp};
-use engine::slicing::presets::Target;
+use engine::slicing::presets::{PresetError, Target};
 use engine::slicing::save::save_project;
 use engine::slicing::write::{color_need, write_project};
 
@@ -70,6 +70,8 @@ pub enum Note {
     SlicerMissing(Slicer),
     /// The project's printer is no longer among its slicer's presets.
     PresetMissing,
+    /// Presets that may hold the printer are in a form that cannot be read.
+    PresetsUnreadable,
     /// The slicer's launch did not come back.
     NotStarted,
     /// A plate has more colors than the printer loads.
@@ -211,8 +213,12 @@ fn join_for_printer(request: &Request, source: &PrinterSource) -> Result<PathBuf
     if !is_plain_plate(&request.file) {
         return Err(Skip::Quietly);
     }
-    let target = slicer_printers::target(source, &request.places)
-        .map_err(|_| Skip::Tell(Note::PresetMissing))?;
+    let target = slicer_printers::target(source, &request.places).map_err(|error| {
+        Skip::Tell(match error {
+            PresetError::Unreadable { .. } => Note::PresetsUnreadable,
+            _ => Note::PresetMissing,
+        })
+    })?;
     let files = plates::plain_plates(&folder::output_dir(&request.project_root));
     save_joined(request, files, &target)
 }
@@ -688,6 +694,15 @@ mod tests {
         // without a printer of the project's there is nothing to compare
         request.printer = None;
         as_it_is(&request, None);
+    }
+
+    #[test]
+    fn presets_that_cannot_be_read_are_told_as_that() {
+        let (_dir, request) = made_for(Slicer::BambuStudio, "gone", vec![bambu()]);
+        let system = request.places.home.join(".config/BambuStudio/system");
+        std::fs::create_dir_all(&system).unwrap();
+        std::fs::write(system.join("Later.opc"), "a form of tomorrow").unwrap();
+        assert_eq!(prepare(&request).notes, [Note::PresetsUnreadable]);
     }
 
     #[tokio::test]
