@@ -321,3 +321,99 @@ fn what_cannot_be_printed_is_refused() {
         WriteError::NotANumber(name) if name == "lost"
     ));
 }
+
+/// One triangle over `x` and `y`, rising from height `z[0]` to `z[1]`.
+fn sheet(name: &str, x: [f32; 2], y: [f32; 2], z: [f32; 2], color: TriangleColor) -> Part {
+    Part {
+        name: name.into(),
+        positions: vec![[x[0], y[0], z[0]], [x[1], y[0], z[0]], [x[0], y[1], z[1]]],
+        triangle_colors: vec![color],
+    }
+}
+
+/// The names of the objects, in order, with the names of their volumes.
+fn objects(bytes: &[u8]) -> Vec<(String, Vec<String>)> {
+    let config = entry(bytes, "Metadata/model_settings.config");
+    let name = |line: &str| {
+        let (_, rest) = line.split_once(r#"key="name" value=""#).unwrap();
+        rest.split_once('"').unwrap().0.to_string()
+    };
+    config
+        .split("<object ")
+        .skip(1)
+        .map(|object| {
+            let object = object.split("</object>").next().unwrap();
+            let own = name(object.split("<part ").next().unwrap());
+            (own, object.split("<part ").skip(1).map(name).collect())
+        })
+        .collect()
+}
+
+#[test]
+fn the_parts_of_a_print_are_one_object_named_after_the_largest() {
+    let parts = vec![
+        sheet("letter", [0.0, 10.0], [0.0, 10.0], [1.6, 3.0], BLUE),
+        sheet("alone", [60.0, 70.0], [0.0, 10.0], [0.0, 1.0], RED),
+        sheet("backing", [-20.0, 40.0], [-10.0, 20.0], [0.0, 1.6], RED),
+    ];
+    let bytes = write_project(&[plate("", parts.clone())], &target()).unwrap();
+    let names = |parts: &[&str]| parts.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        objects(&bytes),
+        [
+            ("backing".into(), names(&["letter", "backing"])),
+            ("alone".into(), names(&["alone"])),
+        ]
+    );
+    assert_eq!(
+        entry(&bytes, "3D/3dmodel.model").matches("<item ").count(),
+        2
+    );
+
+    // every part keeps its place and color
+    let read = parse_slicer_project(&bytes).unwrap().unwrap();
+    let read: Vec<([f32; 3], TriangleColor)> = read.plates[0]
+        .parts
+        .iter()
+        .flat_map(|part| {
+            let corners = part.positions.chunks_exact(3);
+            corners
+                .zip(&part.triangle_colors)
+                .flat_map(|(corners, &color)| corners.iter().map(move |&p| (p, color)))
+        })
+        .collect();
+    let wrote = [&parts[0], &parts[2], &parts[1]];
+    let wrote: Vec<([f32; 3], TriangleColor)> = wrote
+        .iter()
+        .flat_map(|part| {
+            let color = part.triangle_colors[0];
+            part.positions.iter().map(move |&p| (p, color))
+        })
+        .collect();
+    assert_eq!(read.len(), wrote.len());
+    for ((a, a_color), (b, b_color)) in read.iter().zip(&wrote) {
+        assert_eq!(a_color, b_color);
+        assert!((0..3).all(|i| (a[i] - b[i]).abs() < 1e-3), "{a:?} {b:?}");
+    }
+}
+
+#[test]
+fn equal_parts_of_a_print_name_it_by_the_first() {
+    let parts = vec![
+        sheet("first", [0.0, 10.0], [0.0, 10.0], [0.0, 1.0], RED),
+        sheet("second", [0.0, 10.0], [0.0, 10.0], [1.0, 2.0], BLUE),
+    ];
+    let bytes = write_project(&[plate("", parts)], &target()).unwrap();
+    assert_eq!(objects(&bytes)[0].0, "first");
+    assert_eq!(objects(&bytes).len(), 1);
+}
+
+#[test]
+fn parts_standing_partly_in_each_other_stay_two_objects() {
+    let parts = vec![
+        sheet("a", [0.0, 10.0], [0.0, 10.0], [0.0, 1.0], RED),
+        sheet("b", [2.0, 12.0], [2.0, 12.0], [0.0, 1.0], BLUE),
+    ];
+    let bytes = write_project(&[plate("", parts)], &target()).unwrap();
+    assert_eq!(objects(&bytes).len(), 2);
+}

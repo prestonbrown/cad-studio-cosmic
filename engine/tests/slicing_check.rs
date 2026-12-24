@@ -146,16 +146,6 @@ fn parts_sharing_ground_overlap() {
         ]),
         [overlap("a", "b", [2.0, 6.0])]
     );
-    // one wholly inside the other's outline, whichever comes first
-    let (outer, inner) = ([-40.0, -40.0, 40.0, 40.0], [1.0, 1.0, 3.0, 3.0]);
-    assert_eq!(
-        check(vec![block("outer", outer), block("inner", inner)]),
-        [overlap("outer", "inner", [2.0, 2.0])]
-    );
-    assert_eq!(
-        check(vec![block("inner", inner), block("outer", outer)]),
-        [overlap("inner", "outer", [2.0, 2.0])]
-    );
 }
 
 #[test]
@@ -184,7 +174,7 @@ fn boxes_may_overlap_where_footprints_do_not() {
     );
     // the same L with the block reaching into its arm
     assert_eq!(
-        check(vec![angle, block("notch", [12.0, 8.0, 30.0, 30.0])]),
+        check(vec![angle, block("notch", [12.0, 8.0, 32.0, 30.0])]),
         [overlap("L", "notch", [18.0, 22.0])]
     );
 }
@@ -199,10 +189,10 @@ fn slanted_edges_keep_triangles_apart() {
     let below = wedge("below", [[0.0, 0.0], [20.0, 0.0], [0.0, 20.0]]);
     let above = wedge("above", [[20.0, 2.0], [20.0, 20.0], [2.0, 20.0]]);
     assert_eq!(check(vec![below.clone(), above]), []);
-    let across = wedge("across", [[20.0, -2.0], [20.0, 20.0], [-2.0, 20.0]]);
+    let across = wedge("across", [[15.0, 2.0], [22.0, 22.0], [2.0, 15.0]]);
     assert_eq!(
         check(vec![below, across]),
-        [overlap("below", "across", [20.0, 20.0])]
+        [overlap("below", "across", [18.0, 18.0])]
     );
 }
 
@@ -230,5 +220,118 @@ fn without_a_bed_only_the_edges_go_unchecked() {
                 size: [5.0, 10.0]
             },
         ]
+    );
+}
+
+/// A box over `rect` from height `z[0]` to `z[1]`.
+fn slab(name: &str, rect: [f32; 4], z: [f32; 2]) -> Part {
+    let mut part = block(name, rect);
+    for p in &mut part.positions {
+        p[2] = if p[2] == 0.0 { z[0] } else { z[1] };
+    }
+    part
+}
+
+const BASE: [f32; 4] = [-50.0, -20.0, 50.0, 20.0];
+
+#[test]
+fn inlays_are_one_print_with_what_surrounds_them() {
+    // whichever comes first
+    let lid = || slab("lid", BASE, [0.0, 17.0]);
+    let logo = || slab("logo", [-10.0, -10.0, 10.0, 10.0], [0.0, 0.6]);
+    assert_eq!(check(vec![lid(), logo()]), []);
+    assert_eq!(check(vec![logo(), lid()]), []);
+    // flush with the edge of the outline, within the tolerance
+    let edge = slab("edge", [-50.04, -10.0, -30.0, 10.0], [0.0, 0.6]);
+    assert_eq!(check(vec![lid(), edge]), []);
+}
+
+#[test]
+fn colors_stacked_on_a_base_are_one_print() {
+    assert_eq!(
+        check(vec![
+            slab("plate", BASE, [0.0, 1.6]),
+            slab("letter", [-40.0, -10.0, -30.0, 10.0], [1.6, 3.0]),
+            // reaching past the base, and resting on the letter alone
+            slab("flag", [-35.0, -10.0, 70.0, 10.0], [3.0, 4.0]),
+        ]),
+        []
+    );
+    // a top wider than its base, in either order
+    let base = || slab("base", [0.0, 0.0, 10.0, 10.0], [0.0, 2.0]);
+    let top = || slab("top", [-5.0, -5.0, 15.0, 15.0], [2.0, 3.0]);
+    assert_eq!(check(vec![base(), top()]), []);
+    assert_eq!(check(vec![top(), base()]), []);
+}
+
+#[test]
+fn a_print_off_the_bed_is_reported_once_by_its_lowest_part() {
+    let problems = check(vec![
+        slab("top", BASE, [2.5, 3.0]),
+        slab("bottom", [-40.0, -10.0, 40.0, 10.0], [0.5, 2.5]),
+    ]);
+    assert_eq!(
+        problems,
+        [Problem::OffBed {
+            plate: 0,
+            part: "bottom".into(),
+            bottom: 0.5
+        }]
+    );
+}
+
+#[test]
+fn a_gap_in_height_leaves_a_part_floating() {
+    // within the outline of what is below, and across its edge
+    for rect in [[0.0, 0.0, 10.0, 10.0], [40.0, 0.0, 60.0, 10.0]] {
+        assert_eq!(
+            check(vec![
+                slab("below", BASE, [0.0, 1.6]),
+                slab("above", rect, [1.7, 3.0]),
+            ])
+            .into_iter()
+            .filter(|problem| matches!(problem, Problem::OffBed { .. }))
+            .collect::<Vec<_>>(),
+            [Problem::OffBed {
+                plate: 0,
+                part: "above".into(),
+                bottom: 1.7
+            }],
+            "{rect:?}"
+        );
+    }
+}
+
+#[test]
+fn parts_apart_on_the_plate_are_prints_of_their_own() {
+    // each off the bed is reported, so neither has joined the other
+    let problems = check(vec![
+        slab("left", [0.0, 0.0, 10.0, 10.0], [1.0, 2.0]),
+        slab("right", [15.0, 0.0, 25.0, 10.0], [2.0, 3.0]),
+    ]);
+    assert_eq!(problems.len(), 2, "{problems:?}");
+}
+
+/// A part hanging in the hole of a ring shares no ground with it, so does not
+/// stand on the bed through it.
+#[test]
+fn an_outline_box_alone_does_not_hold_a_part_up() {
+    let ring = blocks(
+        "ring",
+        &[
+            [-30.0, -30.0, 30.0, -20.0],
+            [-30.0, 20.0, 30.0, 30.0],
+            [-30.0, -20.0, -20.0, 20.0],
+            [20.0, -20.0, 30.0, 20.0],
+        ],
+    );
+    let hanging = slab("hanging", [-10.0, -10.0, 10.0, 10.0], [1.0, 3.0]);
+    assert_eq!(
+        check(vec![ring, hanging]),
+        [Problem::OffBed {
+            plate: 0,
+            part: "hanging".into(),
+            bottom: 1.0
+        }]
     );
 }

@@ -222,6 +222,9 @@ Under the lists, the card names what would keep the plate in view from printing 
 - a part floating above the bed or sinking into it;
 - two parts overlapping, seen from above.
 
+Solids that make one print, such as an inlay or raised letters in another color, count as one: they are not
+named as overlapping or floating, and the project for Bambu Studio keeps them together.
+
 ## Animation
 
 When the model has a motion study (`output/animation.json`), the animation button plays it. Ask for one in the

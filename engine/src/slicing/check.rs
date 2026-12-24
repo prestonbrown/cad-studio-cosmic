@@ -1,6 +1,9 @@
 //! What keeps a plate from printing as drawn: a part off the bed, a part not
 //! standing on it, two parts in the same place.
 //!
+//! Parts that make up one print ([`pieces`](super::pieces)) may share ground,
+//! and stand on the bed together.
+//!
 //! Overlap is judged on the parts' footprints: their triangles seen from
 //! above, for the pairs of parts whose bounding boxes overlap. Triangles
 //! that share less than [`OVERLAP`] of depth only touch. A closed mesh's top
@@ -10,6 +13,9 @@
 //! overlaps thinner than [`OVERLAP`]. Heights are not compared, so a part
 //! standing under another's overhang counts as overlapping.
 
+use std::collections::HashMap;
+
+use super::pieces::pieces;
 use crate::parsing::slicer::Plate;
 use crate::parsing::{Box3, Part};
 
@@ -63,12 +69,20 @@ pub fn check_plates(plates: &[Plate], bed: Option<[f64; 2]>) -> Vec<Problem> {
     });
     let mut problems = Vec::new();
     for (at, plate) in plates.iter().enumerate() {
-        let boxed: Vec<(&Part, Box3)> = plate
-            .parts
-            .iter()
-            .filter_map(|part| Some((part, part.aabb()?)))
+        let boxed: Vec<(usize, &Part, Box3)> = pieces(&plate.parts)
+            .into_iter()
+            .zip(&plate.parts)
+            .filter_map(|(piece, part)| Some((piece, part, part.aabb()?)))
             .collect();
-        for (part, bounds) in &boxed {
+        // the part each piece stands on: its lowest, the first of equals
+        let mut lowest: HashMap<usize, (usize, f32)> = HashMap::new();
+        for (i, (piece, _, bounds)) in boxed.iter().enumerate() {
+            let low = lowest.entry(*piece).or_insert((i, bounds.min[2]));
+            if bounds.min[2] < low.1 {
+                *low = (i, bounds.min[2]);
+            }
+        }
+        for (i, (piece, part, bounds)) in boxed.iter().enumerate() {
             let beyond = [0, 1].map(|axis| {
                 (bounds.max[axis] - half[axis])
                     .max(-half[axis] - bounds.min[axis])
@@ -81,7 +95,7 @@ pub fn check_plates(plates: &[Plate], bed: Option<[f64; 2]>) -> Vec<Problem> {
                     beyond,
                 });
             }
-            if bounds.min[2].abs() > TOLERANCE {
+            if lowest[piece].0 == i && bounds.min[2].abs() > TOLERANCE {
                 problems.push(Problem::OffBed {
                     plate: at,
                     part: part.name.clone(),
@@ -89,13 +103,10 @@ pub fn check_plates(plates: &[Plate], bed: Option<[f64; 2]>) -> Vec<Problem> {
                 });
             }
         }
-        for (i, (first, a)) in boxed.iter().enumerate() {
-            for (second, b) in &boxed[i + 1..] {
-                let low = [0, 1].map(|axis| a.min[axis].max(b.min[axis]));
-                let high = [0, 1].map(|axis| a.max[axis].min(b.max[axis]));
-                let size = [0, 1].map(|axis| high[axis] - low[axis]);
-                if size.iter().all(|&side| side > OVERLAP)
-                    && footprints_overlap(first, second, low, high)
+        for (i, (piece, first, a)) in boxed.iter().enumerate() {
+            for (other, second, b) in &boxed[i + 1..] {
+                if piece != other
+                    && let Some(size) = shared_ground(first, a, second, b)
                 {
                     problems.push(Problem::Overlap {
                         plate: at,
@@ -107,6 +118,15 @@ pub fn check_plates(plates: &[Plate], bed: Option<[f64; 2]>) -> Vec<Problem> {
         }
     }
     problems
+}
+
+/// The width and depth the boxes of two parts share, when their footprints
+/// share ground there too.
+pub(super) fn shared_ground(a: &Part, a_box: &Box3, b: &Part, b_box: &Box3) -> Option<[f32; 2]> {
+    let low = [0, 1].map(|axis| a_box.min[axis].max(b_box.min[axis]));
+    let high = [0, 1].map(|axis| a_box.max[axis].min(b_box.max[axis]));
+    let size = [0, 1].map(|axis| high[axis] - low[axis]);
+    (size.iter().all(|&side| side > OVERLAP) && footprints_overlap(a, b, low, high)).then_some(size)
 }
 
 type Triangle = [[f32; 2]; 3];

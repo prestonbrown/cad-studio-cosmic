@@ -1,7 +1,7 @@
 //! Plates written as one Bambu Studio project 3MF: the plates on the grid
-//! [`plate_center`] places them on, each part one object with a component per
-//! color, the filament slot of every component, and the printer, process and
-//! filament settings. The same input gives the same bytes.
+//! [`plate_center`] places them on, each printed piece ([`pieces`]) one object
+//! with a component per color of each of its parts, the filament slot of every
+//! component, and the printer, process and filament settings. The same input gives the same bytes.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -10,6 +10,7 @@ use std::io::Write as _;
 use quick_xml::escape::escape;
 use serde_json::{Map, Value};
 
+use super::pieces::pieces;
 use super::presets::Target;
 use crate::parsing::slicer::{Plate, plate_center};
 use crate::parsing::{Part, TriangleColor};
@@ -144,6 +145,21 @@ fn meshes(part: &Part, slots: &[[u8; 3]]) -> Result<Vec<Mesh>, WriteError> {
     Ok(meshes)
 }
 
+/// Which part covers the most bed by its bounding box, the first of equals.
+fn largest(parts: &[&Part]) -> usize {
+    let area = |part: &Part| {
+        part.aabb()
+            .map_or(0.0, |b| (b.max[0] - b.min[0]) * (b.max[1] - b.min[1]))
+    };
+    (1..parts.len()).fold(0, |best, at| {
+        if area(parts[at]) > area(parts[best]) {
+            at
+        } else {
+            best
+        }
+    })
+}
+
 /// Text as an XML attribute value. Control characters have no place in XML.
 fn xml(text: &str) -> String {
     let plain: String = text
@@ -179,29 +195,47 @@ pub fn write_project(plates: &[Plate], target: &Target) -> Result<Vec<u8>, Write
         sheets += &metadata("plater_id", &(index + 1).to_string());
         sheets += &metadata("plater_name", &plate.name);
         sheets += &metadata("locked", "false");
-        for part in &plate.parts {
-            let meshes = meshes(part, &slots)?;
-            let object = next_id + meshes.len();
-            let name = xml(&part.name);
+        let piece_of = pieces(&plate.parts);
+        for first in 0..plate.parts.len() {
+            if piece_of[first] != first {
+                continue;
+            }
+            let members: Vec<&Part> = plate
+                .parts
+                .iter()
+                .zip(&piece_of)
+                .filter(|(_, piece)| **piece == first)
+                .map(|(part, _)| part)
+                .collect();
+            let main = largest(&members);
             let mut components = String::new();
             let mut volumes = String::new();
-            for mesh in &meshes {
-                let id = next_id;
-                next_id += 1;
-                write_mesh(&mut resources, id, &name, mesh);
-                let _ = write!(components, r#"<component objectid="{id}"/>"#);
-                let _ = writeln!(
-                    volumes,
-                    r#"<part id="{id}" subtype="normal_part">{}{}{}</part>"#,
-                    metadata("name", &part.name),
-                    metadata("matrix", "1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"),
-                    metadata("extruder", &mesh.slot.to_string()),
-                );
+            let mut main_slot = 1;
+            for (member, part) in members.iter().enumerate() {
+                let name = xml(&part.name);
+                for (at, mesh) in meshes(part, &slots)?.iter().enumerate() {
+                    if member == main && at == 0 {
+                        main_slot = mesh.slot;
+                    }
+                    let id = next_id;
+                    next_id += 1;
+                    write_mesh(&mut resources, id, &name, mesh);
+                    let _ = write!(components, r#"<component objectid="{id}"/>"#);
+                    let _ = writeln!(
+                        volumes,
+                        r#"<part id="{id}" subtype="normal_part">{}{}{}</part>"#,
+                        metadata("name", &part.name),
+                        metadata("matrix", "1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"),
+                        metadata("extruder", &mesh.slot.to_string()),
+                    );
+                }
             }
+            let object = next_id;
             next_id += 1;
             let _ = writeln!(
                 resources,
-                r#"<object id="{object}" name="{name}" type="model"><components>{components}</components></object>"#
+                r#"<object id="{object}" name="{}" type="model"><components>{components}</components></object>"#,
+                xml(&members[main].name)
             );
             let _ = writeln!(
                 build,
@@ -211,8 +245,8 @@ pub fn write_project(plates: &[Plate], target: &Target) -> Result<Vec<u8>, Write
             let _ = write!(
                 objects,
                 "<object id=\"{object}\">{}{}\n{volumes}</object>\n",
-                metadata("name", &part.name),
-                metadata("extruder", &meshes[0].slot.to_string()),
+                metadata("name", &members[main].name),
+                metadata("extruder", &main_slot.to_string()),
             );
             instance += 1;
             let _ = writeln!(
