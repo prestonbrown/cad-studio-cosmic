@@ -1,6 +1,8 @@
-//! How much of the bed a plate's prime tower takes, by the estimate
-//! OrcaSlicer places it with (`WipeTowerEstimate.cpp`), with its defaults for
-//! what a preset leaves out. Bambu's own planner is taken at a little more.
+//! How much of the bed a plate's prime tower takes: the larger of the estimate
+//! OrcaSlicer places it with (`WipeTowerEstimate.cpp`) and, for its own tower
+//! generator, the rows that generator plans (`WipeTower2.cpp`), with their
+//! defaults for what a preset leaves out. Bambu's generator is taken by the
+//! estimate, whole lines added, which may be a few mm off either way.
 
 use std::f64::consts::{FRAC_PI_4, PI, SQRT_2};
 
@@ -47,6 +49,105 @@ fn largest(values: Vec<&str>, unset: f64) -> f64 {
 
 fn yes(target: &Target, key: &str, unset: bool) -> bool {
     text(target, key).map_or(unset, |value| value == "1")
+}
+
+/// The ramming OrcaSlicer's default filament does, as its
+/// `filament_ramming_parameters` has it: line width and row spacing in percent,
+/// then the flow in mm^3/s of each quarter second.
+const RAMMING: &str = "120 100 6.6 6.8 7.2 7.6 7.9 8.2 8.7 9.4 9.9 10.0";
+
+/// A filament setting's first value as a number.
+fn filament(target: &Target, key: &str, unset: f64) -> f64 {
+    target
+        .filament
+        .strings(key)
+        .first()
+        .and_then(|value| value.parse().ok())
+        .filter(|value: &f64| value.is_finite())
+        .unwrap_or(unset)
+}
+
+/// What OrcaSlicer's own generator (`WipeTower2.cpp`) reserves for each change
+/// of filament on a tower `width` mm wide with layers `layer` mm high: the rows
+/// that ram the old filament out, then those that wipe the new one. It takes
+/// some of the last wipe back out of the walls, which is not counted here.
+fn rows_of_a_change(target: &Target, width: f64, layer: f64) -> f64 {
+    let line = largest(target.printer.strings("nozzle_diameter"), 0.4) * 1.25;
+    let across = width - 3.0 * line;
+    // the area of a line's section, so volume over length
+    let section = |wide: f64| (layer * (wide - layer * (1.0 - FRAC_PI_4))).max(1e-6);
+    let flow = setting(target, "wipe_tower_extra_flow", 100.0) / 100.0;
+    let spacing = setting(target, "wipe_tower_extra_spacing", 100.0) / 100.0;
+    let shared = yes(target, "single_extruder_multi_material", true);
+
+    let mut ramming = 0.0;
+    let mut first_wipe = 0.0;
+    let (rams, volume, wide, step) = if shared {
+        let parameters = target.filament.strings("filament_ramming_parameters");
+        let parameters = parameters.first().copied().unwrap_or(RAMMING);
+        let mut numbers = parameters
+            .split('|')
+            .next()
+            .unwrap_or_default()
+            .split_whitespace()
+            .filter_map(|number| number.parse::<f64>().ok());
+        let wide = numbers.next().unwrap_or(120.0) / 100.0;
+        let step = numbers.next().unwrap_or(100.0) / 100.0;
+        (
+            yes(target, "enable_filament_ramming", true),
+            0.25 * numbers.sum::<f64>(),
+            wide,
+            step,
+        )
+    } else {
+        let volume = filament(target, "filament_multitool_ramming_volume", 10.0);
+        let rate = filament(target, "filament_multitool_ramming_flow", 10.0);
+        let rams = target
+            .filament
+            .strings("filament_multitool_ramming")
+            .first()
+            == Some(&"1")
+            && volume > 0.0
+            && rate > 0.0;
+        (rams, volume, 2.0, 1.0)
+    };
+    if rams {
+        let rows = volume / section(line * wide) / across;
+        ramming = (rows.floor() + 1.0) * line * wide * step * spacing;
+        // the wipe starts on what is left of the last ramming row, except
+        // where the new filament is wiped beside a gap in the wall
+        let gap = !shared
+            && text(target, "prime_tower_skip_points") != Some("0")
+            && text(target, "wipe_tower_wall_type") != Some("cone");
+        if !gap {
+            first_wipe = across * (1.0 - rows.fract());
+        }
+    }
+    let purge = if shared && yes(target, "purge_in_prime_tower", true) {
+        FLUSH.max(filament(
+            target,
+            "filament_minimal_purge_on_wipe_tower",
+            15.0,
+        ))
+    } else {
+        setting(target, "prime_volume", 45.0)
+    };
+    let left = (purge - first_wipe * section(line * flow)).max(0.0);
+    let rows = left / section(line) / flow / across;
+    ramming + (rows.floor() + 1.0) * line * flow.max(spacing * flow)
+}
+
+/// Width and depth OrcaSlicer's own generator gives a tower of `changes`
+/// changes a layer. A ribbed one is replanned as near a square.
+fn generated(target: &Target, changes: f64, width: f64, layer: f64, ribbed: bool) -> [f64; 2] {
+    let line = largest(target.printer.strings("nozzle_diameter"), 0.4) * 1.25;
+    let mut width = width.max(4.0 * line);
+    let mut depth = changes * rows_of_a_change(target, width, layer);
+    if ribbed {
+        width = ((depth * width).sqrt() / line).ceil() * line;
+        depth = changes * rows_of_a_change(target, width, layer);
+    }
+    [width, depth + line]
 }
 
 /// The least depth of a tower `height` mm tall.
@@ -98,18 +199,18 @@ pub(super) fn footprint(plate: &Plate, target: &Target) -> Footprint {
     } / 100.0;
     let width = setting(target, "prime_tower_width", 60.0).max(1.0);
     let prime = setting(target, "prime_volume", 45.0);
-    let filament = &target.filament;
+    let filament_preset = &target.filament;
     let dual = nozzles == 2;
     let changes = if dual { colors } else { colors - 1.0 };
     let each = if bambu {
-        largest(filament.strings("filament_prime_volume"), prime)
+        largest(filament_preset.strings("filament_prime_volume"), prime)
     } else {
         prime
     };
     let mut volume = each * changes;
     if dual {
-        let length = largest(filament.strings("filament_change_length"), 0.0);
-        let across = largest(filament.strings("filament_diameter"), 1.75);
+        let length = largest(filament_preset.strings("filament_change_length"), 10.0);
+        let across = largest(filament_preset.strings("filament_diameter"), 1.75);
         volume += length * PI * across * across / 4.0 * (colors / 2.0).floor();
     }
     let flushed = !bambu
@@ -120,9 +221,18 @@ pub(super) fn footprint(plate: &Plate, target: &Target) -> Footprint {
     }
     let least = least_depth(height);
     let wall = text(target, "wipe_tower_wall_type").unwrap_or("rib");
-    let size = if wall == "rib" {
+    let ribbed = wall == "rib";
+    let printed = if bambu {
+        [0.0; 2]
+    } else {
+        generated(target, colors - 1.0, width, layer, ribbed)
+    };
+    let size = if ribbed {
         // a square of the purge, its ribs drawn out to the least diagonal
-        let side = (volume / layer * spacing).sqrt();
+        let side = (volume / layer * spacing)
+            .sqrt()
+            .max(printed[0])
+            .max(printed[1]);
         let diagonal = side * SQRT_2;
         let rib = if side < least {
             diagonal.max(least * SQRT_2)
@@ -138,7 +248,7 @@ pub(super) fn footprint(plate: &Plate, target: &Target) -> Footprint {
         let depth = volume / (layer * width) * if flushed { 1.0 } else { spacing };
         // Bambu's planner fills whole lines
         let lines = if bambu { nozzle * 1.25 * colors } else { 0.0 };
-        [width, (depth + lines).max(least)]
+        [width, (depth + lines).max(printed[1]).max(least)]
     };
 
     let mut brim = setting(target, "prime_tower_brim_width", 3.0);
@@ -192,18 +302,21 @@ mod tests {
         }
     }
 
-    /// Width, depth and brim of the tower of a plate 20 mm tall in `colors`.
-    fn of(colors: u8, printer: Value, process: Value) -> [f64; 3] {
-        let target = Target {
+    fn target(printer: Value, process: Value) -> Target {
+        Target {
             slicer: Slicer::OrcaSlicer,
             printer: preset(printer),
             process: preset(process),
-            filament: preset(json!({"filament_change_length": ["10"]})),
+            filament: preset(json!({})),
             bed: [200.0; 2],
             origin: [0.0; 2],
             reach: [[0.0; 2], [200.0; 2]],
             bed_type: String::new(),
-        };
+        }
+    }
+
+    /// A plate 20 mm tall in `colors`.
+    fn plate(colors: u8) -> Plate {
         let parts = (0..colors)
             .map(|color| Part {
                 name: "p".into(),
@@ -211,13 +324,15 @@ mod tests {
                 triangle_colors: vec![Some([color, 0, 0])],
             })
             .collect();
-        let tower = footprint(
-            &Plate {
-                name: String::new(),
-                parts,
-            },
-            &target,
-        );
+        Plate {
+            name: String::new(),
+            parts,
+        }
+    }
+
+    /// Width, depth and brim of the tower of such a plate.
+    fn of(colors: u8, printer: Value, process: Value) -> [f64; 3] {
+        let tower = footprint(&plate(colors), &target(printer, process));
         [tower.size[0], tower.size[1], tower.brim].map(|v| (v * 100.0).round() / 100.0)
     }
 
@@ -231,6 +346,8 @@ mod tests {
     }
 
     // the expected numbers are OrcaSlicer's formulas worked by hand
+    // 0.4 mm nozzles print 0.5 mm lines, so a 60 mm tower wipes rows of
+    // 58.5 mm, and a line of 0.2 mm height holds 0.0914 mm^3 per mm
 
     #[test]
     fn one_color_takes_no_tower() {
@@ -239,18 +356,19 @@ mod tests {
 
     #[test]
     fn a_rectangle_is_as_deep_as_the_purge_of_its_colors() {
-        // 7 changes of 45 mm^3 over 0.2 mm layers 60 mm wide
-        assert_eq!(of(8, changer(), rectangle()), [60.0, 26.25, 3.2]);
+        // 7 changes of 45 mm^3, the generator's 9 whole rows each, and a line
+        assert_eq!(of(8, changer(), rectangle()), [60.0, 32.0, 3.2]);
         // and never less than a tower 20 mm tall needs
         assert_eq!(of(2, changer(), rectangle())[1], 7.37);
     }
 
     #[test]
     fn one_nozzle_that_flushes_takes_the_flush_volumes() {
-        // 0.6 * 140 mm^3 for each of 4 filaments
+        // 3 changes: 20.6 mm^3 of ramming in 4 rows of 0.6 mm, the rest of
+        // 140 mm^3 in 26 rows of 0.5 mm; more than the estimate's 28 mm
         assert_eq!(
             of(4, json!({"nozzle_diameter": ["0.4"]}), rectangle())[1],
-            28.0
+            46.7
         );
     }
 
@@ -264,8 +382,24 @@ mod tests {
 
     #[test]
     fn a_ribbed_tower_is_a_square_with_its_ribs() {
-        // 315 mm^3 over 0.2 mm layers is 39.69 mm square, ribs 8 mm wide
-        assert_eq!(of(8, changer(), json!({})), [45.34, 45.34, 3.2]);
+        // 7 changes of 4.5 mm make 31.5 mm of 60: square, 43.5 mm, which is
+        // more than the estimate's 39.69; ribs 8 mm wide
+        assert_eq!(of(8, changer(), json!({})), [49.16, 49.16, 3.2]);
+    }
+
+    #[test]
+    fn a_tool_changer_that_rams_plans_the_rows_for_it() {
+        let mut target = target(changer(), rectangle());
+        for (key, value) in [
+            ("filament_multitool_ramming", "1"),
+            ("filament_multitool_ramming_volume", "30"),
+        ] {
+            target.filament.settings.insert(key.into(), json!([value]));
+        }
+        // 30 mm^3 in 1 mm rows of 0.19 mm^3 per mm: 3 rows of 1 mm, and no
+        // wipe row saved, the wipe starting beside the gap in the wall
+        // then 45 mm^3 as 9 rows of 0.5 mm; 3 changes and a line
+        assert_eq!(footprint(&plate(4), &target).size[1], 23.0);
     }
 
     #[test]

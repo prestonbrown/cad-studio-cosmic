@@ -8,9 +8,11 @@
 //! its parts in mm with the bed's center at x = 0, y = 0 and the bed surface
 //! at z = 0.
 
+mod area;
 pub mod check;
 pub mod opc;
 mod pieces;
+mod place;
 pub mod presets;
 pub mod save;
 mod tower;

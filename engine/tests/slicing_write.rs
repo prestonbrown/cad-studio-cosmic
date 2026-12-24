@@ -30,8 +30,10 @@ fn target() -> Target {
         slicer: Slicer::BambuStudio,
         printer: preset(
             "Printer 0.4 nozzle",
+            // its tower is planned by the estimate alone, as Bambu's
             json!({"printable_area": ["0x0", "200x0", "200x100", "0x100"],
-                   "nozzle_diameter": ["0.4"], "shared": "printer"}),
+                   "nozzle_diameter": ["0.4"], "wipe_tower_type": "type1",
+                   "shared": "printer"}),
         ),
         process: preset("Fine", json!({"layer_height": "0.2", "shared": "process"})),
         filament: Preset {
@@ -254,7 +256,7 @@ fn the_tower_stands_where_every_nozzle_reaches() {
         triangle_colors: vec![RED],
     };
     let plates = [
-        plate("", vec![part("a", [0.0; 3], &[RED])]),
+        plate("", vec![part("a", [30.0, 20.0, 0.0], &[RED])]),
         plate("", vec![front_left]),
     ];
     let settings = settings(&write_project(&plates, &target).unwrap());
@@ -529,11 +531,16 @@ fn parts_standing_partly_in_each_other_stay_two_objects() {
 /// A bed outline starting off zero moves every plate with it.
 #[test]
 fn a_bed_that_does_not_start_at_zero_is_centered_where_it_lies() {
-    let target = Target {
+    let mut target = Target {
         origin: [-100.0, -50.0],
         reach: [[-100.0, -50.0], [100.0, 50.0]],
         ..target()
     };
+    let area = json!(["-100x-50", "100x-50", "100x50", "-100x50"]);
+    target
+        .printer
+        .settings
+        .insert("printable_area".into(), area);
     let plates = [plate("", vec![part("p", [-20.0, 10.0, 0.0], &[RED])])];
     let bytes = write_project(&plates, &target).unwrap();
     assert!(entry(&bytes, "3D/3dmodel.model").contains(r#"transform="1 0 0 0 1 0 0 0 1 0 0 0""#));
@@ -876,4 +883,109 @@ fn a_printers_own_list_of_variants_is_kept() {
     let plates = [plate("", vec![part("a", [0.0; 3], &[RED])])];
     let project = settings(&write_project(&plates, &target).unwrap());
     assert_eq!(project["extruder_variant_list"], own);
+}
+
+#[test]
+fn an_orca_printer_with_absolute_extrusion_gets_no_tower() {
+    let mut target = orca_target(1, 1);
+    target
+        .printer
+        .settings
+        .insert("use_relative_e_distances".into(), json!("0"));
+    let written = |colors: &[TriangleColor], target: &Target| {
+        let plates = [plate("", vec![part("a", [0.0; 3], colors)])];
+        settings(&write_project(&plates, target).unwrap())
+    };
+    let project = written(&[RED, BLUE], &target);
+    assert_eq!(project["enable_prime_tower"], "0");
+    assert_eq!(
+        project["different_settings_to_system"][0],
+        "enable_prime_tower"
+    );
+    assert_eq!(project["use_relative_e_distances"], "0");
+    // one color takes no tower anyway
+    assert_eq!(written(&[RED], &target).get("enable_prime_tower"), None);
+    target
+        .printer
+        .settings
+        .insert("use_relative_e_distances".into(), json!("1"));
+    assert_eq!(
+        written(&[RED, BLUE], &target).get("enable_prime_tower"),
+        None
+    );
+}
+
+/// Several small spots listed as one outline, whose box is the whole bed.
+#[test]
+fn the_tower_is_tested_against_the_excluded_outline_not_its_box() {
+    let spots = json!([
+        "0x0", "5x0", "5x5", "0x5", "0x0", "195x95", "200x95", "200x100", "195x100", "195x95"
+    ]);
+    let at = tower_at(
+        three_colors(),
+        json!({"bed_exclude_area": spots}),
+        json!({}),
+    );
+    assert_eq!(at, tower_at(three_colors(), json!({}), json!({})));
+}
+
+/// Slabs 20 mm tall over the given rectangles of the 200 x 100 bed.
+fn slabs(rectangles: &[[f32; 4]]) -> Vec<Part> {
+    rectangles
+        .iter()
+        .enumerate()
+        .map(|(at, &[x0, x1, y0, y1])| {
+            let [x0, x1, y0, y1] = [x0 - 100.0, x1 - 100.0, y0 - 50.0, y1 - 50.0];
+            Part {
+                name: "p".into(),
+                positions: vec![[x0, y0, 0.0], [x1, y0, 0.0], [x1, y1, 20.0]],
+                triangle_colors: vec![[RED, BLUE][at.min(1)]],
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn the_brim_does_not_print_over_a_part() {
+    // the part ends 1 mm short of the usual corner, the brim reaches 3 mm out
+    let parts = slabs(&[[4.0, 12.0, 14.0, 20.0], [16.0, 24.0, 14.0, 20.0]]);
+    let [x, y] = tower_at(parts, json!({}), json!({}));
+    assert!(x - 3.0 >= 24.0 || y - 3.0 >= 20.0, "{x} {y}");
+}
+
+/// The only room left is not on the way from a corner to the middle.
+#[test]
+fn a_tower_is_found_room_anywhere_on_the_bed() {
+    // all but x 150..198, y 25..75
+    let parts = slabs(&[
+        [0.0, 150.0, 0.0, 100.0],
+        [150.0, 200.0, 0.0, 25.0],
+        [150.0, 200.0, 75.0, 100.0],
+        [198.0, 200.0, 25.0, 75.0],
+    ]);
+    let [x, y] = tower_at(parts, json!({}), json!({}));
+    // with its 3.2 mm of brim and a millimeter to the parts
+    assert!(
+        (154.2..165.0).contains(&x) && (29.2..45.0).contains(&y),
+        "{x} {y}"
+    );
+}
+
+/// Room with nothing to spare is taken before the tower goes onto a part.
+#[test]
+fn a_tower_takes_room_that_just_fits_it() {
+    // a 40 x 9.4 mm tower and a hole of 40.5 x 9.6 mm, off the search's grid
+    let parts = slabs(&[
+        [0.0, 150.0, 0.0, 100.0],
+        [190.5, 200.0, 0.0, 100.0],
+        [150.0, 190.5, 0.0, 40.2],
+        [150.0, 190.5, 49.8, 100.0],
+    ]);
+    let process = json!({"prime_tower_width": "40", "prime_tower_brim_width": "0",
+                         "wipe_tower_wall_type": "rectangle"});
+    let [x, y] = tower_at(parts, json!({}), process);
+    assert!(
+        (150.0..=150.5).contains(&x) && (40.2..=40.4).contains(&y),
+        "{x} {y}"
+    );
 }

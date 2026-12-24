@@ -13,8 +13,9 @@ use quick_xml::escape::escape;
 use serde_json::{Map, Value};
 
 use super::pieces::pieces;
+use super::place::tower_spot;
 use super::presets::{Preset, Target};
-use super::tower::{self, FLUSH, setting};
+use super::tower::FLUSH;
 use crate::parsing::slicer::{Plate, plate_center};
 use crate::parsing::{Part, TriangleColor};
 use crate::printers::Slicer;
@@ -30,15 +31,6 @@ const ORCA_VERSION: &str = "2.5.4";
 const PAINT_SLOTS: usize = 17;
 /// The color of the slot uncolored triangles print in.
 pub const UNCOLORED: [u8; 3] = [0x80, 0x80, 0x80];
-/// The room left for a prime tower, brim included, and its distance from the
-/// side and front or back edges of what every nozzle reaches, in mm.
-const TOWER: [f64; 2] = [66.0, 46.0];
-const TOWER_INSET: [f64; 2] = [25.0, 12.0];
-/// The least room between the tower and the edge of the bed, in mm.
-const TOWER_MARGIN: f64 = 5.0;
-/// What the slicer itself keeps between a tower's brim and the bed's edge.
-const SLICER_MARGIN: f64 = 1.0;
-
 #[derive(Debug, thiserror::Error)]
 pub enum WriteError {
     #[error("no plates to write")]
@@ -110,154 +102,6 @@ pub fn slot_colors(plates: &[Plate]) -> Vec<[u8; 3]> {
         }
     }
     slots
-}
-
-/// Where a plate's prime tower goes: the corner it is written by, in the bed
-/// outline's coordinates, from which the tower grows and about which it turns.
-///
-/// The tower is tried in the four corners of what every nozzle reaches (front
-/// left, back left, front right, back right), each moved toward the middle in
-/// steps. The first spot that is on the bed, clear of its excluded area and of
-/// every part's bounding box is taken. A plate with no such spot gets the
-/// first that is on the bed, parts in the way, which the slicer refuses until
-/// the tower or the parts are moved; a bed with none gets the front left one.
-fn tower_spot(plate: &Plate, target: &Target) -> [f64; 2] {
-    let tower = tower::footprint(plate, target);
-    // the room in the tower's own frame: what it prints and no less than usual
-    let room = [0, 1].map(|axis| TOWER[axis].max(tower.size[axis] + tower.brim));
-    let margin = TOWER_MARGIN.max(tower.brim);
-    let turn = setting(target, "wipe_tower_rotation_angle", 0.0).to_radians();
-    let (sin, cos) = turn.sin_cos();
-    // whole for the quarter turns the presets use
-    let (sin, cos) = (round(sin), round(cos));
-    let turned = |[x, y]: [f64; 2]| [x * cos - y * sin, x * sin + y * cos];
-    let corners_of =
-        |from: [f64; 2], to: [f64; 2]| [from, [to[0], from[1]], to, [from[0], to[1]]].map(turned);
-    let extent = |points: [[f64; 2]; 4]| {
-        points
-            .iter()
-            .fold(([f64::MAX; 2], [f64::MIN; 2]), |(low, high), point| {
-                (
-                    [0, 1].map(|axis| low[axis].min(point[axis])),
-                    [0, 1].map(|axis| high[axis].max(point[axis])),
-                )
-            })
-    };
-    let (near, far) = extent(corners_of([0.0; 2], room));
-
-    let [low, high] = target.reach;
-    // the slicer moves a tower whose unturned body it finds off the bed
-    let kept = |spot: [f64; 2]| {
-        [0, 1].map(|axis| {
-            let first = target.origin[axis] + tower.brim + SLICER_MARGIN;
-            let last = target.origin[axis] + target.bed[axis]
-                - tower.size[axis]
-                - tower.brim
-                - SLICER_MARGIN;
-            spot[axis].min(last).max(first)
-        })
-    };
-    let [left, front] = [0, 1].map(|axis| low[axis] + TOWER_INSET[axis] - near[axis]);
-    let [right, back] = [0, 1].map(|axis| high[axis] - TOWER_INSET[axis] - far[axis]);
-    // parts are centered on the bed
-    let middle = [0, 1].map(|axis| target.origin[axis] + target.bed[axis] / 2.0);
-    let free = |spot: &[f64; 2]| {
-        plate.parts.iter().filter_map(Part::aabb).all(|part| {
-            [0, 1].into_iter().any(|axis| {
-                let low = f64::from(part.min[axis]) + middle[axis];
-                let high = f64::from(part.max[axis]) + middle[axis];
-                high <= spot[axis] + near[axis] || low >= spot[axis] + far[axis]
-            })
-        })
-    };
-    let outline = points(target, "printable_area");
-    let excluded = excluded(target);
-    let on_bed = |spot: &[f64; 2]| {
-        // the printed brim reaches a little past the room itself
-        let around = corners_of([-margin; 2], [room[0] + margin, room[1] + margin])
-            .map(|corner| [0, 1].map(|axis| spot[axis] + corner[axis]));
-        let (from, to) = extent(corners_of(
-            [-tower.brim; 2],
-            [0, 1].map(|axis| tower.size[axis] + tower.brim),
-        ));
-        around.iter().all(|&point| inside(&outline, point))
-            && excluded.iter().all(|[low, high]| {
-                (0..2).any(|axis| {
-                    spot[axis] + to[axis] <= low[axis] || spot[axis] + from[axis] >= high[axis]
-                })
-            })
-    };
-    let corners = [[left, front], [left, back], [right, front], [right, back]];
-    let inward = (0..=20).flat_map(|step| {
-        corners.map(|corner| {
-            kept([0, 1].map(|axis| {
-                let centered = middle[axis] - (near[axis] + far[axis]) / 2.0;
-                corner[axis] + (centered - corner[axis]) * f64::from(step) / 20.0
-            }))
-        })
-    });
-    inward
-        .clone()
-        .find(|spot| on_bed(spot) && free(spot))
-        .or_else(|| inward.clone().find(on_bed))
-        .unwrap_or_else(|| kept([left, front]))
-}
-
-fn round(value: f64) -> f64 {
-    if (value - value.round()).abs() < 1e-9 {
-        value.round()
-    } else {
-        value
-    }
-}
-
-/// The rectangle of the bed the printer does not print on, when it names one.
-fn excluded(target: &Target) -> Option<[[f64; 2]; 2]> {
-    let points = points(target, "bed_exclude_area");
-    let low = [0, 1].map(|axis| points.iter().map(|p| p[axis]).fold(f64::MAX, f64::min));
-    let high = [0, 1].map(|axis| points.iter().map(|p| p[axis]).fold(f64::MIN, f64::max));
-    (low[0] < high[0] && low[1] < high[1]).then_some([low, high])
-}
-
-/// The points of one of the printer's outlines, in order.
-fn points(target: &Target, key: &str) -> Vec<[f64; 2]> {
-    target
-        .printer
-        .strings(key)
-        .iter()
-        .flat_map(|item| item.split(','))
-        .filter_map(|corner| {
-            // some presets pad a corner with spaces
-            let (x, y) = corner.trim().split_once('x')?;
-            Some([x.parse().ok()?, y.parse().ok()?])
-        })
-        .collect()
-}
-
-/// Whether a point is in the polygon or on its edge. Every point is, where
-/// there is no polygon to speak of.
-fn inside(polygon: &[[f64; 2]], [x, y]: [f64; 2]) -> bool {
-    if polygon.len() < 3 {
-        return true;
-    }
-    let mut within = false;
-    let mut from = polygon[polygon.len() - 1];
-    for &to in polygon {
-        let along = (to[0] - from[0]) * (y - from[1]) - (to[1] - from[1]) * (x - from[0]);
-        let between = |axis: usize, v: f64| {
-            v >= from[axis].min(to[axis]) - 1e-6 && v <= from[axis].max(to[axis]) + 1e-6
-        };
-        if along.abs() < 1e-6 && between(0, x) && between(1, y) {
-            return true;
-        }
-        if (from[1] > y) != (to[1] > y)
-            && x < from[0] + (y - from[1]) / (to[1] - from[1]) * (to[0] - from[0])
-        {
-            within = !within;
-        }
-        from = to;
-    }
-    within
 }
 
 /// The triangles of one color of a part, corners shared.
@@ -719,10 +563,26 @@ fn project_settings(target: &Target, slots: &[[u8; 3]], towers: &[[f64; 2]]) -> 
         .iter()
         .map(|preset| preset.inherits.as_deref().unwrap_or_default())
         .collect();
-    let changed: Vec<String> = chosen
+    let mut changed: Vec<String> = chosen
         .iter()
         .map(|preset| preset.overrides.join(";"))
         .collect();
+    // OrcaSlicer prints no tower with absolute extrusion and will not slice
+    // until the tower is off, which it leaves to the user. How the printer
+    // extrudes is its own business.
+    let towerless = target.slicer == Slicer::OrcaSlicer
+        && count > 1
+        && target.printer.strings("use_relative_e_distances") == ["0"];
+    if towerless {
+        let process = &mut changed[0];
+        if !process.split(';').any(|key| key == "enable_prime_tower") {
+            if !process.is_empty() {
+                process.push(';');
+            }
+            process.push_str("enable_prime_tower");
+        }
+        settings.insert("enable_prime_tower".to_string(), Value::from("0"));
+    }
     // the purge between every two slots, for each nozzle
     let flush: Vec<String> = (0..nozzles * count * count)
         .map(|at| {
