@@ -166,5 +166,141 @@
       "de": "Systemstandard",
       "fr": "Application par défaut du système"
     }
+  },
+  "printer-label": {
+    "localizations": {
+      "en": "Printer",
+      "it": "Stampante",
+      "de": "Drucker",
+      "fr": "Imprimante"
+    }
+  },
+  "printer-filaments": {
+    "localizations": {
+      "en": "Filaments",
+      "it": "Filamenti",
+      "de": "Filamente",
+      "fr": "Filaments"
+    }
+  },
+  "printer-filaments-help": {
+    "localizations": {
+      "en": "Filaments loaded at once",
+      "it": "Filamenti caricati insieme",
+      "de": "Gleichzeitig geladene Filamente",
+      "fr": "Filaments chargés en même temps"
+    }
+  },
+  "printer-choose": {
+    "localizations": {
+      "en": "Choose printer",
+      "it": "Scegli stampante",
+      "de": "Drucker wählen",
+      "fr": "Choisir une imprimante"
+    }
+  },
+  "printer-filter": {
+    "localizations": {
+      "en": "Filter",
+      "it": "Filtra",
+      "de": "Filtern",
+      "fr": "Filtrer"
+    }
+  },
+  "printer-enter": {
+    "localizations": {
+      "en": "Enter a printer…",
+      "it": "Inserisci una stampante…",
+      "de": "Drucker eingeben…",
+      "fr": "Saisir une imprimante…"
+    }
+  },
+  "printer-name": {
+    "localizations": {
+      "en": "Name",
+      "it": "Nome",
+      "de": "Name",
+      "fr": "Nom"
+    }
+  },
+  "printer-width": {
+    "localizations": {
+      "en": "Width (mm)",
+      "it": "Larghezza (mm)",
+      "de": "Breite (mm)",
+      "fr": "Largeur (mm)"
+    }
+  },
+  "printer-depth": {
+    "localizations": {
+      "en": "Depth (mm)",
+      "it": "Profondità (mm)",
+      "de": "Tiefe (mm)",
+      "fr": "Profondeur (mm)"
+    }
+  },
+  "printer-height": {
+    "localizations": {
+      "en": "Height (mm)",
+      "it": "Altezza (mm)",
+      "de": "Höhe (mm)",
+      "fr": "Hauteur (mm)"
+    }
+  },
+  "printer-nozzle": {
+    "localizations": {
+      "en": "Nozzle (mm)",
+      "it": "Ugello (mm)",
+      "de": "Düse (mm)",
+      "fr": "Buse (mm)"
+    }
+  },
+  "printer-use": {
+    "localizations": {
+      "en": "Use",
+      "it": "Usa",
+      "de": "Verwenden",
+      "fr": "Utiliser"
+    }
+  },
+  "printer-loading": {
+    "localizations": {
+      "en": "Looking for printers…",
+      "it": "Ricerca stampanti…",
+      "de": "Drucker werden gesucht…",
+      "fr": "Recherche d’imprimantes…"
+    }
+  },
+  "printer-none-found": {
+    "localizations": {
+      "en": "No printers found",
+      "it": "Nessuna stampante trovata",
+      "de": "Keine Drucker gefunden",
+      "fr": "Aucune imprimante trouvée"
+    }
+  },
+  "plate-too-tall": {
+    "localizations": {
+      "en": "%@ is %@ too tall for the printer",
+      "it": "%@ supera l’altezza della stampante di %@",
+      "de": "%@ ist %@ zu hoch für den Drucker",
+      "fr": "%@ dépasse la hauteur de l’imprimante de %@"
+    }
+  },
+  "slicer-missing": {
+    "localizations": {
+      "en": "%@ is not installed, so only this plate was opened.",
+      "it": "%@ non è installato, quindi è stato aperto solo questo piatto.",
+      "de": "%@ ist nicht installiert, daher wurde nur diese Platte geöffnet.",
+      "fr": "%@ n’est pas installé ; seul ce plateau a été ouvert."
+    }
+  },
+  "printer-default-setting": {
+    "localizations": {
+      "en": "Projects without a printer",
+      "it": "Progetti senza stampante",
+      "de": "Projekte ohne eigenen Drucker",
+      "fr": "Projets sans imprimante"
+    }
   }
 }

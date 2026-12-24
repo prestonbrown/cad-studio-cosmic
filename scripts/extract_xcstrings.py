@@ -54,6 +54,8 @@ PLACEHOLDER_NAMES = {
     "plate-sinks": ["part", "distance"],
     "plate-overlap": ["first", "second"],
     "plate-more-problems": ["count"],
+    "plate-too-tall": ["part", "distance"],
+    "slicer-missing": ["slicer"],
     "motion-value-row": ["name", "value"],
     "version-timestamps": ["relative", "absolute"],
     "activity-accessibility-label": ["text", "detail"],

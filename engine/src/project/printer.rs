@@ -5,12 +5,36 @@ use std::path::Path;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 
+use crate::parsing::Part;
 use crate::printers::Printer;
 use crate::project::store::{ProjectStoreError, update_metadata};
 use crate::settings::Settings;
+use crate::slicing::check::TOLERANCE;
 
 /// The most filaments a printer can be set to load at once.
 pub const MAX_SLOTS: u8 = 16;
+
+/// A part that reaches above what the printer can print.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TooTall {
+    pub part: String,
+    /// How far, in mm, it reaches above the printable height.
+    pub by: f32,
+}
+
+/// The parts of a plate, bed surface at z = 0, that reach above `height`.
+pub fn too_tall(parts: &[Part], height: f64) -> Vec<TooTall> {
+    parts
+        .iter()
+        .filter_map(|part| {
+            let by = part.aabb()?.max[2] - height as f32;
+            (by > TOLERANCE).then(|| TooTall {
+                part: part.name.clone(),
+                by,
+            })
+        })
+        .collect()
+}
 
 /// A stored value that reads as none when it is not of this shape, so that
 /// one bad value never takes its whole file with it.

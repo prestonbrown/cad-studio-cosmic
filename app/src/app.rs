@@ -34,10 +34,12 @@ use engine::python::env::{
 use engine::slicer_apps::{self, SlicerApp};
 
 use crate::fl;
+use crate::printer_choice::{self, Outcome, PrinterChoice};
 use crate::recents::{self, Recents};
 use crate::settings_store::SettingsStore;
 use crate::sheets;
 use crate::shortcuts::{Context, KeyBind, bare, ctrl, ctrl_shift};
+use crate::slicer_printers::{self, Places};
 use crate::windows::about;
 use crate::windows::project::{self, ProjectWindow};
 use crate::windows::settings::{self, SettingsState};
@@ -448,7 +450,9 @@ impl Application for CadStudio {
             },
             Message::ProjectCreated(result) => match result {
                 Ok(root) => {
-                    self.welcome.creating = None;
+                    if let Some(sheet) = self.welcome.creating.take() {
+                        self.give_printer(&root, &sheet.printer);
+                    }
                     self.open_project(root)
                 }
                 Err(why) => {
@@ -721,7 +725,10 @@ impl CadStudio {
         if self.welcome.creating.is_some() {
             return self.show_welcome();
         }
-        self.welcome.creating = Some(welcome::new_project::NewProject::default());
+        self.welcome.creating = Some(welcome::new_project::NewProject {
+            printer: PrinterChoice::last(&self.settings.load()),
+            ..Default::default()
+        });
         // the sheet comes up with its name field focused, as a SwiftUI
         // sheet focuses its first field
         Task::batch([
@@ -730,11 +737,49 @@ impl CadStudio {
         ])
     }
 
+    /// Make the printer chosen in the sheet the new project's.
+    fn give_printer(&self, root: &Path, choice: &PrinterChoice) {
+        let Some(printer) = &choice.printer else {
+            return;
+        };
+        let _ = engine::project::printer::choose(root, printer, choice.slots);
+        let _ = self
+            .settings
+            .update(|settings| settings.remember_printer(printer, choice.slots));
+    }
+
     fn update_new_project_sheet(
         &mut self,
         msg: welcome::new_project::Message,
     ) -> Task<Action<Message>> {
+        let choosing = (self.welcome.creating.as_ref()).is_some_and(|s| s.printer.is_open());
         match msg {
+            welcome::new_project::Message::Printer(msg) => {
+                let settings = self.settings.clone();
+                let Some(sheet) = self.welcome.creating.as_mut() else {
+                    return Task::none();
+                };
+                let Outcome::List(number) = sheet.printer.update(msg, || settings.load()) else {
+                    return Task::none();
+                };
+                Task::future(async move {
+                    let printers =
+                        tokio::task::spawn_blocking(|| slicer_printers::installed(&Places::here()))
+                            .await
+                            .unwrap_or_default();
+                    Message::Welcome(welcome::Message::NewSheet(
+                        welcome::new_project::Message::Printer(printer_choice::Message::Listed(
+                            number, printers,
+                        )),
+                    ))
+                })
+                .map(Action::App)
+            }
+            // Escape and Return leave the printer card before the sheet
+            welcome::new_project::Message::Cancel if choosing => self.update_new_project_sheet(
+                welcome::new_project::Message::Printer(printer_choice::Message::Close),
+            ),
+            welcome::new_project::Message::Advance if choosing => Task::none(),
             welcome::new_project::Message::Cancel => {
                 self.welcome.creating = None;
                 Task::none()

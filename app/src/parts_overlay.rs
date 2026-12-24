@@ -17,6 +17,7 @@ use cosmic::Element;
 use cosmic::iced::widget::text::Wrapping;
 use cosmic::iced::{Alignment, Background, Border, Color, Length};
 use cosmic::widget::{Column, Row, Space, container, mouse_area, text, tooltip};
+use engine::project::printer::TooTall;
 use engine::settings::{MeasurementUnit, PartsLayout};
 use engine::slicing::check::Problem;
 use viewer::tools::arrangement::PartGroup;
@@ -24,6 +25,7 @@ use viewer::tools::section;
 
 use crate::fl;
 use crate::plate_choice::{PlateChoice, PlateMenu};
+use crate::printer_choice::PrinterChoice;
 use crate::typography;
 use crate::ui::picker;
 use crate::ui::segmented::{Look, Size, segmented};
@@ -63,7 +65,7 @@ const BACKDROP: Backdrop = Backdrop::Material;
 /// parts"; `comparing` disables the picker (PartsOverlay.swift:23).
 /// `problems` are those of the plate in view, their lengths shown in `unit`.
 #[allow(clippy::too_many_arguments)]
-pub fn view_parts_panel(
+pub fn view_parts_panel<'a>(
     tools: &ViewerTools,
     groups: &[PartGroup],
     effective: PartsLayout,
@@ -71,13 +73,18 @@ pub fn view_parts_panel(
     comparing: bool,
     plates: PlateMenu,
     problems: &[Problem],
+    too_tall: &[TooTall],
+    printer: &'a PrinterChoice,
     unit: MeasurementUnit,
-) -> Element<'static, Message> {
+) -> Element<'a, Message> {
     // The picker offers Exploded only with more than one PART
     // (PartsOverlay.swift:53-55) — the sum of group members, since groups
     // collapse same-base parts into one row.
     let parts_count: usize = groups.iter().map(|g| g.members.len()).sum();
-    let mut panel = Column::new().spacing(8).push(header(tools, groups));
+    let mut panel = Column::new()
+        .spacing(8)
+        .push(header(tools, groups))
+        .push(printer_rows(printer));
     if !tools.collapsed {
         panel = panel.push(layout_picker(tools, parts_count, comparing));
         // on the SELECTED layout, so that they stand disabled with the
@@ -90,8 +97,11 @@ pub fn view_parts_panel(
                 panel = panel.push(plate_picker(plates.files, plates.file, comparing));
             }
         }
-        if effective == PartsLayout::Plate && plate_ready && !problems.is_empty() {
-            panel = panel.push(problem_list(problem_lines(problems, unit)));
+        if effective == PartsLayout::Plate
+            && plate_ready
+            && !(problems.is_empty() && too_tall.is_empty())
+        {
+            panel = panel.push(problem_list(problem_lines(problems, too_tall, unit)));
         }
         if effective == PartsLayout::Exploded {
             panel = panel.push(explode_row(tools));
@@ -103,15 +113,26 @@ pub fn view_parts_panel(
             panel = panel.push(plate_note());
         }
     }
-    container(panel)
+    card(panel).into()
+}
+
+/// The overlay's card.
+fn card<'a>(
+    content: impl Into<Element<'a, Message>>,
+) -> container::Container<'a, Message, cosmic::Theme> {
+    container(content)
         .padding(10)
-        .width(if tools.collapsed {
-            Length::Shrink
-        } else {
-            Length::Fixed(PANEL_WIDTH)
-        })
+        .width(Length::Fixed(PANEL_WIDTH))
         .class(surface::card(Corner::S, Shadow::Overlay { radius: 6.0 }))
-        .into()
+}
+
+fn printer_rows(printer: &PrinterChoice) -> Element<'_, Message> {
+    printer.rows(true).map(Message::Printer)
+}
+
+/// The printer alone, when there are no parts to list.
+pub fn view_printer_card(printer: &PrinterChoice) -> Element<'_, Message> {
+    card(printer_rows(printer)).into()
 }
 
 /// The header button: the layers glyph + semibold "Parts", the group
@@ -371,7 +392,11 @@ fn count_badge(count: usize) -> Text<'static> {
 
 /// The lines that name a plate's problems: [`PROBLEM_LINES`] of them, then
 /// how many more there are.
-pub fn problem_lines(problems: &[Problem], unit: MeasurementUnit) -> Vec<String> {
+pub fn problem_lines(
+    problems: &[Problem],
+    too_tall: &[TooTall],
+    unit: MeasurementUnit,
+) -> Vec<String> {
     let length = |mm: f32| format_length(f64::from(mm), unit, true);
     let line = |problem: &Problem| match problem {
         Problem::OutsideBed { part, beyond, .. } => fl!(
@@ -395,8 +420,18 @@ pub fn problem_lines(problems: &[Problem], unit: MeasurementUnit) -> Vec<String>
             second = parts[1].as_str()
         ),
     };
-    let mut lines: Vec<String> = problems.iter().take(PROBLEM_LINES).map(line).collect();
-    let more = problems.len().saturating_sub(PROBLEM_LINES);
+    let tall = |tall: &TooTall| {
+        fl!(
+            "plate-too-tall",
+            part = tall.part.as_str(),
+            distance = length(tall.by)
+        )
+    };
+    let mut lines: Vec<String> = (too_tall.iter().map(tall))
+        .chain(problems.iter().map(line))
+        .take(PROBLEM_LINES)
+        .collect();
+    let more = (problems.len() + too_tall.len()).saturating_sub(PROBLEM_LINES);
     if more > 0 {
         lines.push(fl!("plate-more-problems", count = more));
     }
@@ -617,7 +652,7 @@ mod tests {
             off("c", 1.0),
         ];
         let lines = |problems| {
-            problem_lines(problems, MeasurementUnit::Inches)
+            problem_lines(problems, &[], MeasurementUnit::Inches)
                 .into_iter()
                 // the isolation marks fluent puts around each argument
                 .map(|line| line.replace(['\u{2068}', '\u{2069}'], ""))
@@ -633,5 +668,15 @@ mod tests {
             ]
         );
         assert_eq!(lines(&problems[3..4]), ["a and b overlap"]);
+        let tall = [TooTall {
+            part: "mast".into(),
+            by: 25.4,
+        }];
+        let both: Vec<String> = problem_lines(&problems[..], &tall, MeasurementUnit::Inches)
+            .into_iter()
+            .map(|line| line.replace(['\u{2068}', '\u{2069}'], ""))
+            .collect();
+        assert_eq!(both[0], "mast is 1.00 in too tall for the printer");
+        assert_eq!(both[3], "and 3 more");
     }
 }

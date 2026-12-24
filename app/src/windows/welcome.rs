@@ -41,6 +41,7 @@ const ACTION_FILL: f32 = 0.7;
 /// The new-project sheet (NewProjectSheet.swift).
 pub mod new_project {
     use super::*;
+    use crate::printer_choice::{self, PrinterChoice};
 
     /// The name field's widget id: the app focuses it as the sheet comes
     /// up, as a SwiftUI sheet focuses its first field.
@@ -59,6 +60,8 @@ pub mod new_project {
         Advance,
         /// `create_project` finished.
         Created(Result<PathBuf, String>),
+        /// The printer control and its card.
+        Printer(printer_choice::Message),
     }
 
     /// The sheet's state: the name field and the failure alert
@@ -70,6 +73,8 @@ pub mod new_project {
         pub error: Option<String>,
         /// A parent-folder pick is in flight (the sheet waits).
         pub awaiting_parent: bool,
+        /// The printer the project will be made for.
+        pub printer: PrinterChoice,
     }
 
     impl NewProject {
@@ -100,6 +105,9 @@ pub mod new_project {
                     sheet.awaiting_parent = true;
                 }
             }
+            // the app owns this one: it reads the settings and lists the
+            // printers
+            Message::Printer(_) => {}
             Message::Created(Ok(_)) => {}
             Message::Created(Err(why)) => {
                 sheet.awaiting_parent = false;
@@ -112,6 +120,23 @@ pub mod new_project {
     /// labeled name field, the callout note, Cancel/Avanti; 460 wide,
     /// 20 padding, 16 between rows.
     pub fn view(sheet: &NewProject) -> Element<'_, Message> {
+        // the open card takes the sheet's place, which the window has no
+        // room to hold beside it
+        if sheet.printer.is_open() {
+            let card = sheet.printer.card().map(Message::Printer);
+            let back = Row::new()
+                .push(Space::new().width(Length::Fill))
+                .push(ui::button::push(
+                    fl!("annulla"),
+                    Some(Message::Printer(printer_choice::Message::Close)),
+                ));
+            let stack = Column::new()
+                .spacing(12)
+                .align_x(Alignment::Center)
+                .push(card)
+                .push(back);
+            return ui::surface::sheet_card(stack, 460.0);
+        }
         let valid = sheet.validation_error().is_none();
         let mut stack = Column::new()
             .spacing(16)
@@ -133,6 +158,7 @@ pub mod new_project {
                             .width(Length::Fill),
                     ),
             )
+            .push(sheet.printer.rows(false).map(Message::Printer))
             .push(
                 text(fl!(
                     "nel-passaggio-successivo-sceglierai-dove-creare-la-cartella-del-progetto"

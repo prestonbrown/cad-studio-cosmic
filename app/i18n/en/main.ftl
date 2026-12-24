@@ -448,3 +448,37 @@ slicer-join-failed = The slicer project could not be prepared, so only this plat
 slicer-setting = Slicer:
 # Port addition (no upstream key).
 slicer-system-default = System default
+
+printer-label = Printer
+
+printer-filaments = Filaments
+
+printer-filaments-help = Filaments loaded at once
+
+printer-choose = Choose printer
+
+printer-filter = Filter
+
+printer-enter = Enter a printer…
+
+printer-name = Name
+
+printer-width = Width (mm)
+
+printer-depth = Depth (mm)
+
+printer-height = Height (mm)
+
+printer-nozzle = Nozzle (mm)
+
+printer-use = Use
+
+printer-loading = Looking for printers…
+
+printer-none-found = No printers found
+
+plate-too-tall = {$part} is {$distance} too tall for the printer
+
+slicer-missing = {$slicer} is not installed, so only this plate was opened.
+
+printer-default-setting = Projects without a printer

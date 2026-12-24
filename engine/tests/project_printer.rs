@@ -2,8 +2,9 @@
 
 use std::path::PathBuf;
 
+use engine::parsing::Part;
 use engine::printers::{Printer, PrinterSource, Slicer};
-use engine::project::printer::choose;
+use engine::project::printer::{TooTall, choose, too_tall};
 use engine::project::store::{create_project, load_metadata, update_metadata};
 use engine::settings::Settings;
 
@@ -127,4 +128,25 @@ fn settings_remember_the_last_printer_and_each_ones_filaments() {
     assert_eq!(spoiled.last_printer, None);
     assert!(spoiled.printer_slots.is_empty());
     assert_eq!(spoiled.agent_engine, "codex");
+}
+
+#[test]
+fn a_part_above_the_printable_height_says_by_how_much() {
+    let part = |name: &str, top: f32| Part {
+        name: name.to_string(),
+        positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, top]],
+        triangle_colors: Vec::new(),
+    };
+    let parts = [
+        part("low", 100.0),
+        part("exact", 220.0),
+        part("mast", 232.5),
+    ];
+    assert_eq!(
+        too_tall(&parts, 220.0),
+        [TooTall {
+            part: "mast".to_string(),
+            by: 12.5
+        }]
+    );
 }

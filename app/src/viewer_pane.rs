@@ -126,11 +126,14 @@ use engine::parsing::animation::MotionStudy;
 use engine::parsing::stl::parse_stl;
 use engine::parsing::threemf::parse_3mf;
 use engine::parsing::{Box3, Part};
+use engine::printers::Printer;
 use engine::project::folder;
 use engine::project::manifest::Manifest;
 use engine::project::outputs::{self, MissingCtx};
 use engine::project::parameters::ModelParameter;
 use engine::project::plates::{self, Listing};
+use engine::project::printer::{self, TooTall, too_tall};
+use engine::project::store;
 use engine::settings::{MeasurementUnit, PartsLayout, Settings};
 use engine::slicing::check::Problem;
 use engine::watch::{ReloadKind, WatchHandle, watch_directory};
@@ -150,7 +153,9 @@ use crate::parameters::ParametersPanel;
 use crate::parameters_view::{self, OverlayContext};
 use crate::parts_overlay;
 use crate::plate_choice::{self, PlateChoice, Plates, Step};
+use crate::printer_choice::{self, Outcome, PrinterChoice};
 use crate::settings_store::SettingsStore;
+use crate::slicer_printers::{self, Places};
 use crate::ui::{
     self, Backdrop, Symbol, Tone,
     icon::icon,
@@ -237,6 +242,8 @@ pub enum Message {
     PlateLoaded(plate_choice::Stamp, Option<Arc<plate_choice::Contents>>),
     /// The plate files were listed (the viewer-plates thread → relay).
     PlatesListed(u64, Listing),
+    /// The project's printer control and its card.
+    Printer(printer_choice::Message),
     /// The notice with this number has been up long enough.
     NoticeExpired(u64),
     /// A measure pick settled (the viewer-pick thread → relay): the
@@ -318,6 +325,7 @@ enum PaneEvent {
     Picked(Option<[f32; 3]>),
     PlateLoaded(plate_choice::Stamp, Option<Arc<plate_choice::Contents>>),
     PlatesListed(u64, Listing),
+    PrintersListed(u64, Vec<Printer>),
     MemoryShortage(bool),
 }
 
@@ -330,6 +338,9 @@ fn relay_message(event: PaneEvent) -> Message {
         PaneEvent::Picked(hit) => Message::Picked(hit),
         PaneEvent::PlateLoaded(stamp, contents) => Message::PlateLoaded(stamp, contents),
         PaneEvent::PlatesListed(scan, listing) => Message::PlatesListed(scan, listing),
+        PaneEvent::PrintersListed(number, printers) => {
+            Message::Printer(printer_choice::Message::Listed(number, printers))
+        }
         PaneEvent::MemoryShortage(short) => Message::MemoryShortage(short),
     }
 }
@@ -434,6 +445,10 @@ pub struct ViewerPane {
     /// The bed the plate's slicer project was saved for; it outranks the
     /// manifest's.
     plate_bed: Option<[f64; 2]>,
+    /// The project's printer: it sets the bed and the height the plate is
+    /// checked against.
+    pub printer: PrinterChoice,
+    plate_too_tall: Vec<TooTall>,
     /// What keeps the plate in view from printing as drawn.
     plate_problems: Vec<Problem>,
     /// The staged plate scene while it is (or was last) the drawn one —
@@ -572,6 +587,11 @@ impl ViewerPane {
             plate_parts: Vec::new(),
             plate_loaded: false,
             plate_bed: None,
+            printer: {
+                let metadata = store::load_metadata_or_new(project_root);
+                PrinterChoice::new(metadata.printer, metadata.filament_slots)
+            },
+            plate_too_tall: Vec::new(),
             plate_problems: Vec::new(),
             plate_scene_cache: None,
             settings,
@@ -778,6 +798,7 @@ impl ViewerPane {
             Message::ToggleLoops => self.tools.player.loops = !self.tools.player.loops,
             Message::Tick(now) => self.tick(now),
             Message::MemoryShortage(short) => self.memory_short = short,
+            Message::Printer(message) => self.update_printer(message),
             Message::NoticeExpired(number) => {
                 if number == self.notices {
                     self.notice = None;
@@ -791,6 +812,50 @@ impl ViewerPane {
             Message::Parameters(message) => return self.update_parameters(message),
         }
         Task::none()
+    }
+
+    /// One message for the printer control: a listing it asks for is read
+    /// off this thread, and a change is kept and drawn at once.
+    fn update_printer(&mut self, message: printer_choice::Message) {
+        let settings = self.settings.clone();
+        match self.printer.update(message, || settings.load()) {
+            Outcome::Nothing => {}
+            Outcome::List(number) => {
+                let events = self.events.clone();
+                let _ = thread::Builder::new()
+                    .name("viewer-printers".into())
+                    .spawn(move || {
+                        let printers = slicer_printers::installed(&Places::here());
+                        let _ = events.send(PaneEvent::PrintersListed(number, printers));
+                    });
+            }
+            Outcome::Changed => {
+                let Some(printer) = self.printer.printer.clone() else {
+                    return;
+                };
+                let slots = self.printer.slots;
+                let _ = printer::choose(&self.project_root, &printer, slots);
+                self.persist_setting(|s| s.remember_printer(&printer, slots));
+                self.show_plate();
+                self.check_heights();
+                self.apply_arrangement();
+                self.refresh_warnings();
+            }
+        }
+    }
+
+    /// The bed for a plate whose file names none: the project's printer's,
+    /// else the manifest's.
+    fn fallback_bed(&self) -> Option<[f64; 2]> {
+        (self.printer.printer.as_ref())
+            .map(|printer| printer.bed)
+            .or_else(|| self.manifest.as_ref().and_then(|manifest| manifest.bed))
+    }
+
+    fn check_heights(&mut self) {
+        let height = self.printer.printer.as_ref().and_then(|p| p.height);
+        self.plate_too_tall =
+            height.map_or_else(Vec::new, |height| too_tall(&self.plate_parts, height));
     }
 
     /// A button came up. A click (< 4 px travel) while measuring fires the
@@ -1134,6 +1199,8 @@ impl ViewerPane {
                 self.comparing || self.tools.animating,
                 self.plates.menu(),
                 &self.plate_problems,
+                &self.plate_too_tall,
+                &self.printer,
                 self.unit,
             );
             stack = stack.push(
@@ -1142,6 +1209,11 @@ impl ViewerPane {
                     .push(Space::new().width(Length::Fill))
                     .width(Length::Fill),
             );
+        }
+        // the printer stays in view with nothing to list parts of
+        if !self.shows_parts_panel() {
+            let card = parts_overlay::view_printer_card(&self.printer);
+            stack = stack.push(container(card).padding([32.0, 0.0, 0.0, 10.0]));
         }
         if let Some(ctx) = overlay.filter(|_| self.show_parameters_overlay()) {
             let parameters = parameters_view::view_parameters(
@@ -1285,8 +1357,7 @@ impl ViewerPane {
     /// fallback lays the model out instead. An unreadable or unparseable
     /// file keeps the LAST GOOD plate (the pane's established model law).
     fn show_plate(&mut self) {
-        self.plates
-            .set_bed(self.manifest.as_ref().and_then(|manifest| manifest.bed));
+        self.plates.set_bed(self.fallback_bed());
         match self.plates.advance() {
             Some(Step::Load(stamp, kind)) => {
                 let events = self.events.clone();
@@ -1311,6 +1382,7 @@ impl ViewerPane {
                 self.plate_loaded = !parts.is_empty();
                 self.plate_parts = parts;
                 self.plate_bed = bed;
+                self.check_heights();
                 self.plate_scene_cache = None;
                 self.apply_arrangement();
                 self.refresh_warnings();
@@ -1556,10 +1628,7 @@ impl ViewerPane {
             self.grid_aabb = eff;
         }
         self.grid_bed = (layout == PartsLayout::Plate)
-            .then_some(
-                self.plate_bed
-                    .or_else(|| self.manifest.as_ref().and_then(|m| m.bed)),
-            )
+            .then_some(self.plate_bed.or_else(|| self.fallback_bed()))
             .flatten();
         self.scene.set_overlay_frame(
             self.scene.scene.model_box_to_scene(self.grid_aabb).pair(),
@@ -1651,7 +1720,10 @@ impl ViewerPane {
             project_root: &self.project_root,
             output_dir: &self.output_dir,
             parts_count: self.scene.scene.parts.len(),
-            printer_model: self.printer_model.as_deref(),
+            // the project's printer names a bed as the app-wide one does
+            printer_model: (self.printer.printer.as_ref())
+                .map(|printer| printer.name.as_str())
+                .or(self.printer_model.as_deref()),
             manifest: self.manifest.as_ref(),
         };
         self.warnings = outputs::missing_requirements(&ctx).len();
@@ -3091,6 +3163,64 @@ mod tests {
     fn reload_plates(pane: &mut ViewerPane) {
         let _ = pane.update(Message::Reload(ReloadKind::Plate));
         pane.settle_plate();
+    }
+
+    /// Type a printer into the pane's control, as its card does.
+    fn enter_printer(pane: &mut ViewerPane, width: &str, height: &str) {
+        use printer_choice::{Field, Message as Choice};
+        let _ = pane.update(Message::Printer(Choice::Enter));
+        for (field, value) in [
+            (Field::Name, "Mine"),
+            (Field::Width, width),
+            (Field::Depth, "300"),
+            (Field::Height, height),
+            (Field::Nozzle, "0.4"),
+        ] {
+            let _ = pane.update(Message::Printer(Choice::Field(field, value.to_string())));
+        }
+        let _ = pane.update(Message::Printer(Choice::Submit));
+        pane.settle_plate();
+    }
+
+    #[test]
+    fn the_projects_printer_sets_the_bed_at_once_below_a_slicer_projects_own() {
+        let (root, mut pane) = pane("printer-bed", &[], &["golden/model.3mf"]);
+        std::fs::write(
+            root.join("output/manifest.json"),
+            manifest_with_bed(220.0, 220.0),
+        )
+        .unwrap();
+        std::fs::write(root.join("output/a.3mf"), slicer_project(&[20.0], true)).unwrap();
+        std::fs::write(root.join("output/b.3mf"), slicer_project(&[30.0], false)).unwrap();
+        let _ = pane.update(Message::Reload(ReloadKind::Manifest));
+        pane.settle_plate();
+        let _ = pane.update(Message::SetLayout(PartsLayout::Plate));
+        enter_printer(&mut pane, "300", "250");
+        assert_eq!(pane.scene.bed, Some([200.0, 100.0]), "the file's own bed");
+        let other = pane.plates.menu().files[1].1.clone();
+        let _ = pane.update(Message::ChoosePlate(other));
+        pane.settle_plate();
+        assert_eq!(pane.scene.bed, Some([300.0, 300.0]), "over the manifest's");
+        enter_printer(&mut pane, "150", "250");
+        assert_eq!(pane.scene.bed, Some([150.0, 300.0]));
+
+        let metadata = store::load_metadata_or_new(&root);
+        assert_eq!(metadata.printer.unwrap().bed, [150.0, 300.0]);
+        let settings = SettingsStore::at(root.join("settings.json")).load();
+        assert_eq!(settings.last_printer.unwrap().name, "Mine");
+    }
+
+    #[test]
+    fn a_part_above_the_printers_height_is_a_problem_until_it_fits() {
+        let (root, mut pane) = pane("printer-height", &[], &["golden/model.3mf"]);
+        // the fixture's parts are 5 mm high
+        std::fs::write(root.join("output/a.3mf"), slicer_project(&[20.0], true)).unwrap();
+        reload_plates(&mut pane);
+        enter_printer(&mut pane, "300", "3");
+        assert_eq!(pane.plate_too_tall.len(), 1);
+        assert_eq!(pane.plate_too_tall[0].by, 2.0);
+        enter_printer(&mut pane, "300", "5");
+        assert!(pane.plate_too_tall.is_empty());
     }
 
     #[test]

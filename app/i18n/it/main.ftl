@@ -448,3 +448,37 @@ slicer-join-failed = Non è stato possibile preparare il progetto per lo slicer,
 slicer-setting = Slicer:
 # Port addition (no upstream key).
 slicer-system-default = Predefinito di sistema
+
+printer-label = Stampante
+
+printer-filaments = Filamenti
+
+printer-filaments-help = Filamenti caricati insieme
+
+printer-choose = Scegli stampante
+
+printer-filter = Filtra
+
+printer-enter = Inserisci una stampante…
+
+printer-name = Nome
+
+printer-width = Larghezza (mm)
+
+printer-depth = Profondità (mm)
+
+printer-height = Altezza (mm)
+
+printer-nozzle = Ugello (mm)
+
+printer-use = Usa
+
+printer-loading = Ricerca stampanti…
+
+printer-none-found = Nessuna stampante trovata
+
+plate-too-tall = {$part} supera l’altezza della stampante di {$distance}
+
+slicer-missing = {$slicer} non è installato, quindi è stato aperto solo questo piatto.
+
+printer-default-setting = Progetti senza stampante
