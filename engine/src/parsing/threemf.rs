@@ -77,6 +77,8 @@ pub(super) struct Item {
 /// objects, keyed by (object id, component object id).
 #[derive(Default)]
 pub(super) struct Overrides {
+    /// The color of each filament slot, slot 1 first, for painted triangles.
+    pub slots: Vec<Option<[u8; 3]>>,
     /// The filament color a component prints in, over the 3MF's own colors.
     pub colors: HashMap<(u32, u32), [u8; 3]>,
     /// Components that are not printed: modifiers, supports, negative volumes.
@@ -138,12 +140,29 @@ pub(super) fn read_entry<R: Read + Seek>(
     Ok(Some(text))
 }
 
+/// The filament slot `paint_color` gives a whole triangle: "4" and "8" for
+/// slots 1 and 2, a hex digit before "C" from slot 3 on. `None` for no paint
+/// and for a triangle painted in pieces, whose value is longer.
+fn painted_slot(value: &str) -> Option<usize> {
+    match value.as_bytes() {
+        b"4" => Some(1),
+        b"8" => Some(2),
+        &[digit, b'C'] => char::from(digit)
+            .to_digit(16)
+            .filter(|&past| past < 15)
+            .map(|past| past as usize + 3),
+        _ => None,
+    }
+}
+
 /// A triangle's vertex indices and raw color reference, kept until the color
 /// tables are complete (tables may follow the objects in document order).
 struct RawTriangle {
     v: [usize; 3],
     pid: Option<u32>,
     p1: Option<usize>,
+    /// The filament slot a slicer painted the whole triangle in.
+    paint: Option<usize>,
 }
 
 struct RawMesh {
@@ -245,6 +264,7 @@ fn collect(xml: &str) -> Result<Collected, ThreemfError> {
                                 ],
                                 pid: attr(&e, b"pid").and_then(|v| v.parse().ok()),
                                 p1: attr(&e, b"p1").and_then(|v| v.parse().ok()),
+                                paint: attr(&e, b"paint_color").and_then(|v| painted_slot(&v)),
                             });
                         }
                     }
@@ -536,7 +556,10 @@ impl Walk<'_> {
                 // Triangle pid/p1, else the object's pid/pindex, else uncolored.
                 let pid = t.pid.or(o.pid);
                 let idx = t.p1.or(o.pindex);
-                flat.colors.push(paint.or_else(|| {
+                let painted = t
+                    .paint
+                    .and_then(|slot| *self.overrides.slots.get(slot - 1)?);
+                flat.colors.push(painted.or(paint).or_else(|| {
                     let table = file.tables.get(&pid?)?;
                     table.get(idx?).copied().flatten()
                 }));

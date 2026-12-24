@@ -96,6 +96,8 @@ pub fn parse_slicer_project(bytes: &[u8]) -> Result<Option<SlicerProject>, Three
         }
     }
 
+    overrides.slots = slots;
+
     let count = settings.plates.len();
     let mut plates: Vec<Plate> = settings
         .plates

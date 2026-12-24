@@ -10,7 +10,7 @@ use std::process::Stdio;
 use serde_json::{Map, Value};
 
 use crate::host::HostCommand;
-use crate::parsing::slicer::bed_outline;
+use crate::parsing::slicer::{BedOutline, bed_outline};
 
 const VENDOR: &str = "BBL";
 const FLATPAK_ID: &str = "com.bambulab.BambuStudio";
@@ -89,6 +89,9 @@ pub struct Target {
     pub bed: [f64; 2],
     /// The low corner of the printer's bed outline.
     pub origin: [f64; 2],
+    /// The low and high corners, in the outline's coordinates, of the part of
+    /// the bed every nozzle reaches.
+    pub reach: [[f64; 2]; 2],
     /// The build plate on the printer, as the slicer names it.
     pub bed_type: String,
 }
@@ -210,7 +213,9 @@ impl PresetLibrary {
             .and_then(|model| text(model, "default_bed_type"))
             .unwrap_or(DEFAULT_BED_TYPE)
             .to_string();
+        let reach = reach(&printer, bed);
         Ok(Target {
+            reach,
             printer,
             process,
             filament,
@@ -285,6 +290,34 @@ impl PresetLibrary {
         merged.extend(file.clone());
         chain.pop();
         Ok(merged)
+    }
+}
+
+/// The bed's outline, narrowed by the area of each nozzle that has its own.
+fn reach(printer: &Preset, bed: BedOutline) -> [[f64; 2]; 2] {
+    let corners = |outline: BedOutline| {
+        [
+            outline.origin,
+            [0, 1].map(|axis| outline.origin[axis] + outline.size[axis]),
+        ]
+    };
+    let whole = corners(bed);
+    let [low, high] = printer
+        .strings("extruder_printable_area")
+        .into_iter()
+        .filter_map(|area| bed_outline(area.split(',')))
+        .map(corners)
+        .fold(whole, |[low, high], [from, to]| {
+            [
+                [0, 1].map(|axis| low[axis].max(from[axis])),
+                [0, 1].map(|axis| high[axis].min(to[axis])),
+            ]
+        });
+    // nozzles that share no ground leave nothing to narrow to
+    if low[0] < high[0] && low[1] < high[1] {
+        [low, high]
+    } else {
+        whole
     }
 }
 

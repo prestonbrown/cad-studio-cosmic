@@ -313,3 +313,23 @@ fn the_first_installed_presets_are_copied_where_the_app_can_read_them() {
     );
     assert!(!copy_profiles(&[absent], &into));
 }
+
+#[test]
+fn a_printer_of_two_nozzles_reaches_what_both_do() {
+    let (_dir, library) = library(|at| {
+        put(
+            at,
+            "machine",
+            json!({"type": "machine", "name": "Two 0.4 nozzle", "instantiation": "true",
+                   "printer_model": "Two", "printable_area": ["0x0", "350x0", "350x320", "0x320"],
+                   "extruder_printable_area": ["0x0,325x0,325x320,0x320", "25x0,350x0,350x320,25x320"],
+                   "nozzle_diameter": ["0.4", "0.4"],
+                   "default_print_profile": "fine", "default_filament_profile": ["pla"]}),
+        );
+        put(at, "process", json!({"name": "fine"}));
+        put(at, "filament", json!({"name": "pla"}));
+    });
+    let target = library.target("Two 0.4 nozzle").unwrap();
+    assert_eq!(target.bed, [350.0, 320.0]);
+    assert_eq!(target.reach, [[25.0, 0.0], [325.0, 320.0]]);
+}

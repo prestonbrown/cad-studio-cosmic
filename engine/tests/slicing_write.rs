@@ -39,6 +39,7 @@ fn target() -> Target {
         },
         bed: [200.0, 100.0],
         origin: [0.0, 0.0],
+        reach: [[0.0, 0.0], [200.0, 100.0]],
         bed_type: "Textured PEI Plate".into(),
     }
 }
@@ -141,18 +142,118 @@ fn items_stand_on_the_slicers_grid() {
     assert!(model.contains(r#"<metadata name="Application">BambuStudio-02.09.01.70</metadata>"#));
 }
 
+/// A closed tetrahedron of one color beside `x`, its sides `size` mm long.
+fn solid(x: f32, size: f32, color: TriangleColor) -> Part {
+    let corner = |i: usize| {
+        [
+            [x, 0.0, 0.0],
+            [x + size, 0.0, 0.0],
+            [x, size, 0.0],
+            [x, 0.0, size],
+        ][i]
+    };
+    Part {
+        name: "solid".into(),
+        positions: [[0, 2, 1], [0, 1, 3], [1, 2, 3], [0, 3, 2]]
+            .iter()
+            .flat_map(|face| face.map(corner))
+            .collect(),
+        triangle_colors: vec![color; 4],
+    }
+}
+
+/// The parts' triangles in one part.
+fn joined(parts: &[Part]) -> Part {
+    let mut all = parts[0].clone();
+    for part in &parts[1..] {
+        all.positions.extend(&part.positions);
+        all.triangle_colors.extend(&part.triangle_colors);
+    }
+    all
+}
+
 #[test]
-fn a_part_of_several_colors_is_one_object_with_a_mesh_each() {
-    let plates = [plate("", vec![part("inlaid", [0.0; 3], &[RED, BLUE, RED])])];
-    let bytes = write_project(&plates, &target()).unwrap();
+fn a_part_of_solid_colors_is_one_object_with_a_mesh_each() {
+    let part = joined(&[solid(0.0, 5.0, RED), solid(20.0, 5.0, BLUE)]);
+    let bytes = write_project(&[plate("", vec![part])], &target()).unwrap();
     let model = entry(&bytes, "3D/3dmodel.model");
     assert_eq!(model.matches("<item ").count(), 1);
     assert_eq!(model.matches("<mesh>").count(), 2);
     assert_eq!(model.matches("<component ").count(), 2);
+    assert!(!model.contains("paint_color"));
     let config = entry(&bytes, "Metadata/model_settings.config");
     assert_eq!(config.matches("<object ").count(), 1);
     assert!(config.contains(r#"<part id="1""#) && config.contains(r#"<part id="2""#));
     assert!(config.contains(r#"<metadata key="extruder" value="2"/></part>"#));
+}
+
+/// A closed solid with some faces in another color has no solid per color.
+#[test]
+fn colors_that_are_not_solids_are_painted_on_one_mesh() {
+    let mut part = solid(0.0, 10.0, RED);
+    // the slanted face, the largest, in a second color and another in a third
+    part.triangle_colors = vec![RED, RED, BLUE, GRAY];
+    let bytes = write_project(&[plate("", vec![part.clone()])], &target()).unwrap();
+    let model = entry(&bytes, "3D/3dmodel.model");
+    assert_eq!(model.matches("<mesh>").count(), 1);
+    assert_eq!(model.matches("<vertex ").count(), 4);
+    let paint: Vec<Option<&str>> = model
+        .lines()
+        .filter(|line| line.starts_with("<triangle "))
+        .map(|line| {
+            let (_, rest) = line.split_once(r#"paint_color=""#)?;
+            rest.split('"').next()
+        })
+        .collect();
+    // red covers the most, so the mesh prints in slot 1 and carries the rest
+    assert_eq!(paint, [None, None, Some("8"), Some("0C")]);
+    let config = entry(&bytes, "Metadata/model_settings.config");
+    assert!(config.contains(r#"<metadata key="extruder" value="1"/></part>"#));
+    let read = parse_slicer_project(&bytes).unwrap().unwrap();
+    assert_eq!(
+        read.plates[0].parts[0].triangle_colors,
+        part.triangle_colors
+    );
+    assert_eq!(
+        read.plates[0].parts[0].positions.len(),
+        part.positions.len()
+    );
+}
+
+#[test]
+fn the_color_covering_most_is_the_meshs_own() {
+    let mut part = solid(0.0, 10.0, RED);
+    // one large face of the second color outweighs a small one of the first
+    part.triangle_colors = vec![RED, BLUE, BLUE, BLUE];
+    let bytes = write_project(&[plate("", vec![part])], &target()).unwrap();
+    let config = entry(&bytes, "Metadata/model_settings.config");
+    assert!(config.contains(r#"<metadata key="extruder" value="2"/></part>"#));
+    assert!(entry(&bytes, "3D/3dmodel.model").contains(r#"paint_color="4""#));
+}
+
+/// The nozzles of this printer share only x 25 to 180.
+#[test]
+fn the_tower_stands_where_every_nozzle_reaches() {
+    let target = Target {
+        reach: [[25.0, 0.0], [180.0, 100.0]],
+        ..target()
+    };
+    let front_left = Part {
+        name: "p".into(),
+        positions: vec![
+            [-60.0, -40.0, 0.0],
+            [-40.0, -40.0, 0.0],
+            [-40.0, -30.0, 0.0],
+        ],
+        triangle_colors: vec![RED],
+    };
+    let plates = [
+        plate("", vec![part("a", [0.0; 3], &[RED])]),
+        plate("", vec![front_left]),
+    ];
+    let settings = settings(&write_project(&plates, &target).unwrap());
+    assert_eq!(settings["wipe_tower_x"], json!(["50", "50"]));
+    assert_eq!(settings["wipe_tower_y"], json!(["12", "42"]));
 }
 
 #[test]
@@ -424,6 +525,7 @@ fn parts_standing_partly_in_each_other_stay_two_objects() {
 fn a_bed_that_does_not_start_at_zero_is_centered_where_it_lies() {
     let target = Target {
         origin: [-100.0, -50.0],
+        reach: [[-100.0, -50.0], [100.0, 50.0]],
         ..target()
     };
     let plates = [plate("", vec![part("p", [-20.0, 10.0, 0.0], &[RED])])];

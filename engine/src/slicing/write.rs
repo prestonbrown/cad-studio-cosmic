@@ -1,6 +1,7 @@
 //! Plates written as one Bambu Studio project 3MF: the plates on the grid
 //! [`plate_center`] places them on, each printed piece ([`pieces`]) one object
-//! with a component per color of each of its parts, the filament slot of every
+//! with a component per color of each of its parts (one painted component for a
+//! part whose colors are not solids of their own), the filament slot of every
 //! component, and the printer, process and filament settings. The same input gives the same bytes.
 
 use std::collections::HashMap;
@@ -18,10 +19,12 @@ use crate::parsing::{Part, TriangleColor};
 /// The slicer version the file says it was saved by. Bambu Studio drops the
 /// filaments of a project that names a much older one.
 const SLICER_VERSION: &str = "02.09.01.70";
+/// The highest filament slot a painted triangle can name.
+const PAINT_SLOTS: usize = 17;
 /// The color of the slot uncolored triangles print in.
 pub const UNCOLORED: [u8; 3] = [0x80, 0x80, 0x80];
 /// The room left for a prime tower, brim included, and its distance from the
-/// bed's side and front or back edges, in mm.
+/// side and front or back edges of what every nozzle reaches, in mm.
 const TOWER: [f64; 2] = [66.0, 46.0];
 const TOWER_INSET: [f64; 2] = [25.0, 12.0];
 
@@ -35,6 +38,8 @@ pub enum WriteError {
     EmptyPart(String),
     #[error("part {0:?} has a coordinate that is not a number")]
     NotANumber(String),
+    #[error("part {0:?} is painted in more colors than the slicer takes")]
+    TooManyColors(String),
     #[error("zip: {0}")]
     Zip(#[from] zip::result::ZipError),
     #[error("zip entry: {0}")]
@@ -64,17 +69,21 @@ pub fn slot_colors(plates: &[Plate]) -> Vec<[u8; 3]> {
     slots
 }
 
-/// Where a plate's prime tower goes, from the bed's front left corner: the
-/// first corner of the bed (front left, back left, front right, back right)
-/// that no part's bounding box reaches into, else the front left one.
-fn tower_spot(plate: &Plate, bed: [f64; 2]) -> [f64; 2] {
-    let [left, front] = TOWER_INSET;
-    let [right, back] = [0, 1].map(|axis| bed[axis] - TOWER_INSET[axis] - TOWER[axis]);
+/// Where a plate's prime tower goes, in the bed outline's coordinates: the
+/// first corner of what every nozzle reaches (front left, back left, front
+/// right, back right) that no part's bounding box reaches into, else the front
+/// left one.
+fn tower_spot(plate: &Plate, target: &Target) -> [f64; 2] {
+    let [low, high] = target.reach;
+    let [left, front] = [0, 1].map(|axis| low[axis] + TOWER_INSET[axis]);
+    let [right, back] = [0, 1].map(|axis| high[axis] - TOWER_INSET[axis] - TOWER[axis]);
+    // parts are centered on the bed
+    let middle = [0, 1].map(|axis| target.origin[axis] + target.bed[axis] / 2.0);
     let free = |spot: &[f64; 2]| {
         plate.parts.iter().filter_map(Part::aabb).all(|part| {
             [0, 1].into_iter().any(|axis| {
-                let low = f64::from(part.min[axis]) + bed[axis] / 2.0;
-                let high = f64::from(part.max[axis]) + bed[axis] / 2.0;
+                let low = f64::from(part.min[axis]) + middle[axis];
+                let high = f64::from(part.max[axis]) + middle[axis];
                 high <= spot[axis] || low >= spot[axis] + TOWER[axis]
             })
         })
@@ -93,6 +102,8 @@ struct Mesh {
     vertices: Vec<[f32; 3]>,
     triangles: Vec<[usize; 3]>,
     index: HashMap<[u32; 3], usize>,
+    /// The slot each triangle prints in, where they are not all `slot`.
+    paint: Vec<usize>,
 }
 
 impl Mesh {
@@ -104,9 +115,41 @@ impl Mesh {
             self.vertices.len() - 1
         })
     }
+
+    /// Whether every edge is run as often one way as the other, so that the
+    /// mesh bounds a solid the slicer can cut.
+    fn closed(&self) -> bool {
+        let mut edges: HashMap<(usize, usize), i32> = HashMap::new();
+        for &[a, b, c] in &self.triangles {
+            for (from, to) in [(a, b), (b, c), (c, a)] {
+                *edges.entry((from.min(to), from.max(to))).or_default() +=
+                    if from < to { 1 } else { -1 };
+            }
+        }
+        edges.values().all(|&net| net == 0)
+    }
+
+    fn area(&self) -> f64 {
+        self.triangles
+            .iter()
+            .map(|triangle| {
+                let [a, b, c] = triangle.map(|i| self.vertices[i].map(f64::from));
+                let u = [0, 1, 2].map(|i| b[i] - a[i]);
+                let v = [0, 1, 2].map(|i| c[i] - a[i]);
+                let cross = [
+                    u[1] * v[2] - u[2] * v[1],
+                    u[2] * v[0] - u[0] * v[2],
+                    u[0] * v[1] - u[1] * v[0],
+                ];
+                cross.iter().map(|x| x * x).sum::<f64>().sqrt() / 2.0
+            })
+            .sum()
+    }
 }
 
-/// A part split by color, in the order its colors first appear.
+/// A part as the meshes it is written as: one per color, in the order its
+/// colors first appear, when each color is a solid of its own; else a single
+/// mesh with the other colors painted on its triangles.
 fn meshes(part: &Part, slots: &[[u8; 3]]) -> Result<Vec<Mesh>, WriteError> {
     if part.positions.iter().flatten().any(|v| !v.is_finite()) {
         return Err(WriteError::NotANumber(part.name.clone()));
@@ -120,8 +163,7 @@ fn meshes(part: &Part, slots: &[[u8; 3]]) -> Result<Vec<Mesh>, WriteError> {
     };
     let mut meshes: Vec<Mesh> = Vec::new();
     for (corners, &color) in part.positions.chunks_exact(3).zip(&part.triangle_colors) {
-        // two corners in one place make no surface, and 3MF forbids them
-        if corners[0] == corners[1] || corners[1] == corners[2] || corners[2] == corners[0] {
+        if flat(corners) {
             continue;
         }
         let slot = slot_of(color);
@@ -142,7 +184,57 @@ fn meshes(part: &Part, slots: &[[u8; 3]]) -> Result<Vec<Mesh>, WriteError> {
     if meshes.is_empty() {
         return Err(WriteError::EmptyPart(part.name.clone()));
     }
-    Ok(meshes)
+    if meshes.len() == 1 || meshes.iter().all(Mesh::closed) {
+        return Ok(meshes);
+    }
+    painted(part, &meshes, &slot_of).map(|mesh| vec![mesh])
+}
+
+/// The whole part as one mesh, in the slot that covers the most of its
+/// surface, the first of equals.
+fn painted(
+    part: &Part,
+    colors: &[Mesh],
+    slot_of: &dyn Fn(TriangleColor) -> usize,
+) -> Result<Mesh, WriteError> {
+    let mut main = (colors[0].slot, colors[0].area());
+    for color in &colors[1..] {
+        let area = color.area();
+        if area > main.1 {
+            main = (color.slot, area);
+        }
+    }
+    let mut mesh = Mesh {
+        slot: main.0,
+        ..Mesh::default()
+    };
+    for (corners, &color) in part.positions.chunks_exact(3).zip(&part.triangle_colors) {
+        if flat(corners) {
+            continue;
+        }
+        let slot = slot_of(color);
+        if slot > PAINT_SLOTS {
+            return Err(WriteError::TooManyColors(part.name.clone()));
+        }
+        let triangle = [0, 1, 2].map(|i| mesh.vertex(corners[i]));
+        mesh.triangles.push(triangle);
+        mesh.paint.push(slot);
+    }
+    Ok(mesh)
+}
+
+/// Two corners in one place make no surface, and 3MF forbids them.
+fn flat(corners: &[[f32; 3]]) -> bool {
+    corners[0] == corners[1] || corners[1] == corners[2] || corners[2] == corners[0]
+}
+
+/// How `paint_color` names a slot for a whole triangle.
+fn paint_code(slot: usize) -> String {
+    match slot {
+        1 => "4".into(),
+        2 => "8".into(),
+        more => format!("{:X}C", more - 3),
+    }
 }
 
 /// Which part covers the most bed by its bounding box, the first of equals.
@@ -279,10 +371,7 @@ pub fn write_project(plates: &[Plate], target: &Target) -> Result<Vec<u8>, Write
     // Bambu Studio does not read this JSON when it is one long line.
     let towers: Vec<[f64; 2]> = plates
         .iter()
-        .map(|plate| {
-            let spot = tower_spot(plate, target.bed);
-            [0, 1].map(|axis| target.origin[axis] + spot[axis])
-        })
+        .map(|plate| tower_spot(plate, target))
         .collect();
     let settings = serde_json::to_string_pretty(&project_settings(target, &slots, &towers))?;
 
@@ -312,8 +401,12 @@ fn write_mesh(out: &mut String, id: usize, name: &str, mesh: &Mesh) {
         let _ = writeln!(out, r#"<vertex x="{x}" y="{y}" z="{z}"/>"#);
     }
     *out += "</vertices><triangles>\n";
-    for [a, b, c] in &mesh.triangles {
-        let _ = writeln!(out, r#"<triangle v1="{a}" v2="{b}" v3="{c}"/>"#);
+    for (at, [a, b, c]) in mesh.triangles.iter().enumerate() {
+        let _ = write!(out, r#"<triangle v1="{a}" v2="{b}" v3="{c}""#);
+        if let Some(&slot) = mesh.paint.get(at).filter(|&&slot| slot != mesh.slot) {
+            let _ = write!(out, r#" paint_color="{}""#, paint_code(slot));
+        }
+        *out += "/>\n";
     }
     *out += "</triangles></mesh></object>\n";
 }

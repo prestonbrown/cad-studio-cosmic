@@ -2,10 +2,11 @@
 //! default, since it needs the slicer and takes minutes:
 //! `cargo test -p engine --test slicing_slicer -- --ignored`.
 
-use engine::parsing::Part;
 use engine::parsing::slicer::Plate;
+use engine::parsing::{Part, TriangleColor};
 use engine::slicing::presets::{PresetLibrary, profile_dirs};
 use engine::slicing::write::write_project;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
 
@@ -60,25 +61,30 @@ fn slicer(work: &Path, native: bool) -> Command {
     command
 }
 
-#[test]
-#[ignore = "needs an installed Bambu Studio"]
-fn the_installed_slicer_slices_every_plate() {
+const DARK: TriangleColor = Some([0x20, 0x20, 0x20]);
+const RED: TriangleColor = Some([0xe0, 0x30, 0x30]);
+const BLUE: TriangleColor = Some([0x30, 0x60, 0xe0]);
+
+/// The cube around `x` in one color per face: bottom, front, right, back,
+/// left, top.
+fn faces(x: f32, colors: [TriangleColor; 6]) -> Part {
+    let mut part = cube(x);
+    part.triangle_colors = colors.iter().flat_map(|&color| [color, color]).collect();
+    part
+}
+
+/// Slice `plates` for `printer` and give each plate's G-code.
+fn sliced(printer: &str, plates: &[Plate]) -> Vec<String> {
     let home = std::env::var_os("HOME").expect("HOME");
     let profiles = profile_dirs(Path::new(&home), Path::new("/"));
     let profiles = profiles.first().expect("Bambu Studio is not installed");
     let library = PresetLibrary::open(profiles).unwrap();
-    let printer = library.find_printer("H3C").expect("an H3C preset");
+    let printer = library.find_printer(printer).expect("a preset");
     let target = library.target(printer).unwrap();
-    let plates: Vec<Plate> = [0.0, 40.0]
-        .map(|x| Plate {
-            name: format!("cube at {x}"),
-            parts: vec![cube(x)],
-        })
-        .to_vec();
 
     let work = tempfile::tempdir().unwrap();
     let project = work.path().join("project.3mf");
-    std::fs::write(&project, write_project(&plates, &target).unwrap()).unwrap();
+    std::fs::write(&project, write_project(plates, &target).unwrap()).unwrap();
     let native = !profiles.to_string_lossy().contains("flatpak");
     let output = slicer(work.path(), native)
         .arg("--datadir")
@@ -94,7 +100,74 @@ fn the_installed_slicer_slices_every_plate() {
         output.status,
         String::from_utf8_lossy(&output.stdout)
     );
-    for plate in ["plate_1.gcode", "plate_2.gcode"] {
-        assert!(work.path().join(plate).is_file(), "no {plate}");
+    (1..=plates.len())
+        .map(|number| {
+            std::fs::read_to_string(work.path().join(format!("plate_{number}.gcode")))
+                .unwrap_or_else(|_| panic!("no G-code for plate {number}"))
+        })
+        .collect()
+}
+
+/// The filament slots that lay down the walls, skins and infill of the
+/// objects, so neither the prime tower nor a purge counts.
+fn printing_slots(gcode: &str) -> BTreeSet<u32> {
+    let mut slots = BTreeSet::new();
+    let (mut slot, mut object) = (0, false);
+    for line in gcode.lines() {
+        if let Some(feature) = line.strip_prefix("; FEATURE: ") {
+            object = ["wall", "surface", "infill"]
+                .iter()
+                .any(|kind| feature.contains(kind));
+        } else if let Some(change) = line.strip_prefix("M620 S") {
+            let number: String = change.chars().take_while(char::is_ascii_digit).collect();
+            slot = number.parse().unwrap_or(slot);
+        } else if object && line.starts_with("G1 ") && line.contains(" X") {
+            let extrudes = line
+                .split_once(" E")
+                .is_some_and(|(_, e)| !e.starts_with(['-', '0']) || e.starts_with("0."));
+            if extrudes {
+                slots.insert(slot + 1);
+            }
+        }
     }
+    slots
+}
+
+fn alone(name: &str, parts: Vec<Part>) -> Plate {
+    Plate {
+        name: name.into(),
+        parts,
+    }
+}
+
+#[test]
+#[ignore = "needs an installed Bambu Studio"]
+fn the_installed_slicer_slices_every_plate() {
+    let plates = [0.0, 40.0].map(|x| alone(&format!("cube at {x}"), vec![cube(x)]));
+    sliced("H3C", &plates);
+}
+
+#[test]
+#[ignore = "needs an installed Bambu Studio"]
+fn a_painted_solid_prints_in_both_colors() {
+    let side = faces(0.0, [DARK, DARK, RED, DARK, DARK, DARK]);
+    let top = faces(0.0, [DARK, DARK, DARK, DARK, DARK, RED]);
+    for (name, part) in [("side", side), ("top", top)] {
+        let gcode = sliced("P1S", &[alone(name, vec![part])]);
+        assert_eq!(printing_slots(&gcode[0]), BTreeSet::from([1, 2]), "{name}");
+    }
+    // a third color, whose code is of the longer kind
+    let three = faces(0.0, [DARK, DARK, RED, DARK, BLUE, DARK]);
+    let gcode = sliced("P1S", &[alone("three", vec![three])]);
+    assert_eq!(printing_slots(&gcode[0]), BTreeSet::from([1, 2, 3]));
+}
+
+#[test]
+#[ignore = "needs an installed Bambu Studio"]
+fn three_colors_slice_for_two_nozzles() {
+    let parts = [(-30.0, DARK), (0.0, RED), (30.0, BLUE)]
+        .map(|(x, color)| faces(x, [color; 6]))
+        .to_vec();
+    let gcode = sliced("H2D", &[alone("three", parts)]);
+    assert_eq!(printing_slots(&gcode[0]), BTreeSet::from([1, 2, 3]));
 }
