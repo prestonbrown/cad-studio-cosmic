@@ -70,6 +70,7 @@ pub mod panes;
 pub mod parameters;
 pub mod parameters_view;
 pub mod parts_overlay;
+pub mod plate_choice;
 pub mod permission_queue;
 pub mod recents;
 pub mod schematic;

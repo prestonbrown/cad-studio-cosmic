@@ -59,8 +59,9 @@
 //! ModelViewerState port) drives `viewer::tools::arrangement`, and
 //! [`ViewerPane::apply_arrangement`] pushes the answer as per-part pose
 //! uniforms (explode offsets, hidden visibility) without touching staged
-//! bytes; the agent's `plate.3mf` swaps in a staged plate scene (the bed
-//! outline riding the grid in plate view), the grid itself FREEZES at
+//! bytes; a print plate swaps in a staged plate scene (the bed outline riding
+//! the grid in plate view; which plate, and from which file in `output/`, is
+//! [`crate::plate_choice`]'s, parsed on a named std thread), the grid itself FREEZES at
 //! scene/layout/plate-identity changes (upstream rebuilds on sceneID, never
 //! on explode/hidden), the section plane follows the effective aabb through
 //! the live scene pin, and a layout change re-frames at the current preset
@@ -146,6 +147,7 @@ use crate::motion_controls::view_motion_controls;
 use crate::parameters::ParametersPanel;
 use crate::parameters_view::{self, OverlayContext};
 use crate::parts_overlay;
+use crate::plate_choice::{self, PlateChoice, Plates, Step};
 use crate::settings_store::SettingsStore;
 use crate::ui::{
     self, Backdrop, Symbol, Tone,
@@ -227,6 +229,10 @@ pub enum Message {
     /// window's command table (an app-wide binding, not a
     /// subscription of this pane's).
     ToggleParameters,
+    /// The plate pickers: show this plate.
+    ChoosePlate(PlateChoice),
+    /// A plate file was read (the viewer-plate thread → relay).
+    PlateLoaded(plate_choice::Stamp, Option<Arc<plate_choice::Contents>>),
     /// A measure pick settled (the viewer-pick thread → relay): the
     /// MODEL-space hit, or `None` when the ray missed everything.
     Picked(Option<[f32; 3]>),
@@ -304,6 +310,7 @@ enum PaneEvent {
     Reload(ReloadKind),
     Resized(Size),
     Picked(Option<[f32; 3]>),
+    PlateLoaded(plate_choice::Stamp, Option<Arc<plate_choice::Contents>>),
     MemoryShortage(bool),
 }
 
@@ -314,6 +321,7 @@ fn relay_message(event: PaneEvent) -> Message {
         PaneEvent::Reload(kind) => Message::Reload(kind),
         PaneEvent::Resized(size) => Message::Resized(size),
         PaneEvent::Picked(hit) => Message::Picked(hit),
+        PaneEvent::PlateLoaded(stamp, contents) => Message::PlateLoaded(stamp, contents),
         PaneEvent::MemoryShortage(short) => Message::MemoryShortage(short),
     }
 }
@@ -408,11 +416,16 @@ pub struct ViewerPane {
     /// The cached staged MODEL scene (`model_parts` staged once per reload;
     /// `scene.scene` swaps between it and the plate scene).
     model_scene: Arc<PartScene>,
-    /// The agent's parsed plate parts (empty until a plate.3mf loads).
+    /// The plate files in `output/` and which of their plates is in view.
+    pub plates: Plates,
+    /// The parsed parts of the plate in view (empty until one loads).
     pub plate_parts: Vec<Part>,
-    /// Whether `plate.3mf` parsed into parts (the Plate layout's
-    /// plate-scene gate; the flat fallback draws otherwise).
+    /// Whether that plate has parts (the Plate layout's plate-scene gate;
+    /// the flat fallback draws otherwise).
     pub plate_loaded: bool,
+    /// The bed the plate's slicer project was saved for; it outranks the
+    /// manifest's.
+    plate_bed: Option<[f64; 2]>,
     /// The staged plate scene while it is (or was last) the drawn one —
     /// rebuilt only when its inputs move (plate reload, hidden filter).
     plate_scene_cache: Option<Arc<PartScene>>,
@@ -541,8 +554,10 @@ impl ViewerPane {
             ghost_version: None,
             model_parts: Vec::new(),
             model_scene: empty,
+            plates: Plates::default(),
             plate_parts: Vec::new(),
             plate_loaded: false,
+            plate_bed: None,
             plate_scene_cache: None,
             settings,
             effective_aabb: Box3::ZERO,
@@ -593,7 +608,10 @@ impl ViewerPane {
 
     fn shows_parts_panel(&self) -> bool {
         !self.scene.scene.parts.is_empty()
-            && (self.model_parts.len() > 1 || !self.plate_parts.is_empty())
+            && (self.model_parts.len() > 1
+                || !self.plate_parts.is_empty()
+                // an empty plate must still leave the way to another one
+                || !self.plates.menu().plates.is_empty())
     }
 
     fn shows_section_controls(&self) -> bool {
@@ -659,6 +677,15 @@ impl ViewerPane {
                 self.parameters_visible = !self.parameters_visible;
             }
             Message::Picked(hit) => self.picked(hit),
+            Message::ChoosePlate(choice) => {
+                self.plates.pick(choice);
+                self.show_plate();
+            }
+            Message::PlateLoaded(stamp, contents) => {
+                if self.plates.loaded(stamp, contents) {
+                    self.show_plate();
+                }
+            }
             Message::Key(key, modifiers) => {
                 if let Some(message) = key_message(&key, modifiers) {
                     return self.update(message);
@@ -755,10 +782,14 @@ impl ViewerPane {
     fn reload(&mut self, kind: ReloadKind) {
         match kind {
             // model-shaped outputs rebuild the scene; the manifest
-            // feeds the status bar's warning count and the plate-view
-            // bed. Schematic reloads are the schematic pane's (its own
-            // watcher wiring).
-            ReloadKind::Mesh | ReloadKind::Manifest => self.reload_outputs(),
+            // feeds the status bar's warning count, the plate-view bed and
+            // the plates' titles. Schematic reloads are the schematic
+            // pane's (its own watcher wiring).
+            ReloadKind::Mesh => self.reload_outputs(),
+            ReloadKind::Manifest => {
+                self.reload_outputs();
+                self.reload_plate();
+            }
             ReloadKind::Plate => self.reload_plate(),
             // a CHANGED study keeps playing — upstream has no stop on
             // change, only on disappearance (ModelPane.swift:69-73)
@@ -1067,8 +1098,10 @@ impl ViewerPane {
                 &self.tools,
                 &groups,
                 effective,
-                !self.plate_parts.is_empty(),
+                // the fallback note waits for a plate still being read
+                !self.plate_parts.is_empty() || self.plates.is_loading(),
                 self.comparing || self.tools.animating,
+                self.plates.menu(),
             );
             stack = stack.push(
                 Row::new()
@@ -1184,19 +1217,53 @@ impl ViewerPane {
         self.refresh_warnings();
     }
 
-    /// Parse `output/plate.3mf` (the agent's print plate) and re-arrange: a
-    /// well-formed parse REPLACES the plate outright — empty parts
-    /// included; an empty plate is a plate with nothing on it, so the flat
+    /// The plate files changed: list them again and bring the view up to
+    /// date.
+    fn reload_plate(&mut self) {
+        self.plates.rescan(&self.output_dir);
+        self.show_plate();
+    }
+
+    /// Draw the chosen plate, or start reading its file on the
+    /// `viewer-plate` thread. A well-formed read REPLACES the plate outright —
+    /// empty parts included; an empty plate has nothing on it, so the flat
     /// fallback lays the model out instead. An unreadable or unparseable
     /// file keeps the LAST GOOD plate (the pane's established model law).
-    fn reload_plate(&mut self) {
-        if let Ok(bytes) = std::fs::read(self.output_dir.join(folder::PLATE_3MF)) {
-            if let Ok(parts) = parse_3mf(&bytes) {
+    fn show_plate(&mut self) {
+        match self.plates.next() {
+            Some(Step::Load(stamp, kind)) => {
+                let events = self.events.clone();
+                let request = stamp.clone();
+                let spawned = thread::Builder::new()
+                    .name("viewer-plate".into())
+                    .spawn(move || {
+                        let contents = plate_choice::load(&request, kind);
+                        let _ = events.send(PaneEvent::PlateLoaded(request, contents));
+                    });
+                if spawned.is_err() {
+                    self.plates.loaded(stamp, None);
+                }
+            }
+            Some(Step::Show {
+                parts,
+                bed,
+                changed,
+            }) => {
                 self.plate_loaded = !parts.is_empty();
                 self.plate_parts = parts;
+                self.plate_bed = bed;
                 self.plate_scene_cache = None;
                 self.apply_arrangement();
+                self.refresh_warnings();
+                let layout = self
+                    .tools
+                    .effective_layout(self.model_parts.len(), self.comparing);
+                // another plate frames the camera as a layout change does
+                if changed && layout == PartsLayout::Plate {
+                    self.reframe();
+                }
             }
+            None => {}
         }
     }
 
@@ -1430,7 +1497,10 @@ impl ViewerPane {
             self.grid_aabb = eff;
         }
         self.grid_bed = (layout == PartsLayout::Plate)
-            .then_some(self.manifest.as_ref().and_then(|m| m.bed))
+            .then_some(
+                self.plate_bed
+                    .or_else(|| self.manifest.as_ref().and_then(|m| m.bed)),
+            )
             .flatten();
         self.scene.set_overlay_frame(
             self.scene.scene.model_box_to_scene(self.grid_aabb).pair(),
@@ -1483,6 +1553,11 @@ impl ViewerPane {
         self.tools.set_layout(layout);
         self.persist_setting(|s| s.parts_layout = layout);
         self.apply_arrangement();
+        self.reframe();
+    }
+
+    /// Frame what is drawn now at the current preset.
+    fn reframe(&mut self) {
         self.input.set_framing_reference(self.frame_aabb);
         self.input.preset(self.preset);
         self.sync_pose();
@@ -2186,6 +2261,8 @@ mod tests {
             None,
             SettingsStore::at(root.join("settings.json")),
         );
+        let mut pane = pane;
+        pane.settle_plate();
         (root, pane)
     }
 
@@ -2300,12 +2377,13 @@ mod tests {
                 "golden/plate.3mf",
             ],
         );
-        let pane = ViewerPane::new_with_settings(
+        let mut pane = ViewerPane::new_with_settings(
             &root,
             MeasurementUnit::Millimeters,
             None,
             SettingsStore::at(root.join("settings.json")),
         );
+        pane.settle_plate();
         assert!(
             pane.study.is_some(),
             "animation.json on disk at open is the study"
@@ -2890,6 +2968,7 @@ mod tests {
         )
         .unwrap();
         let _ = pane.update(Message::Reload(ReloadKind::Plate));
+        pane.settle_plate();
         let _ = pane.update(Message::Reload(ReloadKind::Manifest));
         let _ = pane.update(Message::SetLayout(PartsLayout::Plate));
         assert!(pane.plate_loaded);
@@ -2902,6 +2981,130 @@ mod tests {
         assert_eq!(pane.scene.bed, None, "bed only in plate view");
     }
 
+    /// A slicer project whose plate `n` holds one square of side
+    /// `sides[n]`, for a 200 x 100 bed when `bed`.
+    fn slicer_project(sides: &[f32], bed: bool) -> Vec<u8> {
+        let meta = |k: &str, v: usize| format!(r#"<metadata key="{k}" value="{v}"/>"#);
+        let (mut objects, mut items, mut plates) = (String::new(), String::new(), String::new());
+        for (index, side) in sides.iter().enumerate() {
+            let id = index + 1;
+            objects.push_str(&format!(
+                r#"<object id="{id}"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="{side}" y="0" z="0"/><vertex x="0" y="{side}" z="5"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object>"#
+            ));
+            items.push_str(&format!(r#"<item objectid="{id}"/>"#));
+            plates.push_str(&format!(
+                "<plate>{}<model_instance>{}{}</model_instance></plate>",
+                meta("plater_id", id),
+                meta("object_id", id),
+                meta("instance_id", 0),
+            ));
+        }
+        let settings = if bed {
+            r#"{"printable_area": ["0x0", "200x0", "200x100", "0x100"]}"#
+        } else {
+            "{}"
+        };
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, text) in [
+            (
+                "3D/3dmodel.model",
+                format!("<model><resources>{objects}</resources><build>{items}</build></model>"),
+            ),
+            (
+                "Metadata/model_settings.config",
+                format!("<config>{plates}</config>"),
+            ),
+            ("Metadata/project_settings.config", settings.to_string()),
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            std::io::Write::write_all(&mut zip, text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    /// The width of the plate in view.
+    fn plate_width(pane: &ViewerPane) -> f32 {
+        let bounds = pane.plate_parts[0].aabb().unwrap();
+        bounds.max[0] - bounds.min[0]
+    }
+
+    fn reload_plates(pane: &mut ViewerPane) {
+        let _ = pane.update(Message::Reload(ReloadKind::Plate));
+        pane.settle_plate();
+    }
+
+    #[test]
+    fn choosing_a_plate_draws_it_reframes_and_survives_a_reload() {
+        let (root, mut pane) = pane("choose", &[], &["golden/model.3mf", "golden/plate.3mf"]);
+        let _ = pane.update(Message::SetLayout(PartsLayout::Plate));
+        let project = root.join("output/print.3mf");
+        std::fs::write(&project, slicer_project(&[20.0, 150.0], true)).unwrap();
+        reload_plates(&mut pane);
+        assert_eq!(plate_width(&pane), 20.0, "a project outranks plate.3mf");
+
+        let small = pane.input.orbit.distance;
+        let second = pane.plates.menu().plates[1].1.clone();
+        let _ = pane.update(Message::ChoosePlate(second.clone()));
+        pane.settle_plate();
+        assert_eq!(plate_width(&pane), 150.0);
+        let drawn = pane.scene.scene.aabb();
+        assert_eq!(drawn.max[0] - drawn.min[0], 150.0, "the drawn scene follows");
+        assert!(pane.input.orbit.distance > small, "the camera re-framed");
+
+        std::fs::write(&project, slicer_project(&[20.0, 90.0], true)).unwrap();
+        // two writes can share a coarse file time
+        std::fs::File::options()
+            .write(true)
+            .open(&project)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + Duration::from_secs(5))
+            .unwrap();
+        let framed = pane.input.orbit.distance;
+        reload_plates(&mut pane);
+        assert_eq!(pane.plates.chosen(), Some(second));
+        assert_eq!(plate_width(&pane), 90.0);
+        assert_eq!(
+            pane.input.orbit.distance, framed,
+            "new content of the same plate leaves the camera alone"
+        );
+    }
+
+    #[test]
+    fn an_unreadable_plate_file_keeps_the_last_good_plate() {
+        let (root, mut pane) = pane("plate-broken", &[], &["golden/model.3mf"]);
+        let project = root.join("output/print.3mf");
+        std::fs::write(&project, slicer_project(&[20.0], true)).unwrap();
+        reload_plates(&mut pane);
+        std::fs::write(&project, b"half written").unwrap();
+        reload_plates(&mut pane);
+        assert_eq!(plate_width(&pane), 20.0);
+    }
+
+    #[test]
+    fn the_bed_is_the_slicer_projects_own_else_the_manifests() {
+        let (root, mut pane) = pane("plate-bed", &[], &["golden/model.3mf"]);
+        std::fs::write(
+            root.join("output/manifest.json"),
+            manifest_with_bed(220.0, 220.0),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("output/a.3mf"),
+            slicer_project(&[20.0], true),
+        )
+        .unwrap();
+        std::fs::write(root.join("output/b.3mf"), slicer_project(&[30.0], false)).unwrap();
+        let _ = pane.update(Message::Reload(ReloadKind::Manifest));
+        let _ = pane.update(Message::SetLayout(PartsLayout::Plate));
+        pane.settle_plate();
+        assert_eq!(pane.scene.bed, Some([200.0, 100.0]));
+        let other = pane.plates.menu().files[1].1.clone();
+        let _ = pane.update(Message::ChoosePlate(other));
+        pane.settle_plate();
+        assert_eq!(pane.scene.bed, Some([220.0, 220.0]));
+    }
+
     #[test]
     fn all_hidden_in_plate_view_falls_back_to_the_assembled_model() {
         // ModelPane.swift:78-80: an arrangement whose visible set is empty
@@ -2911,6 +3114,7 @@ mod tests {
         let (root, mut pane) = pane("plate-hide-all", &[], &["golden/model.3mf"]);
         std::fs::copy(fixture("golden/plate.3mf"), root.join("output/plate.3mf")).unwrap();
         let _ = pane.update(Message::Reload(ReloadKind::Plate));
+        pane.settle_plate();
         let _ = pane.update(Message::SetLayout(PartsLayout::Plate));
         assert!(
             !Arc::ptr_eq(&pane.scene.scene, &pane.model_scene),
@@ -3186,6 +3390,11 @@ mod tests {
     // ── the measure click flow ────────────────────────────────────────────
 
     impl ViewerPane {
+        /// Deliver relay events until no plate file is being read.
+        fn settle_plate(&mut self) {
+            self.pump_pending_pick(Duration::from_secs(10), |pane| !pane.plates.is_loading());
+        }
+
         /// Drain the pane's relay until `done` holds or `timeout` elapses,
         /// translating each event exactly as `relay_stream` does — tests
         /// never start the subscription, so the receiver still sits in the

@@ -70,5 +70,29 @@
       "de": "Nicht genug Grafikspeicher, um alles anzuzeigen. Es kann helfen, andere Programme zu schließen, die die Grafikkarte nutzen.",
       "fr": "Mémoire graphique insuffisante pour tout afficher. Fermer d’autres programmes qui utilisent la carte graphique peut aider."
     }
+  },
+  "plate-number": {
+    "localizations": {
+      "en": "Plate %d",
+      "it": "Piatto %d",
+      "de": "Platte %d",
+      "fr": "Plateau %d"
+    }
+  },
+  "slicer-setting": {
+    "localizations": {
+      "en": "Slicer",
+      "it": "Slicer",
+      "de": "Slicer",
+      "fr": "Slicer"
+    }
+  },
+  "slicer-system-default": {
+    "localizations": {
+      "en": "System default",
+      "it": "Predefinito di sistema",
+      "de": "Systemstandard",
+      "fr": "Application par défaut du système"
+    }
   }
 }

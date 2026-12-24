@@ -424,3 +424,9 @@ acp-permission-more =
 python-not-found = Ni uv ni Python 3.10–3.13 n’ont été trouvés. Installez uv, ou Python 3.12 avec le module venv, et réessayez.
 # Port addition (no upstream key).
 memoria-grafica-insufficiente = Mémoire graphique insuffisante pour tout afficher. Fermer d’autres programmes qui utilisent la carte graphique peut aider.
+# Port addition (no upstream key).
+plate-number = Plateau {$number}
+# Port addition (no upstream key).
+slicer-setting = Slicer
+# Port addition (no upstream key).
+slicer-system-default = Application par défaut du système

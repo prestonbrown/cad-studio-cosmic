@@ -22,7 +22,9 @@ use viewer::tools::arrangement::PartGroup;
 use viewer::tools::section;
 
 use crate::fl;
+use crate::plate_choice::{PlateChoice, PlateMenu};
 use crate::typography;
+use crate::ui::picker;
 use crate::ui::segmented::{Look, Size, segmented};
 use crate::ui::slider::{small_slider, with_rail_ends};
 use crate::ui::surface::{self, Corner, Shadow};
@@ -49,8 +51,9 @@ const BACKDROP: Backdrop = Backdrop::Material;
 
 // ─── parts panel (PartsOverlay.swift:12-51) ────────────────────────────────
 
-/// The whole parts overlay: header, layout picker, explode slider, the
-/// scrollable group list, and the plate note — the last three gated on
+/// The whole parts overlay: header, layout picker, plate pickers, explode
+/// slider, the scrollable group list, and the plate note — the last three
+/// gated on
 /// the EFFECTIVE layout (upstream reads `viewer.effectiveLayout`, which
 /// the pane passes as `effective`), while the picker's SELECTION reads
 /// the raw `tools.layout`. `plate_ready` is "the agent produced plate
@@ -61,6 +64,7 @@ pub fn view_parts_panel(
     effective: PartsLayout,
     plate_ready: bool,
     comparing: bool,
+    plates: PlateMenu,
 ) -> Element<'static, Message> {
     // The picker offers Exploded only with more than one PART
     // (PartsOverlay.swift:53-55) — the sum of group members, since groups
@@ -69,6 +73,16 @@ pub fn view_parts_panel(
     let mut panel = Column::new().spacing(8).push(header(tools, groups));
     if !tools.collapsed {
         panel = panel.push(layout_picker(tools, parts_count, comparing));
+        // on the SELECTED layout, so that they stand disabled with the
+        // layout picker rather than vanish
+        if tools.layout == PartsLayout::Plate {
+            if !plates.plates.is_empty() {
+                panel = panel.push(plate_picker(plates.plates, plates.plate, comparing));
+            }
+            if !plates.files.is_empty() {
+                panel = panel.push(plate_picker(plates.files, plates.file, comparing));
+            }
+        }
         if effective == PartsLayout::Exploded {
             panel = panel.push(explode_row(tools));
         }
@@ -152,6 +166,27 @@ fn layout_picker(
         cosmic::widget::tooltip::Position::Bottom,
     )
     .into()
+}
+
+/// One plate or plate-file picker, on the card's full width.
+fn plate_picker(
+    rows: Vec<(String, PlateChoice)>,
+    selected: Option<usize>,
+    disabled: bool,
+) -> Element<'static, Message> {
+    let (labels, choices): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+    let control = if disabled {
+        let value = selected.and_then(|index| labels.get(index).cloned());
+        picker::disabled(value.unwrap_or_default())
+    } else {
+        picker::picker(labels, selected, move |index| {
+            Message::ChoosePlate(choices[index].clone())
+        })
+    };
+    container(control)
+        .width(Length::Fill)
+        .height(Length::Fixed(ROW_HEIGHT))
+        .into()
 }
 
 fn layout_label(layout: PartsLayout) -> String {
