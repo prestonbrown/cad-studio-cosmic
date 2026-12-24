@@ -47,9 +47,11 @@ pub struct SlicerProject {
 pub fn plate_center(index: usize, count: usize, bed: [f64; 2]) -> [f64; 2] {
     let columns = (count as f64).sqrt().ceil().max(1.0) as usize;
     let (column, row) = ((index % columns) as f64, (index / columns) as f64);
+    // the slicers space plates by the bed's size in whole mm
+    let [width, depth] = bed.map(f64::trunc);
     [
-        bed[0] * (0.5 + PLATE_PITCH * column),
-        bed[1] * (0.5 - PLATE_PITCH * row),
+        width * (0.5 + PLATE_PITCH * column) + (bed[0] - width) / 2.0,
+        depth * (0.5 - PLATE_PITCH * row) + (bed[1] - depth) / 2.0,
     ]
 }
 

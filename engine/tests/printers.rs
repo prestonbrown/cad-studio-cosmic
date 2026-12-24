@@ -2,7 +2,9 @@
 
 use engine::parsing::slicer::{Plate, parse_slicer_project};
 use engine::parsing::{Part, TriangleColor};
-use engine::printers::{Places, Printer, PrinterSource, Slicer, installed, target};
+use engine::printers::{
+    Places, Printer, PrinterSource, Slicer, Unreadable, find, installed, target,
+};
 use engine::slicing::presets::{PresetError, PresetLibrary, Target, VendorDir};
 use engine::slicing::write::write_project;
 use serde_json::{Value, json};
@@ -563,4 +565,101 @@ fn a_printer_is_found_in_the_copy_of_a_system_wide_install() {
         preset: "One 0.4 nozzle".into(),
     };
     assert_eq!(target(&source, &places).unwrap().bed, [200.0, 180.0]);
+}
+
+#[test]
+fn of_two_settings_folders_the_one_written_last_is_read() {
+    let home = orca();
+    let flatpak = home.0.path().join(".var/app/x.Orca/config/OrcaSlicer");
+    let other = flatpak.join("system/Acme/machine/Flat.json");
+    home.write(&flatpak.join("system/Acme.json"), "{}");
+    home.write(
+        &other,
+        &json!({"type": "machine", "instantiation": "true", "name": "Flat printer",
+                "printer_model": "Flat", "nozzle_diameter": ["0.4"],
+                "printable_area": ["0x0", "100x100"]})
+        .to_string(),
+    );
+    let conf = flatpak.join("OrcaSlicer.conf");
+    home.write(
+        &conf,
+        &json!({"models": [{"vendor": "Acme", "model": "Flat", "nozzle_diameter": "0.4"}]})
+            .to_string(),
+    );
+    let written = |path: &Path, seconds: u64| {
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(at).unwrap();
+    };
+    let native = home.config("OrcaSlicer").join("OrcaSlicer.conf");
+    written(&native, 2_000);
+    written(&conf, 1_000);
+    assert_eq!(installed(&home.places()).len(), 4);
+    written(&conf, 3_000);
+    assert_eq!(names(&installed(&home.places())), ["Flat printer"]);
+}
+
+#[test]
+fn a_look_for_printers_says_which_vendors_could_not_be_read() {
+    let home = orca();
+    assert_eq!(find(&home.places()).unreadable, []);
+    home.write(&home.config("OrcaSlicer").join("system/Later.opc"), "new");
+    home.conf(
+        "OrcaSlicer",
+        json!({"models": [{"vendor": "Later", "model": "Later One", "nozzle_diameter": "0.4"}]}),
+    );
+    let found = find(&home.places());
+    assert_eq!(found.printers, []);
+    assert_eq!(
+        found.unreadable,
+        [Unreadable {
+            slicer: Slicer::OrcaSlicer,
+            vendor: "Later".into(),
+        }]
+    );
+    assert!(matches!(
+        target(
+            &source(Slicer::OrcaSlicer, "Later One 0.4 nozzle"),
+            &home.places()
+        ),
+        Err(PresetError::Unreadable { .. })
+    ));
+}
+
+/// Each slot takes its own run of a filament's values, one per extruder
+/// variant, only where the project names the printer's variants.
+#[test]
+fn an_orca_project_names_the_printers_extruder_variants() {
+    let home = orca();
+    let variants = |home: &Home| {
+        let target = target(
+            &source(Slicer::OrcaSlicer, "Acme Ant 0.4 nozzle"),
+            &home.places(),
+        )
+        .unwrap();
+        let project = write_project(&[triangle()], &target).unwrap();
+        let settings: Value =
+            serde_json::from_str(&entry(&project, "Metadata/project_settings.config")).unwrap();
+        settings["extruder_variant_list"].clone()
+    };
+    home.printer(
+        "OrcaSlicer",
+        "Acme",
+        "Acme Ant",
+        "0.4",
+        json!({"nozzle_diameter": ["0.4", "0.4"]}),
+    );
+    assert_eq!(
+        variants(&home),
+        json!(["Direct Drive Standard", "Direct Drive Standard"])
+    );
+    let named = json!(["Bowden Standard,Bowden High Flow"]);
+    home.printer(
+        "OrcaSlicer",
+        "Acme",
+        "Acme Ant",
+        "0.4",
+        json!({"extruder_variant_list": named}),
+    );
+    assert_eq!(variants(&home), named);
 }

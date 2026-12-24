@@ -1,6 +1,9 @@
 //! Installed slicer presets, over small preset trees built here.
 
-use engine::slicing::presets::{PresetError, PresetLibrary, copy_profiles, profile_dirs};
+use engine::printers::Slicer;
+use engine::slicing::presets::{
+    PresetError, PresetLibrary, VendorDir, copy_profiles, profile_dirs,
+};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -96,17 +99,24 @@ fn a_template_used_twice_is_not_a_cycle() {
 }
 
 #[test]
-fn a_missing_parent_or_template_is_an_error() {
+fn a_missing_parent_is_an_error_and_a_missing_template_is_skipped() {
     let (_dir, library) = library(|at| {
         put(at, "process", json!({"name": "orphan", "inherits": "gone"}));
-        put(at, "process", json!({"name": "short", "include": ["lost"]}));
+        put(at, "process", json!({"name": "t", "kept": "v"}));
+        put(
+            at,
+            "process",
+            json!({"name": "short", "include": ["lost", "t"], "own": "o"}),
+        );
     });
-    for (preset, wanted) in [("orphan", "gone"), ("short", "lost")] {
-        match library.process(preset) {
-            Err(PresetError::Missing { name, .. }) => assert_eq!(name, wanted),
-            other => panic!("{preset}: {other:?}"),
-        }
+    match library.process("orphan") {
+        Err(PresetError::Missing { name, .. }) => assert_eq!(name, "gone"),
+        other => panic!("{other:?}"),
     }
+    assert_eq!(
+        Value::Object(library.process("short").unwrap().settings),
+        json!({"kept": "v", "own": "o"})
+    );
 }
 
 #[test]
@@ -382,4 +392,121 @@ fn a_printer_of_two_nozzles_reaches_what_both_do() {
     let target = library.target("Two 0.4 nozzle").unwrap();
     assert_eq!(target.bed, [350.0, 320.0]);
     assert_eq!(target.reach, [[25.0, 0.0], [325.0, 320.0]]);
+}
+
+/// Presets of vendors under one folder, each vendor with its index.
+fn vendors(presets: &[(&str, &str, Value)]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for (vendor, kind, preset) in presets {
+        let folder = dir.path().join(vendor).join(kind);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(dir.path().join(format!("{vendor}.json")), "{}").unwrap();
+        let name = preset["name"].as_str().unwrap();
+        std::fs::write(folder.join(format!("{name}.json")), preset.to_string()).unwrap();
+    }
+    dir
+}
+
+fn load(dir: &Path, only: Option<&[String]>, user: Option<&Path>) -> PresetLibrary {
+    PresetLibrary::load(Slicer::OrcaSlicer, &[VendorDir { dir, only }], user)
+}
+
+fn machine(name: &str) -> Value {
+    json!({"type": "machine", "instantiation": "true", "name": name,
+           "printable_area": ["0x0", "100x0", "100x100", "0x100"],
+           "default_print_profile": "Fine", "default_filament_profile": ["PLA"]})
+}
+
+#[test]
+fn a_printers_own_vendor_is_looked_in_before_another_of_the_same_names() {
+    let mut presets = Vec::new();
+    for (vendor, layer) in [("Acme", "0.1"), ("Zed", "0.3")] {
+        presets.extend([
+            (vendor, "machine", machine(&format!("{vendor} printer"))),
+            (
+                vendor,
+                "process",
+                json!({"name": "Fine", "instantiation": "true", "layer_height": layer}),
+            ),
+            (vendor, "filament", json!({"name": "PLA"})),
+        ]);
+    }
+    let dir = vendors(&presets);
+    let library = load(dir.path(), None, None);
+    for (printer, layer) in [("Acme printer", "0.1"), ("Zed printer", "0.3")] {
+        let target = library.target(printer).unwrap();
+        assert_eq!(target.process.settings["layer_height"], layer, "{printer}");
+    }
+}
+
+#[test]
+fn a_preset_is_found_by_the_name_it_had() {
+    let dir = vendors(&[
+        ("Acme", "machine", machine("Acme printer")),
+        (
+            "Acme",
+            "process",
+            json!({"name": "Finer", "renamed_from": "Old;Fine", "instantiation": "true"}),
+        ),
+        ("Acme", "filament", json!({"name": "PLA"})),
+    ]);
+    let target = load(dir.path(), None, None).target("Acme printer").unwrap();
+    assert_eq!(target.process.name, "Fine");
+    assert_eq!(target.process.settings.get("renamed_from"), None);
+}
+
+#[test]
+fn a_nil_in_a_users_list_is_the_parents_value() {
+    let dir = vendors(&[(
+        "Acme",
+        "filament",
+        json!({"name": "PLA", "fan": ["1", "2"]}),
+    )]);
+    let user = tempfile::tempdir().unwrap();
+    std::fs::create_dir(user.path().join("filament")).unwrap();
+    std::fs::write(
+        user.path().join("filament/mine.json"),
+        json!({"name": "Mine", "inherits": "PLA", "fan": ["nil", "5"]}).to_string(),
+    )
+    .unwrap();
+    let library = load(dir.path(), None, Some(user.path()));
+    assert_eq!(
+        library.filament("Mine").unwrap().settings["fan"],
+        json!(["1", "5"])
+    );
+}
+
+#[test]
+fn the_filament_library_is_read_whichever_vendors_are_wanted() {
+    let dir = vendors(&[
+        ("Acme", "machine", machine("Acme printer")),
+        ("OrcaFilamentLibrary", "filament", json!({"name": "Shared"})),
+        ("Other", "filament", json!({"name": "Theirs"})),
+    ]);
+    let wanted = ["Acme".to_string()];
+    let library = load(dir.path(), Some(&wanted), None);
+    assert!(library.filament("Shared").is_ok());
+    assert!(library.filament("Theirs").is_err());
+}
+
+#[test]
+fn a_vendor_that_cannot_be_read_is_told_from_one_that_is_not_there() {
+    let dir = vendors(&[("Acme", "machine", machine("Acme printer"))]);
+    let missing = |library: &PresetLibrary| library.target("Gone printer").unwrap_err();
+    let library = load(dir.path(), None, None);
+    assert_eq!(library.unreadable().count(), 0);
+    assert!(matches!(missing(&library), PresetError::Missing { .. }));
+
+    // a packed file of a format from the future, with no JSON beside it, and
+    // one beside JSON that reads
+    for vendor in ["Later", "Acme"] {
+        std::fs::write(dir.path().join(format!("{vendor}.opc")), "ORCZ new").unwrap();
+    }
+    std::fs::write(dir.path().join("Cut.json"), "{").unwrap();
+    let library = load(dir.path(), None, None);
+    assert_eq!(library.unreadable().collect::<Vec<_>>(), ["Cut", "Later"]);
+    match missing(&library) {
+        PresetError::Unreadable { vendors } => assert_eq!(vendors, ["Cut", "Later"]),
+        other => panic!("{other:?}"),
+    }
 }

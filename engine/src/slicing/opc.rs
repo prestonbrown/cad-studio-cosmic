@@ -20,6 +20,9 @@ pub(super) const MAX_BYTES: u64 = 64 << 20;
 /// The longest option or enum name. Names are copied once per use, so an
 /// unbounded one would let a small file claim a great deal of memory.
 const MAX_NAME: usize = 256;
+/// The most that is copied out of the dictionary, whatever the file's size:
+/// a preset names an option or a value in two bytes.
+const MAX_EXPANSION: usize = 128 << 20;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum OpcError {
@@ -47,6 +50,8 @@ pub struct Packed {
 
 struct Reader<'a> {
     left: &'a [u8],
+    /// The bytes of names that may still be copied from the dictionary.
+    allowance: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -87,6 +92,15 @@ impl<'a> Reader<'a> {
 
     fn f64(&mut self) -> Result<f64, OpcError> {
         Ok(f64::from_le_bytes(self.array()?))
+    }
+
+    /// Take a copy of a name of the dictionary out of the allowance.
+    fn copy(&mut self, name: &str) -> Result<String, OpcError> {
+        self.allowance = self
+            .allowance
+            .checked_sub(name.len())
+            .ok_or(OpcError::Malformed("the dictionary expands too far"))?;
+        Ok(name.to_string())
     }
 
     /// A count of elements of at least `size` bytes each, no more than the
@@ -303,11 +317,11 @@ impl Dictionary {
         (0..count)
             .map(|_| match reader.u16()? {
                 0 => Ok(int(reader.i32()?)),
-                at => self
-                    .enums
-                    .get(usize::from(at))
-                    .cloned()
-                    .ok_or(OpcError::Malformed("an enum value not in the dictionary")),
+                at => reader.copy(
+                    self.enums
+                        .get(usize::from(at))
+                        .ok_or(OpcError::Malformed("an enum value not in the dictionary"))?,
+                ),
             })
             .collect()
     }
@@ -322,7 +336,7 @@ impl Dictionary {
                 return Err(OpcError::Malformed("an option not in the dictionary"));
             };
             let value = self.value(reader, of)?;
-            config.insert(key.clone(), value);
+            config.insert(reader.copy(key)?, value);
         }
         Ok(config)
     }
@@ -419,7 +433,10 @@ fn stamps(reader: &mut Reader) -> Result<(String, String), OpcError> {
 
 /// The presets packed in `file`.
 pub fn decode(file: &[u8]) -> Result<Packed, OpcError> {
-    let mut header = Reader { left: file };
+    let mut header = Reader {
+        left: file,
+        allowance: 0,
+    };
     if header.u32().map_err(|_| OpcError::NotPacked)? != MAGIC {
         return Err(OpcError::NotPacked);
     }
@@ -434,7 +451,10 @@ pub fn decode(file: &[u8]) -> Result<Packed, OpcError> {
         return Err(OpcError::Damaged);
     }
 
-    let mut reader = Reader { left: body };
+    let mut reader = Reader {
+        left: body,
+        allowance: body.len().saturating_mul(8).min(MAX_EXPANSION),
+    };
     let (vendor, version) = stamps(&mut reader)?;
     let dictionary = Dictionary::read(&mut reader)?;
     let models = models(&mut reader)?;
@@ -506,7 +526,7 @@ pub(super) mod tests {
     }
 
     /// Every type of option there is, by the key that names it here.
-    const OPTIONS: [(&str, u16); 20] = [
+    const OPTIONS: [(&str, u16); 21] = [
         ("float", 1),
         ("int", 2),
         ("string", 3),
@@ -527,6 +547,7 @@ pub(super) mod tests {
         ("points_groups", 0x400a),
         ("ints_groups", 0x400b),
         ("unknown", 99),
+        ("print_host", 3),
     ];
 
     /// A file with one vendor, one model and one preset of each kind, the
@@ -579,6 +600,11 @@ pub(super) mod tests {
 
     fn at(key: &str) -> u16 {
         OPTIONS.iter().position(|(k, _)| *k == key).unwrap() as u16
+    }
+
+    /// A printer preset's options: one string.
+    pub(crate) fn one_string(key: &str, value: &str) -> Bytes {
+        Bytes::default().u32(1).u16(at(key)).string(value)
     }
 
     pub(crate) fn options() -> Bytes {
@@ -648,6 +674,45 @@ pub(super) mod tests {
             Value::Object(packed.machines[1].clone()),
             json!({"type": "machine_model", "name": "Acme One", "model_id": "M1",
                    "default_materials": "PLA A;PLA B"})
+        );
+    }
+
+    /// A name a preset holds costs two bytes in the file and its length out
+    /// of it.
+    #[test]
+    fn a_dictionary_that_expands_too_far_is_an_error() {
+        let long = "n".repeat(MAX_NAME);
+        let times = 10_000;
+        let mut body = Bytes::default()
+            .u32(VERSION)
+            .string("Acme")
+            .string("1.0")
+            .strings(&["bed"])
+            .u64(1)
+            .u16(kind::VECTOR + kind::ENUM)
+            .strings(&["", &long])
+            .u64(0)
+            .u32(0)
+            .u32(0)
+            .u32(1)
+            .string("p")
+            .string("sub")
+            .u32(1)
+            .u16(0)
+            .u32(times);
+        for _ in 0..times {
+            body = body.u16(1);
+        }
+        body = body.string("").strings(&[]).string("");
+        body = body
+            .string("true")
+            .string("")
+            .string("")
+            .strings(&[])
+            .u64(0);
+        assert_eq!(
+            decode(&body.file()),
+            Err(OpcError::Malformed("the dictionary expands too far"))
         );
     }
 
