@@ -93,11 +93,11 @@ pub fn view_parts_panel<'a>(
         // layout picker rather than vanish
         if tools.layout == PartsLayout::Plate {
             if !plates.plates.is_empty() {
-                let picker = plate_picker(plates.plates, plates.plate, comparing, plates.closes);
+                let picker = plate_picker(plates.plates, plates.plate, comparing, plates.menu);
                 panel = panel.push(picker);
             }
             if !plates.files.is_empty() {
-                let picker = plate_picker(plates.files, plates.file, comparing, plates.closes);
+                let picker = plate_picker(plates.files, plates.file, comparing, plates.menu);
                 panel = panel.push(picker);
             }
         }
@@ -209,7 +209,7 @@ fn plate_picker(
     rows: Vec<(String, PlateChoice)>,
     selected: Option<usize>,
     disabled: bool,
-    closes: u32,
+    menu: picker::Menu,
 ) -> Element<'static, Message> {
     let (labels, choices): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
     let control = if disabled {
@@ -220,17 +220,10 @@ fn plate_picker(
             labels,
             selected,
             move |index| Message::ChoosePlate(choices[index].clone()),
-            Some(Message::PlateMenu(true)),
-            Some(Message::PlateMenu(false)),
+            menu,
+            Message::PlateMenu,
+            None,
         )
-    };
-    // the menu's open state lives in its widget: moving the picker to the
-    // other place in the row gives it a new one, and so closes it
-    let gap = cosmic::widget::Space::new();
-    let control = if closes.is_multiple_of(2) {
-        Row::new().push(control).push(gap)
-    } else {
-        Row::new().push(gap).push(control)
     };
     // the picker is as wide as its widest row; it hugs the card's trailing
     // edge as a form row's does
@@ -696,8 +689,8 @@ mod tests {
         let mut tree = Tree::empty();
         // draw the picker after `closes` closes, press it or not, and say
         // whether its menu is up
-        let mut drawn = |closes: u32, press: bool| {
-            let mut view = plate_picker(rows(), Some(0), false, closes);
+        let mut drawn = |menu: picker::Menu, press: bool| {
+            let mut view = plate_picker(rows(), Some(0), false, menu);
             view.as_widget_mut().diff(&mut tree);
             let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
             let layout = Layout::new(&node);
@@ -719,11 +712,17 @@ mod tests {
                 .overlay(&mut tree, layout, &renderer, &bounds, Vector::ZERO)
                 .is_some()
         };
-        assert!(drawn(0, true), "the press opens the menu");
-        assert!(drawn(0, false), "and it stays open");
-        assert!(!drawn(1, false));
-        assert!(drawn(1, true));
-        assert!(!drawn(2, false));
+        let mut menu = picker::Menu::default();
+        assert!(drawn(menu, true), "the press opens the menu");
+        menu.toggled(true);
+        assert!(drawn(menu, false), "and it stays open");
+        assert!(menu.close());
+        assert!(!drawn(menu, false));
+        assert!(drawn(menu, true));
+        menu.toggled(true);
+        assert!(menu.close());
+        assert!(!drawn(menu, false));
+        assert!(!menu.close(), "nothing left to close");
     }
 
     #[test]

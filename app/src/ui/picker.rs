@@ -15,11 +15,14 @@
 //! shows the value and the chevron box.
 
 use cosmic::Element;
+use cosmic::iced::widget::Stack;
 use cosmic::iced::widget::pick_list::{Handle, PickList};
 use cosmic::iced::widget::text::Wrapping;
 use cosmic::iced::{Alignment, Length};
-use cosmic::widget::{Row, container, text};
+use cosmic::widget::tooltip::Position;
+use cosmic::widget::{Row, Space, container, text};
 
+use super::button;
 use super::icon::{self, Symbol};
 use super::surface::{self, Corner};
 use super::tone::{Backdrop, Tone};
@@ -42,18 +45,86 @@ pub fn picker<'a, M: Clone + 'a>(
     selected: Option<usize>,
     on_select: impl Fn(usize) -> M + 'a,
 ) -> Element<'a, M> {
-    tracked(options, selected, on_select, None, None)
+    list(options, selected, on_select, None, None).into()
 }
 
-/// [`picker`], sending `opened` when its menu opens and `closed` when it is
-/// closed without a choice.
+/// Whether a picker's menu is up, as its host knows it. The widget keeps the
+/// open state to itself and has no way to be told to close, and the window
+/// gets Escape whether or not a menu is open: a host that wants Escape to
+/// close the menu keeps one of these and draws the picker with [`tracked`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Menu {
+    open: bool,
+    /// How often it was closed from outside; a change gives the picker a new
+    /// widget, which starts closed.
+    closes: u32,
+}
+
+impl Menu {
+    pub fn is_open(self) -> bool {
+        self.open
+    }
+
+    /// The menu opened or closed by itself, a choice included.
+    pub fn toggled(&mut self, open: bool) {
+        self.open = open;
+    }
+
+    /// Close an open menu; `false` when none is.
+    pub fn close(&mut self) -> bool {
+        let open = std::mem::take(&mut self.open);
+        if open {
+            self.closes += 1;
+        }
+        open
+    }
+
+    /// A menu whose picker is no longer drawn went with it.
+    pub fn keep(&mut self, drawn: bool) {
+        self.open &= drawn;
+    }
+}
+
+/// A [`picker`] whose host follows its menu: `toggled` is sent as it opens
+/// and as it is closed without a choice, and `menu.close()` closes it. `help`
+/// is its tooltip, kept off while the menu is up.
 pub fn tracked<'a, M: Clone + 'a>(
+    options: Vec<String>,
+    selected: Option<usize>,
+    on_select: impl Fn(usize) -> M + 'a,
+    menu: Menu,
+    toggled: impl Fn(bool) -> M,
+    help: Option<String>,
+) -> Element<'a, M> {
+    let opened = Some(toggled(true));
+    let mut control = list(options, selected, on_select, opened, Some(toggled(false)));
+    if let Some(help) = help {
+        // a layer of its own: taking the tooltip away leaves the list's
+        // widget, and with it the open menu, as it is
+        let area = Space::new().width(Length::Fill).height(Length::Fill);
+        control = control.push(if menu.open {
+            area.into()
+        } else {
+            button::with_help(area, help, Position::Bottom)
+        });
+    }
+    // the menu's open state lives in the list's widget: moving the picker to
+    // the other place in the row gives it a new one, and so closes it
+    let gap = Space::new();
+    if menu.closes.is_multiple_of(2) {
+        Row::new().push(control).push(gap).into()
+    } else {
+        Row::new().push(gap).push(control).into()
+    }
+}
+
+fn list<'a, M: Clone + 'a>(
     options: Vec<String>,
     selected: Option<usize>,
     on_select: impl Fn(usize) -> M + 'a,
     opened: Option<M>,
     closed: Option<M>,
-) -> Element<'a, M> {
+) -> Stack<'a, M, cosmic::Theme> {
     let value = selected
         .and_then(|index| options.get(index))
         .cloned()
@@ -87,7 +158,6 @@ pub fn tracked<'a, M: Clone + 'a>(
             .align_x(Alignment::End)
             .align_y(Alignment::Center),
     ]
-    .into()
 }
 
 /// A picker that cannot be opened: its value in the disabled ink.

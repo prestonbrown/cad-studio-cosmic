@@ -755,7 +755,9 @@ impl CadStudio {
         &mut self,
         msg: welcome::new_project::Message,
     ) -> Task<Action<Message>> {
-        let choosing = (self.welcome.creating.as_ref()).is_some_and(|s| s.printer.is_open());
+        let printer = self.welcome.creating.as_ref().map(|sheet| &sheet.printer);
+        let choosing = printer.is_some_and(|printer| printer.is_open());
+        let escapable = printer.is_some_and(|printer| printer.takes_escape());
         match msg {
             welcome::new_project::Message::Printer(_) => {
                 let Outcome::List(number) = self.welcome.update_sheet(&msg, &self.settings) else {
@@ -775,8 +777,9 @@ impl CadStudio {
                 })
                 .map(Action::App)
             }
-            // Escape and Return leave the printer card before the sheet
-            welcome::new_project::Message::Cancel if choosing => self.update_new_project_sheet(
+            // Escape leaves the printer card or menu before the sheet, and
+            // Return does nothing while the card is up
+            welcome::new_project::Message::Cancel if escapable => self.update_new_project_sheet(
                 welcome::new_project::Message::Printer(printer_choice::Message::Escape),
             ),
             welcome::new_project::Message::Advance if choosing => Task::none(),
@@ -2733,6 +2736,52 @@ mod shell_behavior {
         assert_eq!(window(&mut f.app), (false, 0));
         key(&mut f.app, project, Named::Escape);
         assert_eq!(window(&mut f.app), (false, 1), "with nothing open, Stop");
+    }
+
+    /// Escape over an open filaments menu closes it and nothing else, in the
+    /// Parts card above a running agent and in the New Project sheet.
+    #[tokio::test]
+    async fn escape_closes_the_filaments_menu_first() {
+        let mut f = fixture();
+        let printer = engine::printers::Printer {
+            source: engine::printers::PrinterSource::Manual,
+            name: "Mine".into(),
+            bed: [200.0, 200.0],
+            height: None,
+            nozzles: vec![0.4],
+            filaments: Vec::new(),
+        };
+        let open_menu = printer_choice::Message::SlotsMenu(true);
+
+        new_project_sheet(&mut f.app, "Box");
+        if let Some(sheet) = f.app.welcome.creating.as_mut() {
+            sheet.printer.show(Some(printer.clone()), Some(2));
+            sheet.printer.update(open_menu.clone(), Default::default);
+        }
+        key(&mut f.app, f.welcome, Named::Escape);
+        let sheet = f.app.welcome.creating.as_ref().expect("the sheet stays");
+        assert!(!sheet.printer.takes_escape());
+        key(&mut f.app, f.welcome, Named::Escape);
+        assert!(f.app.welcome.creating.is_none());
+
+        let project = open_real_project(&mut f, "Staffa");
+        if let Some(WindowKind::Project(window)) = f.app.windows.get_mut(&project) {
+            window.viewer.printer.show(Some(printer), Some(2));
+            let printer = &mut window.viewer.printer;
+            printer.update(open_menu, Default::default);
+            window.activity = crate::activity::Activity::Working("working".into());
+        }
+        let state = |app: &CadStudio| {
+            let Some(WindowKind::Project(window)) = app.windows.get(&project) else {
+                panic!("the project window is gone");
+            };
+            let open = window.viewer.printer.takes_escape();
+            (open, window.stops_for_test())
+        };
+        key(&mut f.app, project, Named::Escape);
+        assert_eq!(state(&f.app), (false, 0));
+        key(&mut f.app, project, Named::Escape);
+        assert_eq!(state(&f.app), (false, 1));
     }
 
     /// A new project starts with the printer chosen last, Escape leaves the
