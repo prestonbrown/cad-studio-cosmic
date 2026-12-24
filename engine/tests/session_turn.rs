@@ -14,8 +14,10 @@ use engine::agent::session::{
     EngineEvent, Session, TurnOutcome, is_authentication_error, is_busy_session, is_missing_session,
 };
 use engine::agent::tool_summary::{ToolAction, ToolTitle};
+use engine::printers::{Printer, PrinterSource};
+use engine::project::printer::choose;
 use engine::project::store::{ProjectMetadata, load_metadata, save_metadata};
-use engine::settings::Settings;
+use engine::settings::{PrinterType, Settings};
 
 mod common;
 use common::*;
@@ -753,6 +755,92 @@ async fn system_prompt_is_turn_stable_and_environment_rides_the_message() {
         "the system prompt must not change with the project's state"
     );
     engine::python::env::set_shared_versions(None);
+}
+
+/// One turn's system prompt and message.
+async fn said(root: &Path, settings: &Settings) -> (String, String) {
+    let dump = root.join("argv-dump.jsonl");
+    let events = run_fake_with(
+        root,
+        &fixture_fake("scenarios/pong.jsonl"),
+        settings,
+        Some(&dump),
+    )
+    .await;
+    assert!(matches!(finished(&events), TurnOutcome::Success { .. }));
+    (
+        last_argv_value(&dump, "--append-system-prompt"),
+        last_argv_value(&dump, "-p"),
+    )
+}
+
+fn printer(name: &str, side: f64) -> Printer {
+    Printer {
+        source: PrinterSource::Manual,
+        name: name.to_string(),
+        bed: [side, side],
+        height: Some(240.0),
+        nozzles: vec![0.4, 0.4],
+        filaments: vec!["PETG".to_string(), "PLA".to_string()],
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agent_is_told_the_projects_printer_and_of_a_change_once() {
+    let root = mk_project();
+    let mut settings = Settings::default();
+    settings.printer_model = Some("Old App Printer".into());
+    let news = "the project's printer changed";
+
+    // without one, the app-wide setting reads as it did
+    let (system, message) = said(&root, &settings).await;
+    assert!(
+        system.contains("User's printer model: Old App Printer."),
+        "{system}"
+    );
+    assert!(system.contains("Single-filament FDM"));
+    assert!(!message.contains(news));
+
+    // chosen in the middle of the conversation: the resumed session hears it
+    choose(&root, &printer("Big One", 350.0), 4).unwrap();
+    let (system, message) = said(&root, &settings).await;
+    let told = "Big One (bed 350 × 350 mm, print height 240 mm, 2 nozzles of 0.4 and 0.4 mm, \
+                filament presets for PETG, PLA, loads 4 filaments at once)";
+    assert!(system.contains(told), "{system}");
+    assert!(system.contains("Multi-material FDM"));
+    assert!(!system.contains("Old App Printer"));
+    assert!(
+        message.contains(news) && message.contains(told),
+        "{message}"
+    );
+    assert!(message.contains("Multi-material FDM"));
+
+    let (_, message) = said(&root, &settings).await;
+    assert!(!message.contains(news), "said once: {message}");
+
+    choose(&root, &printer("Big One", 350.0), 1).unwrap();
+    let (system, message) = said(&root, &settings).await;
+    assert!(system.contains("Single-filament FDM"));
+    assert!(
+        message.contains("loads one filament at a time"),
+        "{message}"
+    );
+
+    // resin and powder are the app's setting, whatever is loaded
+    settings.printer_type = PrinterType::Resin;
+    choose(&root, &printer("Big One", 350.0), 4).unwrap();
+    let (system, _) = said(&root, &settings).await;
+    assert!(system.contains("Resin printing"), "{system}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_session_reads_the_printer_without_being_told_of_a_change() {
+    let root = mk_project();
+    choose(&root, &printer("Mine", 200.0), 1).unwrap();
+    let (system, message) = said(&root, &Settings::default()).await;
+    assert!(system.contains("Mine (bed 200 × 200 mm"), "{system}");
+    assert!(!message.contains("printer changed"), "{message}");
+    assert!(message.contains("Environment"));
 }
 
 /// The value after `flag` in the LAST invocation of an argv dump.

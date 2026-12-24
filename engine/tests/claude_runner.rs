@@ -316,7 +316,7 @@ fn prompt_assembly_with_attachments_and_missing_note() {
         manifest: None,
     };
     let env = vec!["- output/: empty".to_string()];
-    let p = build_prompt(&req, &no_missing, &env);
+    let p = build_prompt(&req, &no_missing, None, &env);
     assert!(p.contains("Create a model based on the attached files."));
     assert!(p.contains(&req.references[0]));
     let missing = engine::project::outputs::MissingCtx {
@@ -333,8 +333,10 @@ fn prompt_assembly_with_attachments_and_missing_note() {
             images: Vec::new(),
         },
         &missing,
+        Some("the printer changed."),
         &env,
     );
+    assert!(p2.contains("Note from CAD Studio: the printer changed."));
     assert!(
         p2.contains("Note from CAD Studio: model.py does not produce these required outputs yet.")
     );

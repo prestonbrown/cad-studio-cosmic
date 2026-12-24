@@ -90,7 +90,10 @@ use crate::processes::{Line, RunningProcess, spawn_streaming, tool_environment};
 use crate::project::folder;
 use crate::project::manifest::Manifest;
 use crate::project::outputs::MissingCtx;
-use crate::project::store::{SessionContext, load_metadata, load_metadata_or_new, update_metadata};
+use crate::project::printer;
+use crate::project::store::{
+    ProjectMetadata, SessionContext, load_metadata, load_metadata_or_new, update_metadata,
+};
 use crate::settings::Settings;
 
 /// Names an executable to spawn instead of discovering one — the test and
@@ -503,6 +506,9 @@ struct TurnDriver {
     root: PathBuf,
     state: TurnState,
     events: mpsc::Sender<EngineEvent>,
+    /// What this attempt tells the session about the printer, kept with the
+    /// session's id.
+    told: Option<String>,
 }
 
 /// Per-turn translation state (the mutable half of AgentSession).
@@ -684,14 +690,20 @@ async fn run_attempt(ctx: &mut TurnCtx, resume_sid: Option<&str>) -> Attempt {
     let engine = settings.agent_kind();
     let mut driver = TurnDriver::new(&ctx.root, engine, ctx.events.clone());
 
+    let metadata = load_metadata_or_new(&ctx.root);
+    let told = told_now(&metadata);
+    driver.told = (!told.is_empty()).then_some(told);
+    // a new session reads the printer in its system prompt
+    let news = resume_sid.and_then(|_| printer_news(&settings, &metadata));
+
     if engine == AgentKind::Acp {
-        return run_acp_attempt(ctx, driver, &settings, resume_sid).await;
+        return run_acp_attempt(ctx, driver, &settings, resume_sid, news.as_deref()).await;
     }
     let Some(executable) = resolve_executable(engine, &settings) else {
         return Attempt::ended(TurnOutcome::AgentMissing);
     };
 
-    let prompt = turn_prompt(ctx, &settings);
+    let prompt = turn_prompt(ctx, &settings, news.as_deref());
     let (argv, env) = command_line(
         &executable,
         &ctx.root,
@@ -785,7 +797,7 @@ async fn run_attempt(ctx: &mut TurnCtx, resume_sid: Option<&str>) -> Attempt {
 
 /// The turn's prompt as sent: the user's text plus the attachment list and
 /// the notes about outputs a previous build left missing.
-fn turn_prompt(ctx: &TurnCtx, settings: &Settings) -> String {
+fn turn_prompt(ctx: &TurnCtx, settings: &Settings, news: Option<&str>) -> String {
     // the missing-output note needs the parts count from the parsed 3MF and
     // a manifest that only counts when it loads
     let output_dir = folder::output_dir(&ctx.root);
@@ -794,25 +806,53 @@ fn turn_prompt(ctx: &TurnCtx, settings: &Settings) -> String {
         .and_then(|bytes| parse_3mf(&bytes).ok())
         .map_or(0, |parts| parts.len());
     let manifest = Manifest::load(&output_dir.join(folder::MANIFEST)).ok();
+    let metadata = load_metadata_or_new(&ctx.root);
     let missing = MissingCtx {
         project_root: &ctx.root,
         output_dir: &output_dir,
         parts_count,
-        printer_model: settings.printer_model.as_deref(),
+        printer_model: (metadata.printer.as_ref())
+            .map(|printer| printer.name.as_str())
+            .or(settings.printer_model.as_deref()),
         manifest: manifest.as_ref(),
     };
     let python_display = crate::python::env::versions_display();
     let environment = environment_bullets(&ctx.root, &python_display);
-    build_prompt(&ctx.req, &missing, &environment)
+    build_prompt(&ctx.req, &missing, news, &environment)
+}
+
+/// What a resumed session has yet to hear about the project's printer: it was
+/// told `told`, and the printer now reads `now` (empty for none).
+fn printer_news(settings: &Settings, metadata: &ProjectMetadata) -> Option<String> {
+    let now = told_now(metadata);
+    if now == metadata.printer_told.as_deref().unwrap_or_default() {
+        return None;
+    }
+    let Some((_, slots)) = printer::of(metadata) else {
+        return Some("the project no longer has a printer of its own.".to_string());
+    };
+    let guidelines = printer::printer_type(settings.printer_type, slots).prompt_guidelines();
+    Some(format!(
+        "the project's printer changed. It is now {now}. Design and lay the plates out for it \
+         from here on, and write its bed as `bed` in manifest.json.\n{guidelines}"
+    ))
+}
+
+/// The line a session is told about the project's printer as it is.
+fn told_now(metadata: &ProjectMetadata) -> String {
+    printer::of(metadata).map_or_else(String::new, |(printer, slots)| {
+        printer::briefing(printer, slots)
+    })
 }
 
 /// One attempt through an ACP agent: the same prompt, the agent's own
 /// conversation protocol, the same chat events out.
 async fn run_acp_attempt(
     ctx: &mut TurnCtx,
-    _driver: TurnDriver,
+    driver: TurnDriver,
     settings: &Settings,
     resume_sid: Option<&str>,
+    news: Option<&str>,
 ) -> Attempt {
     let argv = match acp::command::resolve(settings) {
         Ok(argv) => argv,
@@ -825,7 +865,7 @@ async fn run_acp_attempt(
     if let Err(error) = guard::check_agent_launch(&argv) {
         return Attempt::ended(TurnOutcome::StartFailed { error });
     }
-    let prompt = turn_prompt(ctx, settings);
+    let prompt = turn_prompt(ctx, settings, news);
     let system_prompt =
         render_system_prompt(&ctx.system_template, &prompt_ctx(&ctx.root, settings));
     let agent_name = acp::command::display_name(settings);
@@ -854,6 +894,7 @@ async fn run_acp_attempt(
             let _ = update_metadata(&root, |metadata| {
                 metadata.session_id = Some(session_id.to_string());
                 metadata.session_context = None;
+                metadata.printer_told = driver.told.clone();
             });
         },
     )
@@ -979,6 +1020,8 @@ fn app_venv_python() -> PathBuf {
 
 /// The system-prompt substitutions the session can derive on its own.
 fn prompt_ctx(root: &Path, settings: &Settings) -> PromptCtx {
+    let metadata = load_metadata_or_new(root);
+    let made_for = printer::of(&metadata);
     PromptCtx {
         project_name: root
             .file_name()
@@ -986,11 +1029,16 @@ fn prompt_ctx(root: &Path, settings: &Settings) -> PromptCtx {
             .unwrap_or_else(|| "project".to_string()),
         venv_python: app_venv_python(),
         units: settings.measurement_unit.prompt_name().to_string(),
-        printer: settings
-            .printer_model
-            .clone()
-            .unwrap_or_else(|| "not specified".to_string()),
-        guidelines: settings.printer_type.prompt_guidelines().to_string(),
+        printer: match made_for {
+            Some((printer, slots)) => printer::briefing(printer, slots),
+            None => (settings.printer_model.clone()).unwrap_or_else(|| "not specified".to_string()),
+        },
+        guidelines: made_for
+            .map_or(settings.printer_type, |(_, slots)| {
+                printer::printer_type(settings.printer_type, slots)
+            })
+            .prompt_guidelines()
+            .to_string(),
     }
 }
 
@@ -1039,6 +1087,7 @@ impl TurnDriver {
                 stdout_text: String::new(),
             },
             events,
+            told: None,
         }
     }
 
@@ -1066,6 +1115,7 @@ impl TurnDriver {
                     if let Some(session_id) = &system.session_id {
                         let _ = update_metadata(&self.root, |metadata| {
                             metadata.session_id = Some(session_id.clone());
+                            metadata.printer_told = self.told.clone();
                         });
                         self.state.session_id = Some(session_id.clone());
                     }
@@ -1194,6 +1244,7 @@ impl TurnDriver {
                 let _ = update_metadata(&self.root, |metadata| {
                     if let Some(session_id) = &result.session_id {
                         metadata.session_id = Some(session_id.clone());
+                        metadata.printer_told = self.told.clone();
                     }
                     metadata.session_context = context;
                 });

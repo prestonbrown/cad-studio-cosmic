@@ -7,8 +7,8 @@ use serde::{Deserialize, Deserializer};
 
 use crate::parsing::Part;
 use crate::printers::Printer;
-use crate::project::store::{ProjectStoreError, update_metadata};
-use crate::settings::Settings;
+use crate::project::store::{ProjectMetadata, ProjectStoreError, update_metadata};
+use crate::settings::{PrinterType, Settings};
 use crate::slicing::check::TOLERANCE;
 
 /// The most filaments a printer can be set to load at once.
@@ -61,6 +61,12 @@ where
     }))
 }
 
+/// The printer a project is made for, with the filaments it loads.
+pub fn of(metadata: &ProjectMetadata) -> Option<(&Printer, u8)> {
+    let printer = metadata.printer.as_ref()?;
+    Some((printer, slots_or_default(metadata.filament_slots, printer)))
+}
+
 /// What tells one printer from another.
 pub fn key(printer: &Printer) -> String {
     serde_json::to_string(&(&printer.source, &printer.name)).unwrap_or_default()
@@ -88,6 +94,48 @@ impl Settings {
     pub fn remember_printer(&mut self, printer: &Printer, slots: u8) {
         self.printer_slots.insert(key(printer), slots);
         self.last_printer = Some(printer.clone());
+    }
+}
+
+/// What the design agent is told about the project's printer, on one line.
+/// The only words taken from the user's machine are the printer's name and
+/// the filament types.
+pub fn briefing(printer: &Printer, slots: u8) -> String {
+    let clean = |text: &str| {
+        text.split(|c: char| c.is_control() || c.is_whitespace())
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let [width, depth] = printer.bed;
+    let mut facts = vec![format!("bed {width} × {depth} mm")];
+    if let Some(height) = printer.height {
+        facts.push(format!("print height {height} mm"));
+    }
+    let nozzles: Vec<String> = printer.nozzles.iter().map(f64::to_string).collect();
+    match nozzles.len() {
+        0 => {}
+        1 => facts.push(format!("one {} mm nozzle", nozzles[0])),
+        count => facts.push(format!("{count} nozzles of {} mm", nozzles.join(" and "))),
+    }
+    if !printer.filaments.is_empty() {
+        let types: Vec<String> = printer.filaments.iter().map(|t| clean(t)).collect();
+        facts.push(format!("filament presets for {}", types.join(", ")));
+    }
+    facts.push(match slots {
+        1 => "loads one filament at a time".to_string(),
+        slots => format!("loads {slots} filaments at once"),
+    });
+    format!("{} ({})", clean(&printer.name), facts.join(", "))
+}
+
+/// The kind of printing the guidelines are written for: resin and powder are
+/// the app's setting, and otherwise the filaments loaded decide.
+pub fn printer_type(setting: PrinterType, slots: u8) -> PrinterType {
+    match setting {
+        PrinterType::Resin | PrinterType::Sls => setting,
+        _ if slots > 1 => PrinterType::FdmMultiMaterial,
+        _ => PrinterType::Fdm,
     }
 }
 

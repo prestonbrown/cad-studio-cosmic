@@ -204,7 +204,12 @@ fn listing(dir: &Path) -> String {
 /// (Project.swift:203). `missing` reaches [`missing_requirements`]
 /// verbatim. The environment note closes every message: the system prompt
 /// tells the agent to expect it there.
-pub fn build_prompt(req: &TurnRequest, missing: &MissingCtx, environment: &[String]) -> String {
+pub fn build_prompt(
+    req: &TurnRequest,
+    missing: &MissingCtx,
+    news: Option<&str>,
+    environment: &[String],
+) -> String {
     let mut prompt = if req.prompt.is_empty() && !req.references.is_empty() {
         "Create a model based on the attached files.".to_string()
     } else {
@@ -221,6 +226,10 @@ pub fn build_prompt(req: &TurnRequest, missing: &MissingCtx, environment: &[Stri
              Add them in this turn as well, following your instructions:\n",
         );
         prompt.push_str(&bullets(&missing));
+    }
+    if let Some(news) = news {
+        prompt.push_str("\n\nNote from CAD Studio: ");
+        prompt.push_str(news);
     }
     prompt.push_str("\n\nEnvironment (checked by CAD Studio right before this message):\n");
     prompt.push_str(&environment.join("\n"));

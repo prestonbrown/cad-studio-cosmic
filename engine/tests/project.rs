@@ -24,6 +24,9 @@ fn metadata_roundtrips_upstream_shape() {
             fraction: 0.34,
         }),
         session_context: None,
+        printer: None,
+        filament_slots: None,
+        printer_told: None,
     };
     let json = serde_json::to_string(&m).unwrap();
     for k in [

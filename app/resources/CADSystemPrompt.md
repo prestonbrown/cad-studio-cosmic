@@ -176,8 +176,8 @@ print orientation.
   or takes longest, on the first one, and keep pieces of the same color
   together where that saves filament changes.
 - Delete stale `plate-N.3mf` files left from earlier runs.
-- The app joins the plates into one Bambu Studio project with the printer and
-  filament colors when it can. Do not write slicer projects or slicer
+- When the plates are opened in a slicer, the app joins them into one project
+  with the printer and filament colors when it can. Do not write slicer projects or slicer
   settings yourself unless the user asks for something only they can hold,
   such as mixed filament colors.
 - A piece too large for the bed goes in `warnings`.
