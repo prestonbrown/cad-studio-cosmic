@@ -769,4 +769,127 @@ mod tests {
             assert_eq!(number(value), written, "{value}");
         }
     }
+
+    /// Every difference between each installed packed vendor and the JSON it
+    /// was packed from, under the folder `ORCA_PROFILES` names
+    /// (`resources/profiles` of OrcaSlicer's source). Printed, one line per
+    /// kind of difference and option.
+    #[test]
+    #[ignore = "needs an installed OrcaSlicer and its profiles' source"]
+    fn packed_vendors_against_their_json() {
+        use std::collections::BTreeMap;
+        let home = std::env::var_os("HOME").expect("HOME");
+        let system = std::path::Path::new(&home).join(".config/OrcaSlicer/system");
+        let source = std::env::var_os("ORCA_PROFILES").expect("ORCA_PROFILES");
+        let source = std::path::PathBuf::from(source);
+        fn files(folder: &std::path::Path, into: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    files(&path, into);
+                } else if path.extension().is_some_and(|e| e == "json") {
+                    into.push(path);
+                }
+            }
+        }
+        // one spelling for a lone value and a list of it, and for numbers
+        fn items(value: &Value) -> Vec<String> {
+            let text = |v: &Value| {
+                let text = v.as_str().map_or_else(|| v.to_string(), str::to_string);
+                match text.parse::<f64>() {
+                    Ok(n) => number(n),
+                    Err(_) => match text.strip_suffix('%').map(str::parse::<f64>) {
+                        Some(Ok(n)) => percent(n),
+                        _ => text,
+                    },
+                }
+            };
+            match value {
+                Value::Array(all) => all.iter().map(text).collect(),
+                one => vec![text(one)],
+            }
+        }
+        // the same value, spelled as the option's type spells it
+        fn respelled(json: &Value, packed: &Value) -> bool {
+            let plain = |value: &Value| {
+                let text = items(value).join(",").replace("\\n", "\n").replace('"', "");
+                text.split([',', ';'])
+                    .map(|item| item.trim().trim_end_matches('%'))
+                    .map(|item| item.parse::<f64>().map_or_else(|_| item.into(), number))
+                    .collect::<Vec<String>>()
+            };
+            plain(json) == plain(packed)
+        }
+        for vendor in std::env::var("ORCA_VENDORS")
+            .unwrap_or_else(|_| "Voron,Creality".into())
+            .split(',')
+        {
+            let packed = decode(&std::fs::read(system.join(format!("{vendor}.opc"))).unwrap());
+            let packed = packed.unwrap();
+            let mut originals = Vec::new();
+            files(&source.join(vendor), &mut originals);
+            let mut originals: BTreeMap<(String, String), Map<String, Value>> = originals
+                .iter()
+                .filter_map(|path| {
+                    let file: Map<String, Value> =
+                        serde_json::from_slice(&std::fs::read(path).unwrap()).ok()?;
+                    let folder = path.strip_prefix(source.join(vendor)).ok()?;
+                    let folder = folder.iter().next()?.to_str()?.to_string();
+                    let name = file.get("name")?.as_str()?.to_string();
+                    Some(((folder, name), file))
+                })
+                .collect();
+            let mut differences: BTreeMap<String, (usize, String)> = BTreeMap::new();
+            let mut note = |kind: String, example: String| {
+                differences.entry(kind).or_insert((0, example)).0 += 1;
+            };
+            let mut compared = 0;
+            for (folder, presets) in [
+                ("process", &packed.processes),
+                ("filament", &packed.filaments),
+                ("machine", &packed.machines),
+            ] {
+                for preset in presets {
+                    if preset["type"] == "machine_model" {
+                        continue;
+                    }
+                    let name = preset["name"].as_str().unwrap().to_string();
+                    let Some(original) = originals.remove(&(folder.into(), name.clone())) else {
+                        note("preset with no JSON".into(), name);
+                        continue;
+                    };
+                    compared += 1;
+                    for (key, value) in &original {
+                        match preset.get(key) {
+                            None => note(format!("only in JSON: {key}"), format!("{name}: {value}")),
+                            Some(packed) if items(packed) != items(value) => note(
+                                if respelled(value, packed) {
+                                    format!("respelled: {key}")
+                                } else {
+                                    format!("differs: {key}")
+                                },
+                                format!("{name}: JSON {value} packed {packed}"),
+                            ),
+                            Some(_) => {}
+                        }
+                    }
+                    for (key, value) in preset {
+                        if !original.contains_key(key) {
+                            note(format!("only packed: {key}"), format!("{name}: {value}"));
+                        }
+                    }
+                }
+            }
+            println!("== {vendor}: {compared} presets compared");
+            for (kind, (count, example)) in differences {
+                let example: String = example.chars().take(220).collect();
+                println!("{kind} [{count}] e.g. {example}");
+            }
+            for ((folder, name), file) in originals {
+                if file.get("type").and_then(Value::as_str) != Some("machine_model") {
+                    println!("JSON not packed: {folder}/{name}");
+                }
+            }
+        }
+    }
 }
