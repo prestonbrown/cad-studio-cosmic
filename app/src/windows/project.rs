@@ -413,6 +413,17 @@ impl std::hash::Hash for OutputRelay {
     }
 }
 
+/// What "Open in Slicer" opens: the file chosen in the Plate view while it
+/// exists, else the plate (Project.swift:457-459), else the model.
+fn slicer_target(output_dir: &Path, chosen: Option<PathBuf>) -> PathBuf {
+    let plate = output_dir.join(folder::PLATE_3MF);
+    chosen
+        .into_iter()
+        .chain([plate])
+        .find(|path| path.exists())
+        .unwrap_or_else(|| output_dir.join(folder::MODEL_3MF))
+}
+
 /// The drawing-page files the schematic pane opens with: `schematic.svg`
 /// plus every `schematic-<n>.svg` in `output/` (engine
 /// `ProjectOutput.discoverDrawingPages` ordering).
@@ -1366,17 +1377,13 @@ impl ProjectWindow {
                 })
             }
             Command::OpenInSlicer => {
-                // upstream openInSlicer: the plate when present, else the
-                // model (Project.swift:457-459)
-                let output = self.output_dir();
-                let plate = output.join(folder::PLATE_3MF);
-                let target = if plate.exists() {
-                    plate
-                } else {
-                    output.join(folder::MODEL_3MF)
-                };
-                crate::app::open_path(&target);
-                Task::none()
+                let chosen = self.viewer.plates.chosen().map(|choice| choice.path);
+                let target = slicer_target(&self.output_dir(), chosen);
+                let slicer = self.settings.load().slicer;
+                CosmicTask::future(async move {
+                    crate::app::open_in_slicer(slicer, target).await;
+                    Message::Tick
+                })
             }
         }
     }
@@ -3581,5 +3588,19 @@ mod tests {
         );
         window.refresh_engine();
         assert_eq!(window.engine, engine::agent::locator::AgentKind::Codex);
+    }
+
+    #[test]
+    fn the_slicer_gets_the_chosen_file_then_the_plate_then_the_model() {
+        let output = std::env::temp_dir().join(format!("cad-target-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&output).unwrap();
+        let project = output.join("print.3mf");
+        let target = |chosen: Option<&PathBuf>| slicer_target(&output, chosen.cloned());
+        assert_eq!(target(Some(&project)), output.join("model.3mf"));
+        std::fs::write(output.join("plate.3mf"), b"x").unwrap();
+        assert_eq!(target(Some(&project)), output.join("plate.3mf"), "it is gone");
+        assert_eq!(target(None), output.join("plate.3mf"));
+        std::fs::write(&project, b"x").unwrap();
+        assert_eq!(target(Some(&project)), project);
     }
 }

@@ -39,6 +39,7 @@ use cosmic::widget::{Column, Row, Space, container, scrollable};
 use engine::agent::locator::{AgentKind, AgentPath};
 use engine::python::env::EnvState;
 use engine::settings::{MeasurementUnit, PrinterType, Settings};
+use engine::slicer_apps::{self, SlicerApp};
 
 use crate::sheets::PrintPrefMessage;
 use crate::ui::{self, Backdrop, Corner, Symbol, Tone, form};
@@ -287,6 +288,10 @@ pub struct SettingsState {
     pub printer_type: PrinterType,
     pub printer_model: String,
     pub measurement_unit: MeasurementUnit,
+    /// Generale: the stored slicer's desktop id, and the installed ones the
+    /// picker offers (empty until the app has listed them).
+    pub slicer: Option<String>,
+    pub slicers: Vec<SlicerApp>,
     /// Agente: the engine, per-engine custom paths and models (text
     /// buffers, trimmed on write), the effort, restricted bash.
     pub engine: AgentKind,
@@ -322,6 +327,8 @@ impl SettingsState {
             printer_type: settings.printer_type,
             printer_model: settings.printer_model.clone().unwrap_or_default(),
             measurement_unit: settings.measurement_unit,
+            slicer: settings.slicer.clone(),
+            slicers: Vec::new(),
             engine,
             custom_paths: [
                 settings.claude_path.clone().unwrap_or_default(),
@@ -351,6 +358,7 @@ impl SettingsState {
             tab: self.tab,
             locate: std::mem::take(&mut self.locate),
             acp_note: self.acp_note.take(),
+            slicers: std::mem::take(&mut self.slicers),
             ..fresh
         };
     }
@@ -368,6 +376,8 @@ impl SettingsState {
             Message::ChooseLocation(_) => {}
             Message::LocationChosen(path) => self.location = path.clone(),
             Message::Language(language) => self.language = *language,
+            Message::Slicer(id) => self.slicer = id.clone(),
+            Message::SlicersFound(slicers) => self.slicers = slicers.clone(),
             Message::PrintPref(pref) => match pref {
                 PrintPrefMessage::PrinterType(kind) => self.printer_type = *kind,
                 PrintPrefMessage::PrinterModel(model) => self.printer_model = model.clone(),
@@ -427,6 +437,10 @@ pub enum Message {
     LocationChosen(PathBuf),
     /// The language picker (writes the override; System clears it).
     Language(LanguageChoice),
+    /// The slicer picker (a desktop id; `None` is the system default).
+    Slicer(Option<String>),
+    /// The installed slicers were listed.
+    SlicersFound(Vec<SlicerApp>),
     /// The shared print-preferences section.
     PrintPref(PrintPrefMessage),
     /// The engine segmented picker.
@@ -474,9 +488,11 @@ pub fn persists(message: &Message) -> bool {
         | Message::PythonReinstall
         | Message::Verify(_)
         | Message::AcpChecked(_)
+        | Message::SlicersFound(_)
         | Message::Located(_, _) => false,
         Message::LocationChosen(_)
         | Message::Language(_)
+        | Message::Slicer(_)
         | Message::PrintPref(_)
         | Message::Engine(_)
         | Message::CustomPath(_, _)
@@ -503,7 +519,9 @@ pub fn stage(message: &Message, settings: &mut Settings) {
         | Message::PythonReinstall
         | Message::Verify(_)
         | Message::AcpChecked(_)
+        | Message::SlicersFound(_)
         | Message::Located(_, _) => {}
+        Message::Slicer(id) => settings.slicer = id.clone(),
         Message::AcpAgent(id) => settings.acp_agent = id.clone(),
         Message::AcpCommand(line) => settings.acp_command = trimmed(line),
         Message::LocationChosen(path) => {
@@ -677,7 +695,26 @@ fn view_general(state: &SettingsState) -> Vec<Element<'_, Message>> {
         )
         .map(|part| part.map(Message::PrintPref)),
     );
+    parts.push(form::section(vec![form::row(
+        fl!("slicer-setting"),
+        slicer_picker(state),
+    )]));
     parts
+}
+
+/// "System default", then the installed slicers. A stored slicer that is not
+/// among them shows as the system default, which is what opens.
+fn slicer_picker(state: &SettingsState) -> Element<'_, Message> {
+    let selected = slicer_apps::stored(state.slicer.as_deref(), &state.slicers)
+        .and_then(|app| state.slicers.iter().position(|other| other == app))
+        .map_or(0, |index| index + 1);
+    let titles = std::iter::once(fl!("slicer-system-default"))
+        .chain(state.slicers.iter().map(|app| app.name.clone()))
+        .collect();
+    let ids: Vec<String> = state.slicers.iter().map(|app| app.id.clone()).collect();
+    ui::picker::picker(titles, Some(selected), move |index| {
+        Message::Slicer(index.checked_sub(1).map(|at| ids[at].clone()))
+    })
 }
 
 /// The engine picker's width (upstream's segmented control spans about
@@ -1072,6 +1109,25 @@ mod tests {
             (seeded.acp_agent.as_str(), seeded.acp_command.as_str()),
             ("codex-acp", "x y")
         );
+    }
+
+    #[test]
+    fn a_slicer_pick_persists_and_the_default_clears_it() {
+        let mut settings = Settings::default();
+        let pick = Message::Slicer(Some("orca.desktop".into()));
+        assert!(persists(&pick));
+        stage(&pick, &mut settings);
+        assert_eq!(settings.slicer.as_deref(), Some("orca.desktop"));
+        let mut state = SettingsState::new(&settings);
+        state.update(&Message::SlicersFound(vec![SlicerApp {
+            id: "orca.desktop".into(),
+            name: "Orca".into(),
+        }]));
+        state.reseed(&settings);
+        assert_eq!(state.slicer.as_deref(), Some("orca.desktop"));
+        assert_eq!(state.slicers.len(), 1, "the list survives a reseed");
+        stage(&Message::Slicer(None), &mut settings);
+        assert_eq!(settings.slicer, None);
     }
 
     /// The window follows the content like upstream's Settings scene:
