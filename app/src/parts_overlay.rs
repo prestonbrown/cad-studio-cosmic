@@ -446,8 +446,8 @@ pub fn problem_lines(
             distance = length(tall.by)
         )
     };
-    // the colors are the whole project's, so they head the list
-    let mut lines: Vec<String> = excess.iter().map(Excess::line).collect();
+    // the plate's colors head the list and are not among the counted
+    let mut lines: Vec<String> = excess.iter().map(Excess::plate_line).collect();
     lines.extend(
         (too_tall.iter().map(tall))
             .chain(problems.iter().map(line))

@@ -13,7 +13,7 @@ use engine::project::{folder, plates};
 use engine::slicer_apps::{self, SlicerApp};
 use engine::slicing::presets::Target;
 use engine::slicing::save::save_project;
-use engine::slicing::write::write_project;
+use engine::slicing::write::{color_need, write_project};
 
 use crate::filaments::{self, Excess};
 use crate::slicer_printers::{self, Places};
@@ -72,8 +72,11 @@ pub enum Note {
     PresetMissing,
     /// The slicer's launch did not come back.
     NotStarted,
-    /// The project has more colors than its printer loads.
+    /// A plate has more colors than the printer loads.
     TooManyColors(Excess),
+    /// Every plate fits the printer, but not all of them with the same
+    /// filaments loaded.
+    FilamentChanges,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,7 +147,11 @@ fn too_many_colors(request: &Request) -> Option<Note> {
         .into_iter()
         .filter_map(|(path, name)| read_plate(&path, name))
         .collect();
-    filaments::excess(filaments::needed(&plates), *slots).map(Note::TooManyColors)
+    let need = color_need(&plates);
+    let largest = need.plates.iter().copied().max().unwrap_or(0);
+    filaments::excess(largest, *slots)
+        .map(Note::TooManyColors)
+        .or_else(|| filaments::excess(need.total, *slots).map(|_| Note::FilamentChanges))
 }
 
 /// Open what was prepared with `open`, which answers whether the launch came
@@ -320,6 +327,24 @@ mod tests {
 </vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object></resources>
 <build><item objectid="1"/></build></model>"##
         );
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file("3D/3dmodel.model", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(model.as_bytes()).unwrap();
+        zip.finish().unwrap().into_inner()
+    }
+
+    /// A plain plate of a red and a blue triangle.
+    fn two_colored_plate() -> Vec<u8> {
+        let model = r##"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+<resources><basematerials id="2"><base name="r" displaycolor="#FF0000"/>
+<base name="b" displaycolor="#0000FF"/></basematerials>
+<object id="1" type="model" pid="2" pindex="0"><mesh><vertices>
+<vertex x="0" y="0" z="0"/><vertex x="10" y="0" z="0"/><vertex x="0" y="10" z="0"/>
+</vertices><triangles><triangle v1="0" v2="1" v3="2"/>
+<triangle v1="0" v2="2" v3="1" pid="2" p1="1"/></triangles></mesh></object></resources>
+<build><item objectid="1"/></build></model>"##;
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         zip.start_file("3D/3dmodel.model", zip::write::SimpleFileOptions::default())
             .unwrap();
@@ -631,7 +656,7 @@ mod tests {
     }
 
     #[test]
-    fn more_colors_than_the_printer_loads_are_told_and_it_opens_all_the_same() {
+    fn colors_beyond_the_filaments_are_told_and_it_opens_all_the_same() {
         let (_dir, mut request) = chest();
         let typed = Printer {
             source: PrinterSource::Manual,
@@ -648,7 +673,11 @@ mod tests {
             std::fs::write(output.join(file), colored_plate(color)).unwrap();
         }
         std::fs::remove_file(output.join("plate-10.3mf")).unwrap();
+        // one color on each plate: a change of spools between them does it
         request.printer = Some((typed.clone(), 1));
+        as_it_is(&request, Some(Note::FilamentChanges));
+        // the largest plate is named, here one of two colors beside one of one
+        std::fs::write(output.join("plate-10.3mf"), two_colored_plate()).unwrap();
         let excess = Excess {
             needed: 2,
             loads: 1,

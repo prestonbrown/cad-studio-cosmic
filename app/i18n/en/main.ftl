@@ -485,9 +485,13 @@ printer-default-setting = Default printer:
 
 slicer-preset-missing = The printer’s preset was not found in its slicer, so only this plate was opened.
 
-filaments-excess = The model needs {$needed} filaments, the printer loads {$loads}.
-
 printer-not-saved = The printer could not be saved.
+
+plate-filaments-excess = This plate needs {$needed} filaments, the printer loads {$loads}.
+
+filaments-excess = A plate needs {$needed} filaments, the printer loads {$loads}.
+
+filaments-between-plates = Change filaments between plates.
 
 slicer-not-started = The slicer did not start.
 

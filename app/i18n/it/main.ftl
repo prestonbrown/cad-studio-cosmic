@@ -485,9 +485,13 @@ printer-default-setting = Stampante predefinita:
 
 slicer-preset-missing = Il profilo della stampante non è stato trovato nel suo slicer, quindi è stato aperto solo questo piatto.
 
-filaments-excess = Il modello richiede {$needed} filamenti, la stampante ne carica {$loads}.
-
 printer-not-saved = Non è stato possibile salvare la stampante.
+
+plate-filaments-excess = Questo piatto richiede {$needed} filamenti, la stampante ne carica {$loads}.
+
+filaments-excess = Un piatto richiede {$needed} filamenti, la stampante ne carica {$loads}.
+
+filaments-between-plates = Cambia i filamenti tra un piatto e l’altro.
 
 slicer-not-started = Lo slicer non si è avviato.
 

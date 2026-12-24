@@ -57,6 +57,7 @@ PLACEHOLDER_NAMES = {
     "plate-too-tall": ["part", "distance"],
     "slicer-missing": ["slicer"],
     "filaments-excess": ["needed", "loads"],
+    "plate-filaments-excess": ["needed", "loads"],
     "motion-value-row": ["name", "value"],
     "version-timestamps": ["relative", "absolute"],
     "activity-accessibility-label": ["text", "detail"],

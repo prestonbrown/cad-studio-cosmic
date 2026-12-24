@@ -137,6 +137,7 @@ use engine::project::printer::{self, TooTall, too_tall};
 use engine::project::store::{self, ProjectStoreError};
 use engine::settings::{MeasurementUnit, PartsLayout, Settings};
 use engine::slicing::check::Problem;
+use engine::slicing::write::color_need;
 use engine::watch::{ReloadKind, WatchHandle, watch_directory};
 use viewer::camera_input::CameraInput;
 use viewer::render::markers;
@@ -453,8 +454,8 @@ pub struct ViewerPane {
     /// checked against.
     pub printer: PrinterChoice,
     plate_too_tall: Vec<TooTall>,
-    /// The filaments the model's colors ask for.
-    filaments_needed: usize,
+    /// The colors the plate in view prints.
+    plate_colors: usize,
     /// Whether one of the plate menus is open, and how often they have been
     /// closed from here.
     plate_menu_open: bool,
@@ -602,7 +603,7 @@ impl ViewerPane {
                 PrinterChoice::new(metadata.printer, metadata.filament_slots)
             },
             plate_too_tall: Vec::new(),
-            filaments_needed: 0,
+            plate_colors: 0,
             plate_menu_open: false,
             plate_menu_closes: 0,
             plate_problems: Vec::new(),
@@ -905,10 +906,11 @@ impl ViewerPane {
             .or_else(|| self.manifest.as_ref().and_then(|manifest| manifest.bed))
     }
 
-    /// Colors the project's printer cannot load; nothing without one.
+    /// Colors of the plate in view that the project's printer cannot load;
+    /// nothing without one.
     fn filament_excess(&self) -> Option<Excess> {
         self.printer.printer.as_ref()?;
-        filaments::excess(self.filaments_needed, self.printer.slots)
+        filaments::excess(self.plate_colors, self.printer.slots)
     }
 
     fn check_heights(&mut self) {
@@ -1356,12 +1358,7 @@ impl ViewerPane {
         if let Some(parts) = loaded {
             let next = Arc::new(PartScene::from_parts(&parts, neutral()));
             if scenes_differ(&self.model_scene, &next) {
-                let plate = Plate {
-                    name: String::new(),
-                    parts,
-                };
-                self.filaments_needed = filaments::needed(std::slice::from_ref(&plate));
-                self.model_parts = plate.parts;
+                self.model_parts = parts;
                 self.input.mesh_changed(next.aabb());
                 self.tools.mesh_changed();
                 // points collected against the old geometry are gone
@@ -1448,7 +1445,12 @@ impl ViewerPane {
             }) => {
                 self.plate_problems = problems;
                 self.plate_loaded = !parts.is_empty();
-                self.plate_parts = parts;
+                let plate = Plate {
+                    name: String::new(),
+                    parts,
+                };
+                self.plate_colors = color_need(std::slice::from_ref(&plate)).plates[0];
+                self.plate_parts = plate.parts;
                 self.plate_bed = bed;
                 self.check_heights();
                 self.plate_scene_cache = None;
@@ -3325,11 +3327,12 @@ mod tests {
     }
 
     #[test]
-    fn colors_beyond_the_printers_filaments_are_named_until_it_loads_them() {
+    fn a_plate_of_more_colors_than_loaded_is_named_until_they_fit() {
         let (_root, mut pane) = pane("printer-colors", &[], &["golden/model.3mf"]);
-        pane.filaments_needed = 3;
+        pane.plate_colors = 3;
         assert_eq!(pane.filament_excess(), None, "no printer, no warning");
         enter_printer(&mut pane, "300", "300");
+        pane.plate_colors = 3;
         let excess = filaments::Excess {
             needed: 3,
             loads: 1,
@@ -3340,15 +3343,13 @@ mod tests {
     }
 
     #[test]
-    fn a_model_loaded_is_counted_for_its_colors() {
-        let (_root, pane) = pane("color-count", &[], &["golden/model.3mf"]);
-        let parts = pane.model_parts.clone();
-        let plate = Plate {
-            name: String::new(),
-            parts,
-        };
-        assert!(!pane.model_parts.is_empty());
-        assert_eq!(pane.filaments_needed, filaments::needed(&[plate]));
+    fn each_plate_shown_is_counted_for_its_own_colors() {
+        let (root, mut pane) = pane("color-count", &[], &["golden/model.3mf"]);
+        std::fs::write(root.join("output/a.3mf"), slicer_project(&[20.0], true)).unwrap();
+        pane.plate_colors = 7;
+        reload_plates(&mut pane);
+        assert!(!pane.plate_parts.is_empty());
+        assert_eq!(pane.plate_colors, 1);
     }
 
     #[test]

@@ -2458,7 +2458,8 @@ fn slicer_note(note: Note) -> String {
         ),
         Note::PresetMissing => fl!("slicer-preset-missing"),
         Note::NotStarted => fl!("slicer-not-started"),
-        Note::TooManyColors(excess) => excess.line(),
+        Note::TooManyColors(excess) => excess.project_line(),
+        Note::FilamentChanges => fl!("filaments-between-plates"),
     }
 }
 
@@ -3143,6 +3144,7 @@ mod tests {
                 }),
                 "needs 6 filaments, the printer loads 4",
             ),
+            (Note::FilamentChanges, "between plates"),
             (Note::PrinterNotSet, "set the printer model"),
             (Note::PrinterUnknown, "was not recognized"),
             (Note::NoPresets, "presets were not found"),

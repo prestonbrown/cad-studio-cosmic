@@ -311,20 +311,36 @@
       "fr": "Le profil de l’imprimante est introuvable dans son slicer ; seul ce plateau a été ouvert."
     }
   },
-  "filaments-excess": {
-    "localizations": {
-      "en": "The model needs %lld filaments, the printer loads %lld.",
-      "it": "Il modello richiede %lld filamenti, la stampante ne carica %lld.",
-      "de": "Das Modell braucht %lld Filamente, der Drucker lädt %lld.",
-      "fr": "Le modèle demande %lld filaments, l’imprimante en charge %lld."
-    }
-  },
   "printer-not-saved": {
     "localizations": {
       "en": "The printer could not be saved.",
       "it": "Non è stato possibile salvare la stampante.",
       "de": "Der Drucker konnte nicht gespeichert werden.",
       "fr": "L’imprimante n’a pas pu être enregistrée."
+    }
+  },
+  "plate-filaments-excess": {
+    "localizations": {
+      "en": "This plate needs %lld filaments, the printer loads %lld.",
+      "it": "Questo piatto richiede %lld filamenti, la stampante ne carica %lld.",
+      "de": "Diese Platte braucht %lld Filamente, der Drucker lädt %lld.",
+      "fr": "Ce plateau demande %lld filaments, l’imprimante en charge %lld."
+    }
+  },
+  "filaments-excess": {
+    "localizations": {
+      "en": "A plate needs %lld filaments, the printer loads %lld.",
+      "it": "Un piatto richiede %lld filamenti, la stampante ne carica %lld.",
+      "de": "Eine Platte braucht %lld Filamente, der Drucker lädt %lld.",
+      "fr": "Un plateau demande %lld filaments, l’imprimante en charge %lld."
+    }
+  },
+  "filaments-between-plates": {
+    "localizations": {
+      "en": "Change filaments between plates.",
+      "it": "Cambia i filamenti tra un piatto e l’altro.",
+      "de": "Filamente zwischen den Platten wechseln.",
+      "fr": "Changez de filaments entre les plateaux."
     }
   },
   "slicer-not-started": {

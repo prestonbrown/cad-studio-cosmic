@@ -208,8 +208,9 @@ printer**, at the end of the list, takes the project's own printer away again. E
 
 Opening the list also reads the chosen printer's preset anew, so a change made in the slicer is taken over.
 
-When the model has more colors than the printer loads filaments, the Plate view and **Open in Slicer** say so.
-The file still opens.
+When a plate has more colors than the printer loads filaments, the Plate view and **Open in Slicer** say so.
+When each plate fits but not all of them with the same filaments, **Open in Slicer** says to change filaments
+between plates. The file opens either way.
 
 The project's printer sets:
 
