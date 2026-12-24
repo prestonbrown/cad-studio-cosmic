@@ -57,6 +57,15 @@
     <release version="@CARGO_PKG_VERSION@" date="2026-12-24">
       <description>
         <ul>
+          <li>Voice typing and input methods such as Fcitx work in the text fields.</li>
+          <li>Escape closes an open menu instead of stopping the agent.</li>
+          <li>The chat stays where it was when a window opens or closes over it.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.2.0" date="2026-12-24">
+      <description>
+        <ul>
           <li>Each project has its own printer, chosen from the ones set up in OrcaSlicer or Bambu Studio or entered by hand. It sets the bed, what the agent designs for, and what Open in Slicer uses.</li>
           <li>The Plate view shows several plates, and Open in Slicer opens them as one project in OrcaSlicer or Bambu Studio.</li>
           <li>The Plate view names parts that do not fit the printer or overlap, and plates with more colors than it loads.</li>

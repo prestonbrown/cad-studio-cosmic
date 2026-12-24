@@ -1,5 +1,11 @@
 # CAD Studio changelog
 
+## 1.2.1 (2026-12-24)
+
+- Voice typing and input methods such as Fcitx work in the text fields.
+- Escape closes an open menu. With the animation speed, drawing page or version compare menu open, it stopped the agent instead.
+- The chat stays where it was when a window such as "Claude Code not found" opens or closes over it.
+
 ## 1.2.0 (2026-12-24)
 
 - The Plate view shows several plates: `plate-2.3mf`, `plate-3.3mf` and so on, and the plates of Bambu Studio and OrcaSlicer projects in `output/`. Choose one in the Parts card.
