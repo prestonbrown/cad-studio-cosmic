@@ -591,6 +591,87 @@ fn write_mesh(out: &mut String, id: usize, name: &str, mesh: &Mesh) {
     *out += "</triangles></mesh></object>\n";
 }
 
+/// OrcaSlicer's filament settings with a value per extruder variant
+/// (`filament_options_with_variant` in its PrintConfig.cpp).
+const ORCA_VARIANT_KEYS: [&str; 63] = [
+    "filament_flow_ratio",
+    "filament_max_volumetric_speed",
+    "filament_ramming_volumetric_speed",
+    "filament_pre_cooling_temperature",
+    "filament_ramming_travel_time",
+    "filament_ramming_volumetric_speed_nc",
+    "filament_pre_cooling_temperature_nc",
+    "filament_ramming_travel_time_nc",
+    "filament_retract_length_nc",
+    "filament_preheat_temperature_delta",
+    "filament_extruder_variant",
+    "filament_retraction_length",
+    "filament_z_hop",
+    "filament_z_hop_types",
+    "filament_retract_lift_above",
+    "filament_retract_lift_below",
+    "filament_retract_lift_enforce",
+    "filament_retract_restart_extra",
+    "filament_retract_length_toolchange",
+    "filament_retract_restart_extra_toolchange",
+    "filament_retraction_speed",
+    "filament_deretraction_speed",
+    "filament_retraction_minimum_travel",
+    "filament_retract_when_changing_layer",
+    "filament_wipe",
+    "filament_wipe_distance",
+    "filament_retract_before_wipe",
+    "filament_retract_after_wipe",
+    "filament_long_retractions_when_cut",
+    "filament_retraction_distances_when_cut",
+    "long_retractions_when_ec",
+    "retraction_distances_when_ec",
+    "nozzle_temperature_initial_layer",
+    "nozzle_temperature",
+    "filament_flush_volumetric_speed",
+    "filament_flush_temp",
+    "filament_cooling_before_tower",
+    "volumetric_speed_coefficients",
+    "filament_adaptive_volumetric_speed",
+    "filament_ironing_flow",
+    "filament_ironing_spacing",
+    "filament_ironing_inset",
+    "filament_ironing_speed",
+    "enable_pressure_advance",
+    "pressure_advance",
+    "adaptive_pressure_advance",
+    "adaptive_pressure_advance_model",
+    "adaptive_pressure_advance_overhangs",
+    "adaptive_pressure_advance_bridges",
+    "fan_min_speed",
+    "fan_max_speed",
+    "additional_cooling_fan_speed",
+    "filament_minimal_purge_on_wipe_tower",
+    "filament_multitool_ramming",
+    "filament_multitool_ramming_volume",
+    "filament_multitool_ramming_flow",
+    "nozzle_temperature_range_low",
+    "nozzle_temperature_range_high",
+    "activate_air_filtration",
+    "activate_air_filtration_during_print",
+    "activate_air_filtration_on_completion",
+    "during_print_exhaust_fan_speed",
+    "complete_print_exhaust_fan_speed",
+];
+
+/// Its filament settings with any number of values, which it shares out again
+/// by the user's presets (`filament_dev_options`).
+const ORCA_DEVICE_KEYS: [&str; 8] = [
+    "filament_dev_ams_drying_ams_limitations",
+    "filament_dev_ams_drying_temperature",
+    "filament_dev_ams_drying_time",
+    "filament_dev_ams_drying_heat_distortion_temperature",
+    "filament_dev_chamber_drying_bed_temperature",
+    "filament_dev_chamber_drying_time",
+    "filament_dev_drying_softening_temperature",
+    "filament_dev_drying_cooling_temperature",
+];
+
 /// The presets merged, the filament's settings repeated once per slot (a
 /// setting with a value per extruder variant contributes them all each time),
 /// and what only a project says.
@@ -598,23 +679,26 @@ fn project_settings(target: &Target, slots: &[[u8; 3]], towers: &[[f64; 2]]) -> 
     let count = slots.len();
     let mut settings: Map<String, Value> = target.printer.settings.clone();
     settings.extend(target.process.settings.clone());
+    let variants = target
+        .filament
+        .strings("filament_extruder_variant")
+        .len()
+        .max(1);
     for (key, value) in &target.filament.settings {
-        let items = match value {
-            Value::Array(items) => items.as_slice(),
-            one => std::slice::from_ref(one),
+        let mut items = match value {
+            Value::Array(items) => items.clone(),
+            one => vec![one.clone()],
         };
-        let repeated = std::iter::repeat_n(items, count)
+        if target.slicer == Slicer::OrcaSlicer {
+            fit_to_slot(key, &mut items, variants);
+        }
+        let repeated = std::iter::repeat_n(&items, count)
             .flatten()
             .cloned()
             .collect();
         settings.insert(key.clone(), Value::Array(repeated));
     }
 
-    let variants = target
-        .filament
-        .strings("filament_extruder_variant")
-        .len()
-        .max(1);
     let nozzles = target.printer.strings("nozzle_diameter").len().max(1);
     let colors: Vec<String> = slots
         .iter()
@@ -711,6 +795,23 @@ fn project_settings(target: &Target, slots: &[[u8; 3]], towers: &[[f64; 2]]) -> 
             .or_insert_with(|| Value::from(vec!["0x0"]));
     }
     Value::Object(settings)
+}
+
+/// Gives a filament setting as many values as OrcaSlicer takes for one slot,
+/// filling up with the first as it does on loading a preset. It finds a slot's
+/// values by their place in the joined list, so one value too many or too few
+/// moves every later slot's.
+fn fit_to_slot(key: &str, items: &mut Vec<Value>, variants: usize) {
+    // not shared out to the slots at all
+    let lists_printers = matches!(key, "compatible_printers" | "compatible_prints");
+    let Some(first) = items.first().cloned() else {
+        return;
+    };
+    if ORCA_VARIANT_KEYS.contains(&key) {
+        items.resize(variants, first);
+    } else if !lists_printers && !ORCA_DEVICE_KEYS.contains(&key) {
+        items.truncate(1);
+    }
 }
 
 const CONTENT_TYPES: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
