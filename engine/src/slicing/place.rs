@@ -44,10 +44,23 @@ fn moved((low, high): Rect, spot: [f64; 2], grown: f64) -> Rect {
 /// the middle, then the whole bed, and the first is taken where the tower and
 /// its brim stand on the bed, off its excluded area and clear of the parts.
 /// Where no spot with room to spare is left, one with none will do, and where
-/// the parts leave no spot at all the tower goes in a corner, over them.
+/// the parts leave no spot at all, the same is tried for the smaller size the
+/// slicer estimates, and then the tower goes in a corner, over them.
 pub(super) fn tower_spot(plate: &Plate, target: &Target) -> [f64; 2] {
     let tower = tower::footprint(plate, target);
-    let brim = tower.brim;
+    let around = tower.brim + tower.overhang;
+    let (spot, clear) = search(plate, target, tower.size, around);
+    if clear {
+        return spot;
+    }
+    match search(plate, target, tower.estimate, around) {
+        (smaller, true) => smaller,
+        _ => spot,
+    }
+}
+
+/// The spot for a tower of `size`, and whether it is clear of the parts.
+fn search(plate: &Plate, target: &Target, size: [f64; 2], brim: f64) -> ([f64; 2], bool) {
     let turn = setting(target, "wipe_tower_rotation_angle", 0.0).to_radians();
     let (sin, cos) = turn.sin_cos();
     // whole for the quarter turns the presets use
@@ -67,12 +80,12 @@ pub(super) fn tower_spot(plate: &Plate, target: &Target) -> [f64; 2] {
     // what is printed, and the room the corners are laid out for
     // one color prints no tower: the spot is then for one the user may add,
     // and the usual room stands for it
-    let printed = if tower.size == [0.0; 2] {
+    let printed = if size == [0.0; 2] {
         turned([0.0; 2], CORNER_ROOM)
     } else {
-        turned([-brim; 2], tower.size.map(|side| side + brim))
+        turned([-brim; 2], size.map(|side| side + brim))
     };
-    let room = [0, 1].map(|axis| CORNER_ROOM[axis].max(tower.size[axis] + brim));
+    let room = [0, 1].map(|axis| CORNER_ROOM[axis].max(size[axis] + brim));
     let (near, far) = turned([0.0; 2], room);
     let corner_margin = MARGIN.max(brim);
     let roomy = turned([-corner_margin; 2], room.map(|side| side + corner_margin));
@@ -81,7 +94,7 @@ pub(super) fn tower_spot(plate: &Plate, target: &Target) -> [f64; 2] {
     // the slicer moves a tower whose unturned body it finds off the bed
     let limits = [0, 1].map(|axis| {
         let first = target.origin[axis] + brim + SLICER_MARGIN;
-        let last = target.origin[axis] + target.bed[axis] - tower.size[axis] - brim - SLICER_MARGIN;
+        let last = target.origin[axis] + target.bed[axis] - size[axis] - brim - SLICER_MARGIN;
         [first, last]
     });
     let kept =
@@ -138,7 +151,7 @@ pub(super) fn tower_spot(plate: &Plate, target: &Target) -> [f64; 2] {
             && clear(moved(printed, spot, 0.0))
     });
     if let Some(spot) = preferred.or_else(|| inward.clone().find(open)) {
-        return spot;
+        return (spot, true);
     }
 
     // the whole bed, the spots nearest a corner first
@@ -163,7 +176,7 @@ pub(super) fn tower_spot(plate: &Plate, target: &Target) -> [f64; 2] {
         spots
     };
     if let Some(spot) = grid(&lines).into_iter().find(open) {
-        return spot;
+        return (spot, true);
     }
 
     // with no room to spare: the spots that stand against a part, the excluded
@@ -184,14 +197,20 @@ pub(super) fn tower_spot(plate: &Plate, target: &Target) -> [f64; 2] {
         line.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
     }
     let spots = grid(&lines);
-    spots
+    let tight = spots
         .iter()
         .copied()
-        .find(|&spot| fits(spot, 0.0) && clear(moved(printed, spot, -1e-6)))
-        // the plate has no room for the tower: the slicer will say so
-        .or_else(|| inward.clone().find(|&spot| stands(spot, roomy)))
+        .find(|&spot| fits(spot, 0.0) && clear(moved(printed, spot, -1e-6)));
+    if let Some(spot) = tight {
+        return (spot, true);
+    }
+    // the plate has no room for the tower: the slicer will say so
+    let over = inward
+        .clone()
+        .find(|&spot| stands(spot, roomy))
         .or_else(|| spots.iter().copied().find(|&spot| fits(spot, 0.0)))
-        .unwrap_or_else(|| kept([left, front]))
+        .unwrap_or_else(|| kept([left, front]));
+    (over, false)
 }
 
 fn round(value: f64) -> f64 {
@@ -204,7 +223,11 @@ fn round(value: f64) -> f64 {
 
 #[cfg(test)]
 mod stock {
-    //! Every printer OrcaSlicer ships, without slicing:
+    //! Every printer OrcaSlicer ships, without slicing. This checks the search
+    //! for a spot and no more: how large a tower is comes from
+    //! `tower::footprint`, which `tests/slicing_write.rs` holds against depths
+    //! measured in G-code.
+    //!
     //! `ORCA_PROFILES=.../resources/profiles cargo test --release -p engine
     //! --lib -- --ignored --nocapture place::stock`.
 
@@ -283,7 +306,7 @@ mod stock {
     impl<'a> Bed<'a> {
         fn new(plate: &Plate, target: &'a Target) -> Self {
             let tower = tower::footprint(plate, target);
-            let brim = tower.brim;
+            let brim = tower.brim + tower.overhang;
             let turn = setting(target, "wipe_tower_rotation_angle", 0.0).to_radians();
             let (sin, cos) = turn.sin_cos();
             let corners: Vec<[f64; 2]> = [-brim, tower.size[0] + brim]
