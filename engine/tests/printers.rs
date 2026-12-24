@@ -149,6 +149,9 @@ fn orca() -> Home {
         "machine",
         json!({"name": "Zed's printer", "inherits": "Acme Big 0.4 nozzle",
                "printable_height": "140", "print_host": "10.9.8.7",
+               "host_type": "moonraker", "printer_agent": "klipper",
+               "print_host_webui": "SECRET-PAGE", "printhost_port": "SECRET-PORT",
+               "flashforge_serial_number": "SECRET-SERIAL",
                "printhost_apikey": "SECRET-KEY", "printhost_password": "SECRET-WORD"}),
     );
     home
@@ -418,6 +421,9 @@ fn an_orca_project_names_the_users_presets_and_no_way_to_reach_a_printer() {
     let settings: Value =
         serde_json::from_str(&entry(&project, "Metadata/project_settings.config")).unwrap();
     assert_eq!(settings["printer_settings_id"], "Zed's printer");
+    // the slicer would reset these to its defaults if they were missing
+    assert_eq!(settings["host_type"], "moonraker");
+    assert_eq!(settings["printer_agent"], "klipper");
     assert_eq!(settings["print_settings_id"], "Fine @Acme");
     assert_eq!(settings["filament_settings_id"], json!(["PLA @Acme"]));
     // process, the one filament, printer
@@ -427,7 +433,7 @@ fn an_orca_project_names_the_users_presets_and_no_way_to_reach_a_printer() {
     );
     assert_eq!(
         settings["different_settings_to_system"],
-        json!(["", "", "printable_height"])
+        json!(["", "", "host_type;printable_height;printer_agent"])
     );
     assert_eq!(
         settings["print_compatible_printers"],

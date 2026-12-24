@@ -73,12 +73,24 @@ const ORCA_PLATES: [&str; 6] = [
     "Supertack Plate",
 ];
 
-/// Whether a setting says how to reach a printer, or how to be let in.
+/// Settings that name the kind of connection, not the printer or a secret.
+/// OrcaSlicer resets the ones a project leaves out to its defaults, and the
+/// user could then not send a print while the project is open.
+const CONNECTION_KINDS: [&str; 5] = [
+    "bbl_use_printhost",
+    "host_type",
+    "printer_agent",
+    "printhost_authorization_type",
+    "printhost_ssl_ignore_revoke",
+];
+
+/// Whether a setting says where a printer is, or how to be let in. OrcaSlicer
+/// keeps the user's own values of these when it opens a project.
 pub fn is_connection_key(key: &str) -> bool {
-    ["print_host", "printhost"]
-        .iter()
-        .any(|start| key.starts_with(start))
-        || [
+    !CONNECTION_KINDS.contains(&key)
+        && [
+            "print_host",
+            "printhost",
             "apikey",
             "api_key",
             "password",
@@ -88,7 +100,6 @@ pub fn is_connection_key(key: &str) -> bool {
         ]
         .iter()
         .any(|part| key.contains(part))
-        || matches!(key, "host_type" | "printer_agent" | "bbl_use_printhost")
 }
 
 #[derive(Debug, thiserror::Error)]
