@@ -7,6 +7,7 @@
 - Open in Slicer opens the file chosen in the Plate view.
 - With Bambu Studio chosen and the printer model set, Open in Slicer opens all the numbered plates as one project. A project you have saved changes into is not overwritten.
 - The Plate view names parts that are past the edge of the bed, above or below it, or overlapping.
+- Colors painted on whole triangles in the slicer show in the Plate view.
 
 ## 1.1.0 (2026-12-23)
 
