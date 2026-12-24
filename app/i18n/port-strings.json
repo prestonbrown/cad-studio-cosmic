@@ -62,5 +62,13 @@
       "de": "Weder uv noch Python 3.10–3.13 wurde gefunden. Installiere uv oder Python 3.12 mit dem Modul venv und versuche es erneut.",
       "fr": "Ni uv ni Python 3.10–3.13 n’ont été trouvés. Installez uv, ou Python 3.12 avec le module venv, et réessayez."
     }
+  },
+  "memoria-grafica-insufficiente": {
+    "localizations": {
+      "en": "Not enough graphics memory to show everything. Closing other programs that use the graphics card can help.",
+      "it": "Memoria grafica insufficiente per mostrare tutto. Può essere utile chiudere altri programmi che usano la scheda grafica.",
+      "de": "Nicht genug Grafikspeicher, um alles anzuzeigen. Es kann helfen, andere Programme zu schließen, die die Grafikkarte nutzen.",
+      "fr": "Mémoire graphique insuffisante pour tout afficher. Fermer d’autres programmes qui utilisent la carte graphique peut aider."
+    }
   }
 }

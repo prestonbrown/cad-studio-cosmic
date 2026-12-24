@@ -134,7 +134,8 @@ use engine::watch::{ReloadKind, WatchHandle, watch_directory};
 use viewer::camera_input::CameraInput;
 use viewer::render::markers;
 use viewer::render::{
-    ModelScene, PartAppearance, PartPose, PartScene, SectionPlane, camera, camera::Preset,
+    ModelScene, PartAppearance, PartPose, PartScene, RETRY_AFTER, SectionPlane, ShortageSignal,
+    camera, camera::Preset,
 };
 use viewer::tools::arrangement::{self, PartGroup};
 use viewer::tools::picking;
@@ -284,6 +285,12 @@ pub enum Message {
     /// One beat of the playback clock — the pane's `time::every(TICK)`
     /// subscription while [`ViewerPane::wants_tick`] holds.
     Tick(Instant),
+    /// The canvas ran out of graphics memory (`true`), or everything fits
+    /// again.
+    MemoryShortage(bool),
+    /// Time to draw again during a shortage: the update itself makes iced
+    /// redraw, and the viewer retries what did not fit.
+    RetryDraw,
     /// The ask-the-agent "create animation" button
     /// (ModelPane.swift:138-146) — the SHELL intercepts it (it sends
     /// the chat prompt); the pane's own arm is a no-op.
@@ -297,6 +304,7 @@ enum PaneEvent {
     Reload(ReloadKind),
     Resized(Size),
     Picked(Option<[f32; 3]>),
+    MemoryShortage(bool),
 }
 
 /// The PaneEvent → Message translation every consumer of the relay uses
@@ -306,6 +314,7 @@ fn relay_message(event: PaneEvent) -> Message {
         PaneEvent::Reload(kind) => Message::Reload(kind),
         PaneEvent::Resized(size) => Message::Resized(size),
         PaneEvent::Picked(hit) => Message::Picked(hit),
+        PaneEvent::MemoryShortage(short) => Message::MemoryShortage(short),
     }
 }
 
@@ -461,6 +470,8 @@ pub struct ViewerPane {
     /// Keeps the platform watch alive; dropped with the pane.
     watch: Option<WatchHandle>,
     events: Sender<PaneEvent>,
+    /// The canvas lacks something for want of graphics memory.
+    memory_short: bool,
     relay: Arc<OutputRelay>,
     last_size: Mutex<Size>,
 }
@@ -552,6 +563,7 @@ impl ViewerPane {
             modifiers: Modifiers::empty(),
             watch,
             events,
+            memory_short: false,
             relay: Arc::new(OutputRelay {
                 id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                 events: Mutex::new(Some(receiver)),
@@ -562,6 +574,10 @@ impl ViewerPane {
         // `reload()` sees every output as changed (ProjectOutput.swift:
         // 38-64): the model, then the plate and the motion study over it
         pane.scene.msaa = MSAA_SAMPLES;
+        let events = pane.events.clone();
+        pane.scene.shortage = ShortageSignal::new(move |short| {
+            let _ = events.send(PaneEvent::MemoryShortage(short));
+        });
         pane.reload_outputs();
         pane.reload_plate();
         pane.reload_motion();
@@ -712,6 +728,8 @@ impl ViewerPane {
             Message::SetSpeed(speed) => self.tools.player.speed = speed,
             Message::ToggleLoops => self.tools.player.loops = !self.tools.player.loops,
             Message::Tick(now) => self.tick(now),
+            Message::MemoryShortage(short) => self.memory_short = short,
+            Message::RetryDraw => {}
             Message::RequestMotionStudy => {}
             // The shell acts on commits; the pane's local half (value snap,
             // draft clear) was applied when the message was emitted.
@@ -886,7 +904,10 @@ impl ViewerPane {
         let clock = self
             .wants_tick()
             .then(|| cosmic::iced::time::every(TICK).map(Message::Tick));
-        Subscription::batch(std::iter::once(relay).chain(clock))
+        let retry = self
+            .memory_short
+            .then(|| cosmic::iced::time::every(RETRY_AFTER).map(|_| Message::RetryDraw));
+        Subscription::batch(std::iter::once(relay).chain(clock).chain(retry))
     }
 
     // ── parameters overlay ───────────────────────────────────────────────
@@ -1027,6 +1048,10 @@ impl ViewerPane {
             .width(Length::Fill)
             .height(Length::Fill)
             .push(content);
+        if self.memory_short {
+            let notice = parts_overlay::view_notice(fl!("memoria-grafica-insufficiente"));
+            stack = stack.push(bottom_center(container(notice).padding([60, 10])));
+        }
         if self.shows_measure_badge() {
             let badge = parts_overlay::view_measure_badge(&self.tools.measure_points, self.unit);
             stack = stack.push(top_center(container(badge).padding(10)));
@@ -2162,6 +2187,19 @@ mod tests {
             SettingsStore::at(root.join("settings.json")),
         );
         (root, pane)
+    }
+
+    /// A shortage reported by the draw path reaches the pane, and so does
+    /// its end.
+    #[test]
+    fn a_memory_shortage_shows_until_it_ends() {
+        let (_, mut pane) = pane("memory-shortage", &[], &["golden/model.3mf"]);
+        let signal = pane.scene.shortage.clone();
+        signal.set(true);
+        pane.pump_pending_pick(Duration::from_secs(5), |pane| pane.memory_short);
+        let _ = pane.view_model_3d(None);
+        signal.set(false);
+        pane.pump_pending_pick(Duration::from_secs(5), |pane| !pane.memory_short);
     }
 
     #[test]

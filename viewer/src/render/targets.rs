@@ -3,6 +3,30 @@
 
 use super::pipelines::Blit;
 
+/// Everything the viewer's pass renders into besides the surface.
+pub(super) struct Targets {
+    /// Depth24PlusStencil8.
+    pub(super) depth: wgpu::TextureView,
+    /// Present iff the sample count is above 1.
+    pub(super) msaa: Option<MsaaTargets>,
+}
+
+impl Targets {
+    /// `blit` is the composite pipeline of a sample count above 1.
+    pub(super) fn new(
+        device: &wgpu::Device,
+        blit: Option<&Blit>,
+        format: wgpu::TextureFormat,
+        sample_count: u32,
+        size: (u32, u32),
+    ) -> Self {
+        Self {
+            depth: depth(device, size, sample_count),
+            msaa: blit.map(|blit| msaa(device, blit, format, sample_count, size)),
+        }
+    }
+}
+
 /// Owned multisample targets, recreated in [`MeshPipeline::prepare_parts`]
 /// only on size change (never per frame). `color` is the sample-`count`
 /// attachment the mesh pass renders into; `resolve` is the single-sample
@@ -13,7 +37,7 @@ pub(super) struct MsaaTargets {
     pub(super) bind_group: wgpu::BindGroup,
 }
 
-pub(super) fn msaa(
+fn msaa(
     device: &wgpu::Device,
     blit: &Blit,
     format: wgpu::TextureFormat,
@@ -68,12 +92,8 @@ pub(super) fn msaa(
     }
 }
 
-pub(super) fn depth(
-    device: &wgpu::Device,
-    size: (u32, u32),
-    sample_count: u32,
-) -> (wgpu::Texture, wgpu::TextureView) {
-    let t = device.create_texture(&wgpu::TextureDescriptor {
+fn depth(device: &wgpu::Device, size: (u32, u32), sample_count: u32) -> wgpu::TextureView {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("viewer depth+stencil"),
         size: wgpu::Extent3d {
             width: size.0.max(1),
@@ -87,6 +107,5 @@ pub(super) fn depth(
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
     });
-    let v = t.create_view(&Default::default());
-    (t, v)
+    texture.create_view(&Default::default())
 }

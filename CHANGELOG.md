@@ -2,6 +2,7 @@
 
 ## 1.0.5 (not released yet)
 
+- Running out of graphics memory no longer closes the app in most cases. The model is drawn without smoothed edges, or a notice says that parts are missing until there is room again.
 - The package now includes the licenses of the libraries and fonts built into it.
 
 ## 1.0.4 (2026-12-22)

@@ -71,6 +71,7 @@ pub mod gpu;
 pub mod grid;
 pub mod lights;
 pub mod markers;
+mod memory;
 pub mod parts;
 mod pipelines;
 mod residency;
@@ -83,6 +84,7 @@ mod test_support;
 pub use camera::{Camera, default_camera, preset_camera};
 pub use grid::{GridMesh, GridVertex, Palette};
 pub use markers::{MarkerMesh, ORANGE};
+pub use memory::{RETRY_AFTER, ShortageSignal, install_handler};
 pub use parts::{
     GpuPart, NEUTRAL, NEUTRAL_LIGHT, PartScene, neutral, srgb_to_linear, srgb_to_linear_f,
 };
@@ -90,11 +92,13 @@ pub use scene::{ModelPrimitive, ModelScene, Themed};
 pub use shaders::{COLLISION_LINEAR, CUT_FACE_LINEAR, GHOST_ALPHA};
 
 pub use engine::parsing::Box3;
+use std::time::Instant;
 use wgpu::util::DeviceExt;
 
+use memory::{OutOfMemory, guarded};
 use pipelines::{Blit, Pipelines};
 use residency::{ResidentGhostPart, ResidentGrid, ResidentPart, ghost_identity, stage_overlay};
-use targets::MsaaTargets;
+use targets::Targets;
 
 /// A scene-space axis (render coords, Y up).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -305,12 +309,13 @@ pub struct MeshPipeline {
     camera_pass_layout: wgpu::PipelineLayout,
     bind_group: wgpu::BindGroup,
     model_layout: wgpu::BindGroupLayout,
-    /// Depth24PlusStencil8, viewer-owned; resized in
-    /// [`MeshPipeline::prepare_parts`].
-    depth: wgpu::TextureView,
-    depth_tex: wgpu::Texture,
+    /// The viewer-owned attachments, resized in
+    /// [`MeshPipeline::prepare_parts`]. `None` when they do not fit in
+    /// graphics memory: nothing draws.
+    targets: Option<Targets>,
     uniform_buf: wgpu::Buffer,
-    residents: Vec<ResidentPart>,
+    /// One slot per scene part; `None` when its buffers do not fit.
+    residents: Vec<Option<ResidentPart>>,
     /// The slots the last prepared frame poses visibly (its `Some` poses,
     /// in slot order) — the draw path's visibility snapshot, taken at
     /// prepare because render has no pose slice to read. This list holds
@@ -342,9 +347,11 @@ pub struct MeshPipeline {
     format: wgpu::TextureFormat,
     /// Present iff `sample_count > 1`.
     blit: Option<Blit>,
-    /// Owned msaa color/resolve textures; `None` at count 1 and until the
-    /// first `prepare_parts` at count > 1.
-    msaa: Option<MsaaTargets>,
+    /// When allocations may be tried again after one failed; `None` while
+    /// everything fits.
+    retry_at: Option<Instant>,
+    /// The last prepared frame lacks something the scene has.
+    incomplete: bool,
     /// The frame mode last prepared (facts #44).
     wireframe: bool,
     /// Vertex uploads since creation — one per part residency. The
@@ -464,15 +471,13 @@ impl MeshPipeline {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         });
         let blit = (sample_count > 1).then(|| pipelines::blit(device, target_format));
-        let (depth_tex, depth) = targets::depth(device, (1, 1), sample_count);
         Self {
             pipelines,
             part_pass_layout,
             camera_pass_layout,
             bind_group,
             model_layout,
-            depth,
-            depth_tex,
+            targets: None,
             uniform_buf,
             residents: Vec::new(),
             drawn: Vec::new(),
@@ -483,11 +488,12 @@ impl MeshPipeline {
             ghost_identity: None,
             cap_buf,
             draw_cap: false,
-            size: (1, 1),
+            size: (0, 0),
             sample_count,
             format: target_format,
             blit,
-            msaa: None,
+            retry_at: None,
+            incomplete: false,
             wireframe: false,
             upload_count: 0,
             alloc_count: 0,
@@ -495,36 +501,84 @@ impl MeshPipeline {
         }
     }
 
-    /// The msaa toggle's in-place rebuild (iced's Storage owns one
-    /// [`MeshPipeline`] per type and cannot hand out replacements):
-    /// recreate every render pipeline and owned attachment at `count`,
-    /// keeping the layouts, buffers, and part residency — the fresh
-    /// pipelines are built against the kept layout objects, so the
-    /// resident bind groups stay valid.
-    fn set_msaa(&mut self, device: &wgpu::Device, count: u32) {
-        self.pipelines = pipelines::build(
-            device,
-            self.format,
-            count,
-            &self.part_pass_layout,
-            &self.camera_pass_layout,
-        );
-        self.blit = (count > 1).then(|| pipelines::blit(device, self.format));
-        self.sample_count = count;
-        self.rebuild_attachments(device, self.size);
+    /// Whether the last prepared frame lacks something the scene has
+    /// because graphics memory ran out. Lost antialiasing does not count.
+    pub fn is_incomplete(&self) -> bool {
+        self.incomplete
     }
 
-    /// Recreate the owned depth/stencil and (at count > 1) msaa
-    /// attachments at `size` and the current sample count.
-    fn rebuild_attachments(&mut self, device: &wgpu::Device, size: (u32, u32)) {
-        let (depth_tex, depth) = targets::depth(device, size, self.sample_count);
-        self.depth_tex = depth_tex;
-        self.depth = depth;
-        self.msaa = self
-            .blit
-            .as_ref()
-            .map(|blit| targets::msaa(device, blit, self.format, self.sample_count, size));
+    /// Build the attachments for `size` at `count` samples, with the render
+    /// pipelines when the count changes, and swap them in once all of them
+    /// fit. iced's Storage owns one [`MeshPipeline`] per type and cannot
+    /// hand out replacements, so a new count is an in-place rebuild; the
+    /// pipelines are built against the kept layout objects, so the resident
+    /// bind groups stay valid.
+    fn rebuild_targets(
+        &mut self,
+        device: &wgpu::Device,
+        size: (u32, u32),
+        count: u32,
+    ) -> Result<(), OutOfMemory> {
+        if count == self.sample_count {
+            self.targets = Some(guarded(device, || {
+                Targets::new(device, self.blit.as_ref(), self.format, count, size)
+            })?);
+        } else {
+            // the attachments first: they are what does not fit, and the
+            // pipelines take long to build
+            let (blit, targets) = guarded(device, || {
+                let blit = (count > 1).then(|| pipelines::blit(device, self.format));
+                let targets = Targets::new(device, blit.as_ref(), self.format, count, size);
+                (blit, targets)
+            })?;
+            self.pipelines = guarded(device, || {
+                pipelines::build(
+                    device,
+                    self.format,
+                    count,
+                    &self.part_pass_layout,
+                    &self.camera_pass_layout,
+                )
+            })?;
+            self.blit = blit;
+            self.targets = Some(targets);
+            self.sample_count = count;
+        }
         self.size = size;
+        Ok(())
+    }
+
+    /// Make the attachments match `size`, at `count` samples if they fit and
+    /// single-sample if not. `may_retry` allows another attempt at a count
+    /// that did not fit before. Returns whether the frame has what it asked
+    /// for.
+    fn fit_targets(
+        &mut self,
+        device: &wgpu::Device,
+        size: (u32, u32),
+        count: u32,
+        may_retry: bool,
+    ) -> bool {
+        let sized = self.targets.is_some() && self.size == size;
+        if sized && self.sample_count == count {
+            return true;
+        }
+        if may_retry {
+            if !sized {
+                self.targets = None;
+            }
+            if self.rebuild_targets(device, size, count).is_ok() {
+                return true;
+            }
+        }
+        if self.targets.is_some() && self.size == size && self.sample_count == 1 {
+            return false;
+        }
+        self.targets = None;
+        // the dropped attachments return their memory on a poll
+        let _ = device.poll(wgpu::PollType::Poll);
+        let _ = self.rebuild_targets(device, size, 1);
+        false
     }
 
     /// Per-frame upload: camera uniform, depth-texture resize to the
@@ -539,7 +593,10 @@ impl MeshPipeline {
     /// content-identity contract; `frame.ghost` follows it too,
     /// whole-scene keyed (see [`ghost_identity`]); `frame.options` picks
     /// the frame's mode, and an `options.msaa` flip triggers the in-place
-    /// rebuild ([`Self::set_msaa`]) before anything else.
+    /// rebuild ([`Self::rebuild_targets`]) before anything else.
+    ///
+    /// What does not fit in graphics memory is left out of the frame and
+    /// tried again after [`RETRY_AFTER`]; [`Self::is_incomplete`] tells.
     pub fn prepare_parts(
         &mut self,
         device: &wgpu::Device,
@@ -569,12 +626,9 @@ impl MeshPipeline {
             frame.appearances.len(),
             scene.parts.len()
         );
-        if options.msaa != self.sample_count {
-            self.set_msaa(device, options.msaa);
-        }
-        if self.size != size {
-            self.rebuild_attachments(device, size);
-        }
+        let may_retry = self.retry_at.is_none_or(|at| Instant::now() >= at);
+        let mut fits = self.fit_targets(device, size, options.msaa, may_retry);
+        self.incomplete = self.targets.is_none();
         queue.write_buffer(
             &self.uniform_buf,
             0,
@@ -587,66 +641,23 @@ impl MeshPipeline {
         // residency also allocates is written per frame below and is not
         // vertex/index data). Parts beyond the scene's length are dropped
         // with their buffers.
-        self.residents.truncate(scene.parts.len());
-        for (i, part) in scene.parts.iter().enumerate() {
-            if self
-                .residents
-                .get(i)
+        self.residents.resize_with(scene.parts.len(), || None);
+        for (slot, part) in self.residents.iter_mut().zip(&scene.parts) {
+            if slot
+                .as_ref()
                 .is_some_and(|r| r.content_hash == part.content_hash)
             {
                 continue;
             }
-            let label = &part.name;
-            let vertex_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(&format!("part {label} vertices")),
-                contents: bytemuck::cast_slice(&part.vertices),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
-            self.alloc_count += 1;
-            self.upload_count += 1;
-            // the edge list rides the same residency: it derives from the
-            // staged vertices, so the hash that triggered this rebuild
-            // covers it too
-            let edge_indices: Vec<u32> = part.edges.iter().flat_map(|&[a, b]| [a, b]).collect();
-            let edge_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(&format!("part {label} edges")),
-                contents: bytemuck::cast_slice(&edge_indices),
-                usage: wgpu::BufferUsages::INDEX,
-            });
-            let edge_count = edge_indices.len() as u32;
-            // zeroed: the pose write below fills it before any draw can
-            // read it
-            let model_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(&format!("part {label} model")),
-                contents: bytemuck::bytes_of(&Model {
-                    transform: [[0.0; 4]; 4],
-                    collision: 0.0,
-                    alpha: 0.0,
-                    _pad: [0.0; 2],
-                }),
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            });
-            let model_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                layout: &self.model_layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: model_buf.as_entire_binding(),
-                }],
-                label: Some(&format!("part {label} model bindings")),
-            });
-            let resident = ResidentPart {
-                content_hash: part.content_hash,
-                vertex_buf,
-                vertex_count: part.vertices.len() as u32,
-                edge_buf,
-                edge_count,
-                model_bg,
-                model_buf,
-            };
-            if i < self.residents.len() {
-                self.residents[i] = resident;
+            *slot = None;
+            if may_retry {
+                *slot = ResidentPart::upload(device, queue, &self.model_layout, part).ok();
+            }
+            if slot.is_some() {
+                self.alloc_count += 1;
+                self.upload_count += 1;
             } else {
-                self.residents.push(resident);
+                self.incomplete = true;
             }
         }
         // The pose+appearance path: every visible part's model uniform
@@ -660,19 +671,19 @@ impl MeshPipeline {
         self.drawn.clear();
         self.drawn_translucent.clear();
         for (i, (pose, look)) in frame.poses.iter().zip(frame.appearances).enumerate() {
-            if pose.is_none() {
+            let (Some(transform), Some(resident)) = (*pose, &self.residents[i]) else {
                 continue;
-            }
+            };
             if look.translucent && !look.collision {
                 self.drawn_translucent.push(i);
             } else {
                 self.drawn.push(i);
             }
             queue.write_buffer(
-                &self.residents[i].model_buf,
+                &resident.model_buf,
                 0,
                 bytemuck::bytes_of(&Model {
-                    transform: pose.expect("drawn slots pose Some"),
+                    transform,
                     collision: look.collision as u32 as f32,
                     alpha: if look.translucent {
                         TRANSLUCENT_ALPHA
@@ -696,16 +707,20 @@ impl MeshPipeline {
         // parts: an unchanged grid or marker set costs zero overlay bytes
         // however the camera moves; `None` drops the slot (the app's grid
         // toggle, the measure flow's clear)
-        stage_overlay(
-            &mut self.grid,
-            device,
-            grid.map(|g| (g.content_hash, &g.vertices[..], "grid overlay")),
-        );
-        stage_overlay(
-            &mut self.marker,
-            device,
-            markers.map(|m| (m.content_hash, &m.vertices[..], "measure marker")),
-        );
+        for (slot, mesh) in [
+            (
+                &mut self.grid,
+                grid.map(|g| (g.content_hash, &g.vertices[..], "grid overlay")),
+            ),
+            (
+                &mut self.marker,
+                markers.map(|m| (m.content_hash, &m.vertices[..], "measure marker")),
+            ),
+        ] {
+            if stage_overlay(slot, device, queue, mesh, may_retry).is_err() {
+                self.incomplete = true;
+            }
+        }
         // Ghost residency — the same content-identity contract, whole-scene
         // keyed: every ghost buffer rebuilds when the ghost scene's
         // identity changes (a compare-version swap, upstream's ghostID),
@@ -713,38 +728,43 @@ impl MeshPipeline {
         // unchanged comparison never re-uploads ghost bytes.
         let ghost_id = ghost.map(ghost_identity);
         if ghost_id != self.ghost_identity {
-            self.ghost_residents = ghost
-                .map(|ghost| {
-                    ghost
-                        .parts
-                        .iter()
-                        .map(|part| {
-                            let label = &part.name;
-                            let vertex_buf =
-                                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                                    label: Some(&format!("ghost {label} vertices")),
-                                    contents: bytemuck::cast_slice(&part.vertices),
-                                    usage: wgpu::BufferUsages::VERTEX,
-                                });
-                            let edge_indices: Vec<u32> =
-                                part.edges.iter().flat_map(|&[a, b]| [a, b]).collect();
-                            let edge_buf =
-                                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                                    label: Some(&format!("ghost {label} edges")),
-                                    contents: bytemuck::cast_slice(&edge_indices),
-                                    usage: wgpu::BufferUsages::INDEX,
-                                });
-                            self.ghost_upload_count += 1;
-                            ResidentGhostPart {
-                                vertex_buf,
-                                edge_buf,
-                                edge_count: edge_indices.len() as u32,
-                            }
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            self.ghost_identity = ghost_id;
+            self.ghost_residents.clear();
+            self.ghost_identity = None;
+            let uploaded = match ghost {
+                None => Ok(Vec::new()),
+                Some(_) if !may_retry => Err(OutOfMemory),
+                Some(ghost) => ghost
+                    .parts
+                    .iter()
+                    .map(|part| ResidentGhostPart::upload(device, queue, part))
+                    .collect(),
+            };
+            match uploaded {
+                Ok(residents) => {
+                    self.ghost_upload_count += residents.len() as u32;
+                    self.ghost_residents = residents;
+                    self.ghost_identity = ghost_id;
+                }
+                Err(OutOfMemory) => self.incomplete = true,
+            }
+        }
+        fits &= !self.incomplete;
+        if fits {
+            if self.retry_at.take().is_some() {
+                memory::log(format_args!("graphics memory is available again"));
+            }
+        } else if may_retry {
+            if self.retry_at.is_none() {
+                memory::log(format_args!(
+                    "not enough graphics memory: {}",
+                    if self.incomplete {
+                        "the picture is incomplete"
+                    } else {
+                        "drawing without antialiasing"
+                    }
+                ));
+            }
+            self.retry_at = Some(Instant::now() + RETRY_AFTER);
         }
     }
 
@@ -788,7 +808,8 @@ impl MeshPipeline {
         self.drawn
             .iter()
             .chain(&self.drawn_translucent)
-            .map(|&i| self.residents[i].edge_count)
+            .filter_map(|&i| self.residents[i].as_ref())
+            .map(|resident| resident.edge_count)
             .sum()
     }
 
@@ -824,6 +845,9 @@ impl MeshPipeline {
         {
             return; // nothing visible was prepared
         }
+        let Some(targets) = &self.targets else {
+            return; // no memory for the attachments
+        };
         let set_vp = |pass: &mut wgpu::RenderPass| {
             pass.set_viewport(
                 viewport[0],
@@ -837,7 +861,7 @@ impl MeshPipeline {
         // one depth/stencil state for both paths: cleared every frame, so
         // winding parity never leaks across frames
         let depth_stencil = wgpu::RenderPassDepthStencilAttachment {
-            view: &self.depth,
+            view: &targets.depth,
             depth_ops: Some(wgpu::Operations {
                 load: wgpu::LoadOp::Clear(1.0),
                 store: wgpu::StoreOp::Store,
@@ -847,7 +871,7 @@ impl MeshPipeline {
                 store: wgpu::StoreOp::Store,
             }),
         };
-        if let Some(msaa) = &self.msaa {
+        if let Some(msaa) = &targets.msaa {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("viewer mesh pass (msaa)"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -923,6 +947,11 @@ impl MeshPipeline {
         }
     }
 
+    /// The resident parts in `slots`.
+    fn resident_parts<'a>(&'a self, slots: &'a [usize]) -> impl Iterator<Item = &'a ResidentPart> {
+        slots.iter().filter_map(|&i| self.residents[i].as_ref())
+    }
+
     /// Part draws — one bind group + vertex buffer + draw per DRAWN part
     /// (the last prepared frame's visible slots; hidden parts are absent):
     /// the opaque set first (filled triangles or the wireframe hairline
@@ -938,8 +967,7 @@ impl MeshPipeline {
         if self.wireframe {
             // facts #44: same material and opacity as fill, hairline list
             pass.set_pipeline(&self.pipelines.line);
-            for &i in &self.drawn {
-                let resident = &self.residents[i];
+            for resident in self.resident_parts(&self.drawn) {
                 pass.set_bind_group(1, &resident.model_bg, &[]);
                 draw_edges(
                     pass,
@@ -950,8 +978,7 @@ impl MeshPipeline {
             }
         } else {
             pass.set_pipeline(&self.pipelines.mesh);
-            for &i in &self.drawn {
-                let resident = &self.residents[i];
+            for resident in self.resident_parts(&self.drawn) {
                 pass.set_bind_group(1, &resident.model_bg, &[]);
                 pass.set_vertex_buffer(0, resident.vertex_buf.slice(..));
                 pass.draw(0..resident.vertex_count, 0..1);
@@ -986,8 +1013,7 @@ impl MeshPipeline {
         if !self.drawn_translucent.is_empty() {
             if self.wireframe {
                 pass.set_pipeline(&self.pipelines.line_blend);
-                for &i in &self.drawn_translucent {
-                    let resident = &self.residents[i];
+                for resident in self.resident_parts(&self.drawn_translucent) {
                     pass.set_bind_group(1, &resident.model_bg, &[]);
                     draw_edges(
                         pass,
@@ -998,8 +1024,7 @@ impl MeshPipeline {
                 }
             } else {
                 pass.set_pipeline(&self.pipelines.mesh_blend);
-                for &i in &self.drawn_translucent {
-                    let resident = &self.residents[i];
+                for resident in self.resident_parts(&self.drawn_translucent) {
                     pass.set_bind_group(1, &resident.model_bg, &[]);
                     pass.set_vertex_buffer(0, resident.vertex_buf.slice(..));
                     pass.draw(0..resident.vertex_count, 0..1);

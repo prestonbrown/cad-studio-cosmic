@@ -382,6 +382,14 @@ pub fn view_measure_badge(points: &[[f32; 3]], unit: MeasurementUnit) -> Element
         .into()
 }
 
+/// A short notice over the canvas, in the measure badge's capsule.
+pub fn view_notice(message: String) -> Element<'static, Message> {
+    container(text(message).size(12).class(Tone::Primary.text(BACKDROP)))
+        .padding([5.0, 10.0])
+        .class(surface::material_fill(Corner::Capsule))
+        .into()
+}
+
 // ─── section controls (ModelPane.swift:181-200) ────────────────────────────
 
 /// The bottom-center section capsule: the X/Y/Z segmented picker

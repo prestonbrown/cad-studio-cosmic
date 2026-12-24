@@ -3,9 +3,8 @@
 
 use std::hash::Hasher;
 
-use wgpu::util::DeviceExt;
-
-use super::{GridVertex, PartScene};
+use super::memory::{OutOfMemory, filled_buffer, guarded};
+use super::{GpuPart, GridVertex, Model, PartScene};
 
 /// A part's GPU residency: its vertex buffer, draw count, and the content
 /// identity the buffer currently holds — the transform is NOT part of it
@@ -27,6 +26,78 @@ pub(super) struct ResidentPart {
     pub(super) model_buf: wgpu::Buffer,
 }
 
+impl ResidentPart {
+    pub(super) fn upload(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        model_layout: &wgpu::BindGroupLayout,
+        part: &GpuPart,
+    ) -> Result<Self, OutOfMemory> {
+        let label = &part.name;
+        let vertex_buf = filled_buffer(
+            device,
+            queue,
+            &format!("part {label} vertices"),
+            bytemuck::cast_slice(&part.vertices),
+            wgpu::BufferUsages::VERTEX,
+        )?;
+        // the edge list derives from the staged vertices, so the content
+        // hash covers it too
+        let (edge_buf, edge_count) =
+            edge_buffer(device, queue, &format!("part {label} edges"), &part.edges)?;
+        // zeroed until the frame's pose write, which precedes any draw
+        let model_buf = filled_buffer(
+            device,
+            queue,
+            &format!("part {label} model"),
+            bytemuck::bytes_of(&Model {
+                transform: [[0.0; 4]; 4],
+                collision: 0.0,
+                alpha: 0.0,
+                _pad: [0.0; 2],
+            }),
+            wgpu::BufferUsages::UNIFORM,
+        )?;
+        let model_bg = guarded(device, || {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                layout: model_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: model_buf.as_entire_binding(),
+                }],
+                label: Some(&format!("part {label} model bindings")),
+            })
+        })?;
+        Ok(Self {
+            content_hash: part.content_hash,
+            vertex_buf,
+            vertex_count: part.vertices.len() as u32,
+            edge_buf,
+            edge_count,
+            model_bg,
+            model_buf,
+        })
+    }
+}
+
+/// A line list as a u32 index buffer, with its index count.
+fn edge_buffer(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    edges: &[[u32; 2]],
+) -> Result<(wgpu::Buffer, u32), OutOfMemory> {
+    let indices = edges.as_flattened();
+    let buffer = filled_buffer(
+        device,
+        queue,
+        label,
+        bytemuck::cast_slice(indices),
+        wgpu::BufferUsages::INDEX,
+    )?;
+    Ok((buffer, indices.len() as u32))
+}
+
 /// An overlay's GPU residency — the same content-identity contract as
 /// [`ResidentPart`], over the unlit meshes staged by [`grid::geometry`]
 /// and [`markers::geometry`].
@@ -40,29 +111,42 @@ pub(super) struct ResidentGrid {
 /// slots (`grid`, `marker`) share: (re)build the vertex buffer only when
 /// the content identity differs from what the slot holds; `None` drops
 /// the slot entirely. `label` names the buffer for debuggers.
+///
+/// A mesh that does not fit leaves the slot empty; `may_allocate` false
+/// leaves it empty without trying.
 pub(super) fn stage_overlay(
     slot: &mut Option<ResidentGrid>,
     device: &wgpu::Device,
+    queue: &wgpu::Queue,
     mesh: Option<(u64, &[GridVertex], &str)>,
-) {
-    if let Some((content_hash, vertices, label)) = mesh {
-        if !slot
-            .as_ref()
-            .is_some_and(|r| r.content_hash == content_hash)
-        {
-            *slot = Some(ResidentGrid {
-                content_hash,
-                vertex_buf: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some(&format!("{label} vertices")),
-                    contents: bytemuck::cast_slice(vertices),
-                    usage: wgpu::BufferUsages::VERTEX,
-                }),
-                vertex_count: vertices.len() as u32,
-            });
-        }
-    } else {
+    may_allocate: bool,
+) -> Result<(), OutOfMemory> {
+    let Some((content_hash, vertices, label)) = mesh else {
         *slot = None;
+        return Ok(());
+    };
+    if slot
+        .as_ref()
+        .is_some_and(|r| r.content_hash == content_hash)
+    {
+        return Ok(());
     }
+    *slot = None;
+    if !may_allocate {
+        return Err(OutOfMemory);
+    }
+    *slot = Some(ResidentGrid {
+        content_hash,
+        vertex_buf: filled_buffer(
+            device,
+            queue,
+            &format!("{label} vertices"),
+            bytemuck::cast_slice(vertices),
+            wgpu::BufferUsages::VERTEX,
+        )?,
+        vertex_count: vertices.len() as u32,
+    });
+    Ok(())
 }
 
 /// A ghost part's GPU residency — [`ResidentPart`] minus the model
@@ -74,6 +158,30 @@ pub(super) struct ResidentGhostPart {
     pub(super) vertex_buf: wgpu::Buffer,
     pub(super) edge_buf: wgpu::Buffer,
     pub(super) edge_count: u32,
+}
+
+impl ResidentGhostPart {
+    pub(super) fn upload(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        part: &GpuPart,
+    ) -> Result<Self, OutOfMemory> {
+        let label = &part.name;
+        let vertex_buf = filled_buffer(
+            device,
+            queue,
+            &format!("ghost {label} vertices"),
+            bytemuck::cast_slice(&part.vertices),
+            wgpu::BufferUsages::VERTEX,
+        )?;
+        let (edge_buf, edge_count) =
+            edge_buffer(device, queue, &format!("ghost {label} edges"), &part.edges)?;
+        Ok(Self {
+            vertex_buf,
+            edge_buf,
+            edge_count,
+        })
+    }
 }
 
 /// Whole-scene identity of a ghost [`PartScene`]: the part count and every

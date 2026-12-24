@@ -422,3 +422,5 @@ acp-permission-more =
     }
 # Port addition (no upstream key).
 python-not-found = Neither uv nor Python 3.10–3.13 was found. Install uv, or Python 3.12 with the venv module, and try again.
+# Port addition (no upstream key).
+memoria-grafica-insufficiente = Not enough graphics memory to show everything. Closing other programs that use the graphics card can help.

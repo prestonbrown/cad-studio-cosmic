@@ -12,7 +12,7 @@ use iced::{Rectangle, mouse};
 
 use super::{
     Camera, Frame, GridMesh, MarkerMesh, MeshPipeline, Options, PartAppearance, PartPose,
-    PartScene, SectionPlane, camera, grid,
+    PartScene, SectionPlane, ShortageSignal, camera, grid, memory,
 };
 
 /// Identity poses for every slot of an n-part scene — the assembled
@@ -64,6 +64,9 @@ pub struct ModelScene {
     pub show_grid: bool,
     /// Wireframe mode (upstream `showsWireframe` — facts #44).
     pub wireframe: bool,
+    /// Told when a frame has to leave something out for lack of graphics
+    /// memory, and when it no longer does.
+    pub shortage: ShortageSignal,
     /// Samples per pixel, 1 or 4 (the example's `m` toggle): flows into
     /// `Options::msaa`, whose flip rebuilds the pipeline in place.
     pub msaa: u32,
@@ -113,6 +116,7 @@ impl ModelScene {
             ghost: None,
             show_grid: true,
             wireframe: false,
+            shortage: ShortageSignal::default(),
             msaa: 1,
             orbit,
             bed: None,
@@ -166,6 +170,7 @@ impl ModelScene {
             ghost: self.ghost.clone(),
             camera: self.orbit.camera(aspect),
             section: self.section,
+            shortage: self.shortage.clone(),
             options: Options {
                 wireframe: self.wireframe,
                 msaa: self.msaa,
@@ -277,6 +282,7 @@ pub struct ModelPrimitive {
     ghost: Option<Arc<PartScene>>,
     camera: Camera,
     section: Option<SectionPlane>,
+    shortage: ShortageSignal,
     options: Options,
 }
 
@@ -304,6 +310,7 @@ impl shader::Primitive for ModelPrimitive {
             options: self.options,
         };
         pipeline.prepare_parts(device, queue, (size.width, size.height), &frame);
+        self.shortage.set(pipeline.is_incomplete());
     }
 
     fn render(
@@ -331,6 +338,7 @@ impl shader::Primitive for ModelPrimitive {
 
 impl shader::Pipeline for MeshPipeline {
     fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+        memory::install_handler(device);
         MeshPipeline::new(device, queue, format)
     }
 }
