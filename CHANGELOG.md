@@ -1,5 +1,14 @@
 # CAD Studio changelog
 
+## 1.4.0 (not released)
+
+- Project Settings, in the Model menu, holds the project's printer, a printer for each plate and the filament types.
+- Give a plate its own printer. Open in Slicer then opens one slicer project for each printer, in that printer's slicer. Printers that fit the plate are listed first.
+- The agent says which filament type each color prints in. Change it for all colors or for one, or set a default in Settings. Open in Slicer chooses those filaments.
+- Open in Slicer asks which printer to use when the project has none, and keeps the answer.
+- The default printer in Settings is chosen from the printers set up in OrcaSlicer and Bambu Studio, or entered by hand.
+- The Python helper ends when the app does, even after a crash.
+
 ## 1.3.0 (not released)
 
 - CAD Studio runs once, with a window for each project. Start it again for the welcome window and open the next project there. Two projects use about a third less memory than before.

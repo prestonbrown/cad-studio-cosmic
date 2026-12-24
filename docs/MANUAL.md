@@ -13,7 +13,7 @@ see the [README](../README.md).
 - [While the agent works](#while-the-agent-works)
 - [Changing parameters](#changing-parameters)
 - [The 3D viewer](#the-3d-viewer)
-- [The project's printer](#the-projects-printer)
+- [Project settings](#project-settings)
 - [Parts and the print plate](#parts-and-the-print-plate)
 - [Animation](#animation)
 - [The technical drawing](#the-technical-drawing)
@@ -33,10 +33,10 @@ A setup sheet asks how you print:
 | Field | Choices |
 |---|---|
 | Printer type | FDM (filament), Multi-material FDM, Resin, SLS (powder) |
-| Model | Optional, for example the name of your printer. The agent uses it for the build volume. |
+| Default printer | Optional. One set up in OrcaSlicer or Bambu Studio, or one you enter. See [Project settings](#the-printer). |
 | Units | Millimeters, centimeters, meters, inches |
 
-![The setup sheet asking for printer type, model and units](images/setup.png)
+![The setup sheet asking for printer type, default printer and units](images/setup.png)
 
 Click **Continue**. You can change all three later in Settings.
 
@@ -198,26 +198,24 @@ The bar under the model has, from the left:
 
 ![The model cut open along X, with the axis buttons and position slider](images/section.png)
 
-## The project's printer
+## Project settings
 
-Each project can have its own printer. Choose it next to **Printer** at the top left of the 3D view, or in the
-**Create New Project** sheet. A new project starts with the printer you chose last.
+**Model > Project Settings…** holds the project's printer, a printer for each plate and the filament types. The
+printer's name at the top left of the 3D view opens it too.
+
+![Project settings: the printer, a printer for each plate and the filament types](images/project-settings.png)
+
+### The printer
 
 The list shows the printers set up in OrcaSlicer and Bambu Studio, your own presets first. For any other, choose
-**Enter a printer…** and type its name, bed width and depth, print height and nozzle. **Filaments** sets how
-many it can load at once, from 1 to 16.
+**Enter a printer…** and type its name, bed width and depth, print height and nozzle. **Filaments loaded at
+once** goes from 1 to 16.
 
-Under the printer's name are its slicer, bed and nozzle; point at the name to read all of it. **Use the default
-printer**, at the end of the list, takes the project's own printer away again. Escape closes the list.
+A new project starts with the default printer from Settings, else the printer you chose last. **Use the default
+printer**, at the end of the list, takes the project's own printer away again.
 
-Opening the list also reads the chosen printer's preset anew, so a change made in the slicer is taken over.
-
-When a plate has more colors than the printer loads filaments, the Plate view and **Open in Slicer** say so.
-When each plate fits but not all of them with the same filaments, **Open in Slicer** says to change filaments
-between plates. The file opens either way. A project you saved from a slicer has
-its own filaments and is not checked.
-
-If a newer slicer keeps its presets in a form the app cannot read, the list and **Open in Slicer** say so.
+Opening the list also reads the chosen printer's preset anew, so a change made in the slicer is taken over. If a
+newer slicer keeps its presets in a form the app cannot read, the list and **Open in Slicer** say so.
 
 The project's printer sets:
 
@@ -227,7 +225,28 @@ The project's printer sets:
   type in Settings is resin or SLS. Changing the printer is told to the agent with your next message;
 - what **Open in Slicer** does.
 
-A project without a printer of its own uses the printer type and model in Settings.
+When a plate has more colors than the printer loads filaments, the Plate view and **Open in Slicer** say so.
+When each plate fits but not all of them with the same filaments, **Open in Slicer** says to change filaments
+between plates. The file opens either way. A project you saved from a slicer has its own filaments and is not
+checked.
+
+### A printer for each plate
+
+With several numbered plates, each can have a printer of its own. The others use the project's printer. Printers
+too small for the plate, or loading too few filaments, are listed last under a heading that says so.
+
+The Plate view checks each plate against its own printer.
+
+### Filament types
+
+The agent chooses a filament type for the project, and another for a color when the part needs it, such as TPU
+for a gasket. **(design)** marks its choice.
+
+- **Filament type** sets one type for every color.
+- The rows under it set the type of one color. Each names the parts in that color.
+
+Where neither you nor the agent chose, the default filament from Settings is used, else the printer's own.
+Types can only differ between colors.
 
 ## Parts and the print plate
 
@@ -312,10 +331,17 @@ The buttons at the right of the header, also in the **Model** menu:
 - **Export Package** writes a ZIP with `model.py` and everything in `output/`.
 - **Open in Slicer** opens the file chosen in the Plate view, or the model when there is no plate.
 
-With a printer from OrcaSlicer or Bambu Studio chosen for the project, **Open in Slicer** opens that slicer.
-The numbered plates, even a single one, open as one project set up for that printer. A slicer project of your
-own opens unchanged. If the printer's slicer is not installed, the plain plate opens in the slicer from
-Settings and a notice says so.
+If neither the project nor Settings has a printer, **Open in Slicer** asks which one the plates are for and keeps
+the answer for the project. **Open Without a Printer** is kept too, until you choose one.
+
+With a printer from OrcaSlicer or Bambu Studio, **Open in Slicer** opens that slicer. The numbered plates, even
+a single one, open as one project set up for that printer, with the filament types chosen. Plates for different
+printers open as one project for each printer, and a notice lists them. A slicer project of your own opens
+unchanged. If the printer's slicer is not installed, the plain plate opens in the slicer from Settings and a
+notice says so.
+
+When the slicer has no preset of a filament type for the printer, a notice names the type and the printer's
+default filament is used.
 
 Otherwise it uses the slicer chosen in Settings. With Bambu Studio chosen in Settings and a printer model it knows, opening `plate.3mf` or another numbered
 plate opens all the numbered plates as one project, set up with that printer's default settings. The project is
@@ -345,7 +371,8 @@ Open with Ctrl+comma.
 | New projects location | Documents, or your home folder without one | Where the folder chooser starts |
 | Language | System Language | English, German, French or Italian. Applies at the next start. |
 | Printer type, Default printer, Units | FDM, empty, millimeters | As in the setup sheet. The default printer is used by projects without a printer of their own. |
-| Slicer | System default | What **Open in Slicer** uses: your desktop's application for 3MF files, or an installed application that opens them. If the chosen one is gone or does not start, the default is used. |
+| Default filament | Printer's default | The filament type where neither the project nor the agent sets one |
+| Slicer | System default | What **Open in Slicer** uses for a project without a printer: your desktop's application for 3MF files, or an installed application that opens them. If the chosen one is gone or does not start, the default is used. |
 
 ### Agent
 

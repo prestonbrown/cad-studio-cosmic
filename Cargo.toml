@@ -4,7 +4,7 @@ members = ["engine", "viewer", "app"]
 
 [workspace.package]
 edition = "2024"
-version = "1.3.0"
+version = "1.4.0"
 license = "MIT"
 
 [workspace.dependencies]
