@@ -482,3 +482,5 @@ plate-too-tall = {$part} dépasse la hauteur de l’imprimante de {$distance}
 slicer-missing = {$slicer} n’est pas installé ; seul ce plateau a été ouvert.
 
 printer-default-setting = Projets sans imprimante
+
+slicer-preset-missing = Le profil de l’imprimante est introuvable dans son slicer ; seul ce plateau a été ouvert.

@@ -39,7 +39,7 @@ use crate::recents::{self, Recents};
 use crate::settings_store::SettingsStore;
 use crate::sheets;
 use crate::shortcuts::{Context, KeyBind, bare, ctrl, ctrl_shift};
-use crate::slicer_printers::{self, Places};
+use crate::slicer_printers;
 use crate::windows::about;
 use crate::windows::project::{self, ProjectWindow};
 use crate::windows::settings::{self, SettingsState};
@@ -763,10 +763,11 @@ impl CadStudio {
                     return Task::none();
                 };
                 Task::future(async move {
-                    let printers =
-                        tokio::task::spawn_blocking(|| slicer_printers::installed(&Places::here()))
-                            .await
-                            .unwrap_or_default();
+                    let printers = tokio::task::spawn_blocking(|| {
+                        slicer_printers::installed(&slicer_printers::here())
+                    })
+                    .await
+                    .unwrap_or_default();
                     Message::Welcome(welcome::Message::NewSheet(
                         welcome::new_project::Message::Printer(printer_choice::Message::Listed(
                             number, printers,

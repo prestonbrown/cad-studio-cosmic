@@ -22,17 +22,15 @@ pub struct Places {
     pub host_copy: Option<PathBuf>,
 }
 
-impl Places {
-    /// This user's, on this machine.
-    pub fn here() -> Places {
-        Places {
-            home: std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .unwrap_or_default(),
-            system: PathBuf::from("/"),
-            host_copy: engine::host::through_portal()
-                .then(|| engine::storage::cache_dir().join("slicer-profiles")),
-        }
+/// This user's slicer files on this machine.
+pub fn here() -> Places {
+    Places {
+        home: std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default(),
+        system: PathBuf::from("/"),
+        host_copy: engine::host::through_portal()
+            .then(|| engine::storage::cache_dir().join("slicer-profiles")),
     }
 }
 

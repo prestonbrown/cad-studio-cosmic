@@ -1,16 +1,20 @@
-//! What "Open in Slicer" hands over. Bambu Studio takes several plates in
-//! one project file, so its plain plates are joined into one; anything else
-//! opens as it is.
+//! What "Open in Slicer" hands over, and to which slicer. A project made for
+//! a printer of a slicer has its plain plates joined into a project for that
+//! printer. Without one, Bambu Studio set as the slicer gets them joined for
+//! the app-wide printer. Anything else opens as it is.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use engine::parsing::slicer::Plate;
 use engine::parsing::threemf::parse_3mf;
+use engine::printers::{Printer, PrinterSource, Slicer};
 use engine::project::{folder, plates};
-use engine::slicing::presets::{PresetLibrary, copy_profiles, profile_dirs, system_profile_dirs};
+use engine::slicer_apps::{self, SlicerApp};
+use engine::slicing::presets::Target;
 use engine::slicing::save::save_project;
 use engine::slicing::write::write_project;
+
+use crate::slicer_printers::{self, Places};
 
 /// The file picked to open and the settings that decide what becomes of it.
 #[derive(Debug, Clone)]
@@ -20,13 +24,12 @@ pub struct Request {
     /// The desktop id of the slicer chosen in Settings.
     pub slicer: Option<String>,
     pub printer_model: Option<String>,
-    /// The user's home, where their own Flatpak installs are.
-    pub home: PathBuf,
-    /// The root the system-wide installs are looked for under.
-    pub system: PathBuf,
-    /// Inside a Flatpak, where the host's system-wide presets are copied to
-    /// be read: a folder the host sees at the same path.
-    pub host_copy: Option<PathBuf>,
+    /// The project's own printer.
+    pub printer: Option<Printer>,
+    /// Where the slicers' presets are.
+    pub places: Places,
+    /// The installed applications; `None` to have them listed.
+    pub apps: Option<Vec<SlicerApp>>,
 }
 
 impl Request {
@@ -36,18 +39,16 @@ impl Request {
         file: PathBuf,
         slicer: Option<String>,
         printer_model: Option<String>,
+        printer: Option<Printer>,
     ) -> Request {
         Request {
             project_root,
             file,
             slicer,
             printer_model,
-            home: std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .unwrap_or_default(),
-            system: PathBuf::from("/"),
-            host_copy: engine::host::through_portal()
-                .then(|| engine::storage::cache_dir().join("slicer-profiles")),
+            printer,
+            places: slicer_printers::here(),
+            apps: None,
         }
     }
 }
@@ -63,12 +64,19 @@ pub enum Note {
     NoPresets,
     /// Joining failed.
     NotJoined,
+    /// The project's printer is of a slicer that is not installed.
+    SlicerMissing(Slicer),
+    /// The project's printer is no longer among its slicer's presets.
+    PresetMissing,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Opening {
     pub file: PathBuf,
     pub note: Option<Note>,
+    /// The desktop id of the application to open it with; `None` for the
+    /// system default.
+    pub slicer: Option<String>,
 }
 
 /// Why the file opens as it is.
@@ -82,28 +90,88 @@ enum Skip {
 /// Reads presets and plates and writes the project, so call it off the UI
 /// thread.
 pub fn prepare(request: &Request) -> Opening {
-    let (file, note) = match join(request) {
+    let mut slicer = request.slicer.clone();
+    let source = request.printer.as_ref().map(|printer| &printer.source);
+    let joined = match source {
+        // a slicer project of the user's opens as itself
+        _ if plates::is_slicer_project(&request.file) => Err(Skip::Quietly),
+        Some(source @ PrinterSource::Preset { slicer: wanted, .. }) => {
+            let apps = match &request.apps {
+                Some(apps) => apps.clone(),
+                None => slicer_apps::installed(),
+            };
+            match app_for(*wanted, &apps, request.slicer.as_deref()) {
+                Some(app) => {
+                    slicer = Some(app);
+                    join_for_printer(request, source)
+                }
+                None => Err(Skip::Tell(Note::SlicerMissing(*wanted))),
+            }
+        }
+        Some(PrinterSource::Manual) | None => join_for_setting(request),
+    };
+    let (file, note) = match joined {
         Ok(project) => (project, None),
         Err(Skip::Quietly) => (request.file.clone(), None),
         Err(Skip::Tell(note)) => (request.file.clone(), Some(note)),
     };
-    Opening { file, note }
+    Opening { file, note, slicer }
+}
+
+/// The installed application that is `wanted`: the one set in Settings if it
+/// is, else the first.
+fn app_for(wanted: Slicer, apps: &[SlicerApp], setting: Option<&str>) -> Option<String> {
+    let mark = match wanted {
+        Slicer::BambuStudio => "bambustudio",
+        Slicer::OrcaSlicer => "orcaslicer",
+    };
+    let named = |text: &str| {
+        let plain: String = text.chars().filter(char::is_ascii_alphanumeric).collect();
+        plain.to_lowercase().contains(mark)
+    };
+    let mut found = apps.iter().filter(|app| named(&app.id) || named(&app.name));
+    let first = found.clone().next();
+    found
+        .find(|app| Some(app.id.as_str()) == setting)
+        .or(first)
+        .map(|app| app.id.clone())
 }
 
 /// [`prepare`] on a blocking thread.
 pub async fn prepare_off_thread(request: Request) -> Opening {
     let file = request.file.clone();
+    let slicer = request.slicer.clone();
     tokio::task::spawn_blocking(move || prepare(&request))
         .await
         .unwrap_or(Opening {
             file,
             note: Some(Note::NotJoined),
+            slicer,
         })
 }
 
-fn join(request: &Request) -> Result<PathBuf, Skip> {
-    let name = request.file.file_name().and_then(|name| name.to_str());
-    if name.and_then(folder::plate_number).is_none() || plates::is_slicer_project(&request.file) {
+/// Whether the file to open is one of the plain plates.
+fn is_plain_plate(file: &Path) -> bool {
+    let name = file.file_name().and_then(|name| name.to_str());
+    name.and_then(folder::plate_number).is_some()
+}
+
+/// The plates for the project's printer, one plate or several, so that the
+/// slicer opens with that printer chosen.
+fn join_for_printer(request: &Request, source: &PrinterSource) -> Result<PathBuf, Skip> {
+    if !is_plain_plate(&request.file) {
+        return Err(Skip::Quietly);
+    }
+    let target = slicer_printers::target(source, &request.places)
+        .map_err(|_| Skip::Tell(Note::PresetMissing))?;
+    let files = plates::plain_plates(&folder::output_dir(&request.project_root));
+    save_joined(request, files, &target)
+}
+
+/// The plates for the printer named in Settings, when Bambu Studio is the
+/// slicer set there.
+fn join_for_setting(request: &Request) -> Result<PathBuf, Skip> {
+    if !is_plain_plate(&request.file) {
         return Err(Skip::Quietly);
     }
     let bambu = |id: &str| id.to_lowercase().contains("bambu");
@@ -117,13 +185,9 @@ fn join(request: &Request) -> Result<PathBuf, Skip> {
         _ => Skip::Tell(note),
     };
     let failed = |_| Skip::Tell(Note::NotJoined);
-    let library = {
-        // the copy of the host's presets is shared by every window
-        static COPY: Mutex<()> = Mutex::new(());
-        let _copy = COPY.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let profiles = profiles(request).ok_or_else(|| missed(Note::NoPresets))?;
-        PresetLibrary::open(&profiles).map_err(failed)?
-    };
+    let library = slicer_printers::bambu_library(&request.places)
+        .ok_or_else(|| missed(Note::NoPresets))?
+        .map_err(failed)?;
     let model = request
         .printer_model
         .as_deref()
@@ -133,12 +197,21 @@ fn join(request: &Request) -> Result<PathBuf, Skip> {
         .find_printer(model)
         .ok_or_else(|| missed(Note::PrinterUnknown))?;
     let target = library.target(printer).map_err(failed)?;
+    save_joined(request, files, &target)
+}
+
+/// Write the plates as one project for `target`.
+fn save_joined(
+    request: &Request,
+    files: Vec<(PathBuf, String)>,
+    target: &Target,
+) -> Result<PathBuf, Skip> {
     let plates = files
         .into_iter()
         .map(|(path, name)| read_plate(&path, name))
         .collect::<Option<Vec<_>>>()
         .ok_or(Skip::Tell(Note::NotJoined))?;
-    let bytes = write_project(&plates, &target).map_err(|_| Skip::Tell(Note::NotJoined))?;
+    let bytes = write_project(&plates, target).map_err(|_| Skip::Tell(Note::NotJoined))?;
     save_project(&folder::slicer_project_path(&request.project_root), &bytes)
         .map_err(|_| Skip::Tell(Note::NotJoined))
 }
@@ -146,19 +219,6 @@ fn join(request: &Request) -> Result<PathBuf, Skip> {
 fn read_plate(path: &Path, name: String) -> Option<Plate> {
     let parts = parse_3mf(&std::fs::read(path).ok()?).ok()?;
     Some(Plate { name, parts })
-}
-
-fn profiles(request: &Request) -> Option<PathBuf> {
-    if let Some(installed) = profile_dirs(&request.home, &request.system)
-        .into_iter()
-        .next()
-    {
-        return Some(installed);
-    }
-    let into = request.host_copy.as_ref()?;
-    // a copy that cannot be refreshed still serves
-    copy_profiles(&system_profile_dirs(&request.system), into);
-    into.join("BBL").is_dir().then(|| into.clone())
 }
 
 #[cfg(test)]
@@ -233,9 +293,13 @@ mod tests {
             file: output.join("plate.3mf"),
             slicer: Some("com.bambulab.BambuStudio.desktop".into()),
             printer_model: Some("P1S".into()),
-            home,
-            system: dir.path().join("system"),
-            host_copy: None,
+            printer: None,
+            places: Places {
+                home,
+                system: dir.path().join("system"),
+                host_copy: None,
+            },
+            apps: Some(Vec::new()),
         };
         (dir, request)
     }
@@ -259,7 +323,8 @@ mod tests {
             prepare(request),
             Opening {
                 file: request.file.clone(),
-                note
+                note,
+                slicer: request.slicer.clone(),
             }
         );
         assert!(!folder::slicer_project_path(&request.project_root).exists());
@@ -343,7 +408,7 @@ mod tests {
     #[test]
     fn without_installed_presets_it_says_so_when_there_are_plates_to_miss() {
         let (_dir, mut request) = chest();
-        request.home = request.home.join("nobody");
+        request.places.home = request.places.home.join("nobody");
         as_it_is(&request, Some(Note::NoPresets));
         one_plate(&request);
         as_it_is(&request, None);
@@ -367,9 +432,9 @@ mod tests {
     #[test]
     fn a_flatpak_joins_with_a_copy_of_the_hosts_presets() {
         let (dir, mut request) = chest();
-        let home = std::mem::replace(&mut request.home, dir.path().join("nobody"));
+        let home = std::mem::replace(&mut request.places.home, dir.path().join("nobody"));
         let copy = dir.path().join("cache/profiles");
-        request.host_copy = Some(copy.clone());
+        request.places.host_copy = Some(copy.clone());
         // nothing on the host and nothing copied before
         as_it_is(&request, Some(Note::NoPresets));
         // an earlier copy serves when the host's cannot be read again
@@ -387,7 +452,7 @@ mod tests {
         as_it_is(&request, Some(Note::NotJoined));
 
         let (_dir, request) = chest();
-        preset(&request.home.join(PROFILES), "process", "bad", "{");
+        preset(&request.places.home.join(PROFILES), "process", "bad", "{");
         as_it_is(&request, Some(Note::NotJoined));
 
         let (_dir, request) = chest();
@@ -395,5 +460,109 @@ mod tests {
         std::fs::create_dir_all(request.project_root.join(".cadstudio")).unwrap();
         std::fs::write(request.project_root.join(".cadstudio/slicer"), b"").unwrap();
         as_it_is(&request, Some(Note::NotJoined));
+    }
+
+    fn app(id: &str, name: &str) -> SlicerApp {
+        SlicerApp {
+            id: id.into(),
+            name: name.into(),
+        }
+    }
+
+    /// The chest's request for a printer of `slicer`, with `apps` installed.
+    fn made_for(
+        slicer: Slicer,
+        preset: &str,
+        apps: Vec<SlicerApp>,
+    ) -> (tempfile::TempDir, Request) {
+        let (dir, mut request) = chest();
+        request.printer = Some(Printer {
+            source: PrinterSource::Preset {
+                slicer,
+                preset: preset.into(),
+            },
+            name: preset.into(),
+            bed: [200.0, 200.0],
+            height: None,
+            nozzles: vec![0.4],
+            filaments: Vec::new(),
+        });
+        // the settings name another slicer and no printer
+        request.slicer = Some("cura.desktop".into());
+        request.printer_model = None;
+        request.apps = Some(apps);
+        (dir, request)
+    }
+
+    fn bambu() -> SlicerApp {
+        app("com.bambulab.BambuStudio.desktop", "Bambu Studio")
+    }
+
+    #[test]
+    fn the_projects_printer_decides_the_slicer_and_joins_even_one_plate() {
+        let (_dir, request) = made_for(
+            Slicer::BambuStudio,
+            "Bambu Lab P1S 0.4 nozzle",
+            vec![bambu()],
+        );
+        let opening = prepare(&request);
+        assert_eq!(opening.note, None);
+        assert_eq!(opening.slicer, Some(bambu().id));
+        assert_eq!(joined(&opening).len(), 3);
+
+        one_plate(&request);
+        let opening = prepare(&request);
+        assert_ne!(opening.file, request.file);
+        assert_eq!(joined(&opening).len(), 1);
+    }
+
+    #[test]
+    fn a_missing_slicer_opens_the_plain_plate_with_the_settings_one_and_says_so() {
+        let (_dir, request) = made_for(Slicer::OrcaSlicer, "Voron", vec![bambu()]);
+        as_it_is(&request, Some(Note::SlicerMissing(Slicer::OrcaSlicer)));
+        assert!(!folder::slicer_project_path(&request.project_root).exists());
+    }
+
+    #[test]
+    fn a_preset_that_is_gone_is_told_and_a_typed_printer_changes_nothing() {
+        let (_dir, mut request) = made_for(Slicer::BambuStudio, "gone", vec![bambu()]);
+        let opening = prepare(&request);
+        assert_eq!(opening.note, Some(Note::PresetMissing));
+        assert_eq!(
+            (opening.file, opening.slicer),
+            (request.file.clone(), Some(bambu().id))
+        );
+
+        request.printer.as_mut().unwrap().source = PrinterSource::Manual;
+        as_it_is(&request, None);
+    }
+
+    #[test]
+    fn a_slicer_project_of_the_users_opens_as_itself() {
+        let (_dir, request) = made_for(
+            Slicer::BambuStudio,
+            "Bambu Lab P1S 0.4 nozzle",
+            vec![bambu()],
+        );
+        saved_project(&request.file);
+        as_it_is(&request, None);
+    }
+
+    #[test]
+    fn the_slicer_set_in_settings_wins_among_copies_of_the_wanted_one() {
+        let apps = [
+            app("orca.desktop", "Orca Screen Reader"),
+            app("io.github.softfever.OrcaSlicer.desktop", "OrcaSlicer"),
+            app("orca-slicer_2.desktop", "Orca-Slicer nightly"),
+            bambu(),
+        ];
+        let wanted = |setting| app_for(Slicer::OrcaSlicer, &apps, setting);
+        assert_eq!(wanted(None).as_deref(), Some(apps[1].id.as_str()));
+        assert_eq!(
+            wanted(Some("orca-slicer_2.desktop")).as_deref(),
+            Some("orca-slicer_2.desktop")
+        );
+        assert_eq!(wanted(Some("orca.desktop")), wanted(None));
+        assert_eq!(app_for(Slicer::OrcaSlicer, &apps[..1], None), None);
     }
 }

@@ -1395,9 +1395,8 @@ impl ProjectWindow {
                 }
                 let request = self.slicer_request();
                 CosmicTask::future(async move {
-                    let slicer = request.slicer.clone();
                     let opening = slicer_project::prepare_off_thread(request).await;
-                    crate::app::open_in_slicer(slicer, opening.file).await;
+                    crate::app::open_in_slicer(opening.slicer, opening.file).await;
                     Message::SlicerOpened(opening.note)
                 })
             }
@@ -1414,6 +1413,7 @@ impl ProjectWindow {
             slicer_target(&self.output_dir(), chosen),
             settings.slicer,
             settings.printer_model,
+            store::load_metadata_or_new(&self.root).printer,
         )
     }
 
@@ -1427,6 +1427,11 @@ impl ProjectWindow {
             Note::PrinterUnknown => fl!("slicer-printer-unknown"),
             Note::NoPresets => fl!("slicer-no-presets"),
             Note::NotJoined => fl!("slicer-join-failed"),
+            Note::SlicerMissing(slicer) => fl!(
+                "slicer-missing",
+                slicer = crate::printer_choice::slicer_name(slicer)
+            ),
+            Note::PresetMissing => fl!("slicer-preset-missing"),
         });
         Task::future(async move {
             tokio::time::sleep(NOTICE_TIME).await;

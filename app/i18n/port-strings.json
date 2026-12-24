@@ -302,5 +302,13 @@
       "de": "Projekte ohne eigenen Drucker",
       "fr": "Projets sans imprimante"
     }
+  },
+  "slicer-preset-missing": {
+    "localizations": {
+      "en": "The printer’s preset was not found in its slicer, so only this plate was opened.",
+      "it": "Il profilo della stampante non è stato trovato nel suo slicer, quindi è stato aperto solo questo piatto.",
+      "de": "Das Druckerprofil wurde im Slicer nicht gefunden, daher wurde nur diese Platte geöffnet.",
+      "fr": "Le profil de l’imprimante est introuvable dans son slicer ; seul ce plateau a été ouvert."
+    }
   }
 }

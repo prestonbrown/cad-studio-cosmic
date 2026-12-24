@@ -155,7 +155,7 @@ use crate::parts_overlay;
 use crate::plate_choice::{self, PlateChoice, Plates, Step};
 use crate::printer_choice::{self, Outcome, PrinterChoice};
 use crate::settings_store::SettingsStore;
-use crate::slicer_printers::{self, Places};
+use crate::slicer_printers;
 use crate::ui::{
     self, Backdrop, Symbol, Tone,
     icon::icon,
@@ -825,7 +825,7 @@ impl ViewerPane {
                 let _ = thread::Builder::new()
                     .name("viewer-printers".into())
                     .spawn(move || {
-                        let printers = slicer_printers::installed(&Places::here());
+                        let printers = slicer_printers::installed(&slicer_printers::here());
                         let _ = events.send(PaneEvent::PrintersListed(number, printers));
                     });
             }

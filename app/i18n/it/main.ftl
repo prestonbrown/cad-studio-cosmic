@@ -482,3 +482,5 @@ plate-too-tall = {$part} supera l’altezza della stampante di {$distance}
 slicer-missing = {$slicer} non è installato, quindi è stato aperto solo questo piatto.
 
 printer-default-setting = Progetti senza stampante
+
+slicer-preset-missing = Il profilo della stampante non è stato trovato nel suo slicer, quindi è stato aperto solo questo piatto.

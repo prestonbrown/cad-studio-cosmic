@@ -482,3 +482,5 @@ plate-too-tall = {$part} is {$distance} too tall for the printer
 slicer-missing = {$slicer} is not installed, so only this plate was opened.
 
 printer-default-setting = Projects without a printer
+
+slicer-preset-missing = The printer’s preset was not found in its slicer, so only this plate was opened.
