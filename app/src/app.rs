@@ -499,6 +499,9 @@ impl Application for CadStudio {
             }
             Message::Noop => Task::none(),
         };
+        if self.quit_asked.is_some() && self.working() == 0 {
+            self.quit_asked = None;
+        }
         if let Some(probe) = &self.drive_probe {
             probe.publish(&self.project_activity());
         }
@@ -949,7 +952,7 @@ impl CadStudio {
             AppCommand::About => self.toggle_about(),
             AppCommand::CloseWindow => self.close_window(id),
             AppCommand::Quit => {
-                if self.quit_asked.is_none() && self.working() > 0 {
+                if self.working() > 0 {
                     self.ask_to_quit(id)
                 } else {
                     self.quit()
@@ -1490,6 +1493,15 @@ impl CadStudio {
                 return Task::none();
             }
         }
+        // the project under the quit question gets no keys
+        if self.quit_asked == Some(id) {
+            return match app_shortcut(&key, &modifiers, Some(&physical)) {
+                Some(command @ (AppCommand::Quit | AppCommand::CloseWindow)) => {
+                    self.app_command(id, command)
+                }
+                _ => Task::none(),
+            };
+        }
         // an open card over the model takes Escape before the window's
         // bindings do; an open menu takes it as a widget
         if sheet_key_role(&key, &modifiers) == Some(SheetKey::Cancel)
@@ -1667,8 +1679,9 @@ impl CadStudio {
     fn bring_forward(&self, id: window::Id, token: Option<String>) -> Task<Action<Message>> {
         let token = match (token, self.core.focused_window()) {
             (Some(token), _) => Task::done(Some(token)),
-            (None, Some(in_use)) => window::run(in_use, crate::raise::token),
-            (None, None) => Task::none(),
+            // with none in use the token names the window to raise, which is
+            // enough for an app outside a sandbox
+            (None, in_use) => window::run(in_use.unwrap_or(id), crate::raise::token),
         };
         let raise = token.then(move |token| match token {
             Some(token) => activate(id, token),
@@ -2070,9 +2083,6 @@ fn python_events(handle: EnvHandle) -> Task<Action<Message>> {
     .map(Action::App)
 }
 
-/// Ends the process, once the engine's children are terminated. Closing the toolkit's event loop instead frees the
-/// Wayland connection while the toolkit's own Wayland thread may still be destroying its popups and cursors on it,
-/// which crashes.
 /// Whether two paths lead to one folder, links followed.
 fn same_folder(a: &Path, b: &Path) -> bool {
     a == b
@@ -2082,6 +2092,9 @@ fn same_folder(a: &Path, b: &Path) -> bool {
         }
 }
 
+/// Ends the process, once the engine's children are terminated. Closing the toolkit's event loop instead frees the
+/// Wayland connection while the toolkit's own Wayland thread may still be destroying its popups and cursors on it,
+/// which crashes.
 fn leave() -> ! {
     std::process::exit(0)
 }
@@ -3127,7 +3140,21 @@ mod shell_behavior {
             Some(Message::QuitConfirmed)
         ));
         assert!(f.app.sheet_key_message(ids[0], SheetKey::Default).is_none());
-        key(&mut f.app, ids[1], Named::Escape);
+        // a held Ctrl+Q repeats, and one in another window asks there
+        for id in [ids[1], ids[1], ids[0]] {
+            let _ = f.app.app_command(id, AppCommand::Quit);
+            assert_eq!(f.app.quit_asked, Some(id));
+            assert_eq!(count(&f.app, |k| matches!(k, WindowKind::Project(_))), 2);
+        }
+        // the project under the question gets no shortcuts
+        let _ = f.app.update(Message::KeyPressed(
+            ids[0],
+            Key::Character(",".into()),
+            Modifiers::CTRL,
+            Physical::Code(cosmic::iced::keyboard::key::Code::Comma),
+        ));
+        assert_eq!(count(&f.app, |k| matches!(k, WindowKind::Settings(_))), 0);
+        key(&mut f.app, ids[0], Named::Escape);
         assert_eq!(f.app.quit_asked, None);
         assert_eq!(count(&f.app, |k| matches!(k, WindowKind::Project(_))), 2);
 
@@ -3144,6 +3171,23 @@ mod shell_behavior {
         assert_eq!(f.app.quit_asked, Some(ids[0]), "asked in the working one");
         let _ = f.app.update(Message::WindowClosed(ids[0]));
         assert_eq!(f.app.quit_asked, None, "the question went with its window");
+    }
+
+    #[tokio::test]
+    async fn the_quit_question_goes_when_the_work_ends() {
+        let mut f = fixture();
+        let project = open_real_project(&mut f, "Staffa");
+        set_working(&mut f.app, project);
+        let _ = f.app.app_command(project, AppCommand::Quit);
+        let _ = f.app.update(Message::Noop);
+        assert_eq!(f.app.quit_asked, Some(project));
+        let Some(WindowKind::Project(open)) = f.app.windows.get_mut(&project) else {
+            unreachable!()
+        };
+        open.activity = crate::activity::Activity::Idle;
+        let _ = f.app.update(Message::Noop);
+        assert_eq!(f.app.quit_asked, None);
+        assert!(f.app.windows.contains_key(&project));
     }
 
     /// 3.10: the agent-missing sheet over a project window — Chiudi on

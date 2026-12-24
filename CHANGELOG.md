@@ -6,7 +6,7 @@
 - A project that is already open comes to the front when you choose it again.
 - Quit asks first while the agent or a build is working.
 - Closing one project from the dock or with Super+Q leaves the others open.
-- After an update, the welcome window says to quit and open CAD Studio again.
+- Start CAD Studio after an update while the old version is still open, and the welcome window says to quit it first.
 - The page menu of the drawings is no longer covered by its own hint.
 
 ## 1.2.1 (2026-12-24)

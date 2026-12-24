@@ -98,10 +98,11 @@ pub fn lookup_args(message_id: &str, args: std::collections::HashMap<&str, Strin
 }
 
 /// A whole number goes in as a number: only that selects a message's `[one]`
-/// form. Text that reads otherwise as a number, such as 007, stays text.
+/// form. Text that would not read back the same, such as 007 or more
+/// digits than a float holds, stays text.
 fn argument(value: String) -> FluentValue<'static> {
     match value.parse::<i64>() {
-        Ok(number) if number.to_string() == value => number.into(),
+        Ok(number) if (number as f64).to_string() == value => number.into(),
         _ => value.into(),
     }
 }
@@ -202,11 +203,6 @@ mod tests {
         names
     }
 
-    /// The catalog audit: iterate the UNION of keys
-    /// across all four catalogs and fail on any file missing a key —
-    /// per-file iteration passes silently when it/de/fr lose keys. Placeholder
-    /// name sets must agree too (call sites pass args by name against the en
-    /// file of record), and no Swift-era marker may survive anywhere.
     #[test]
     fn a_count_selects_the_singular_and_other_text_stays_as_written() {
         select("en");
@@ -219,8 +215,17 @@ mod tests {
             "12000 projects are still working. Quitting stops them."
         );
         assert_eq!(crate::fl!("versione", version = "007"), "Version 007");
+        assert_eq!(
+            crate::fl!("versione", version = "12345678901234567"),
+            "Version 12345678901234567"
+        );
     }
 
+    /// The catalog audit: iterate the UNION of keys
+    /// across all four catalogs and fail on any file missing a key —
+    /// per-file iteration passes silently when it/de/fr lose keys. Placeholder
+    /// name sets must agree too (call sites pass args by name against the en
+    /// file of record), and no Swift-era marker may survive anywhere.
     #[test]
     fn all_four_catalogs_carry_the_same_keys_and_placeables() {
         let langs = ["en", "it", "de", "fr"];

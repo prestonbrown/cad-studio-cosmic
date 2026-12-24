@@ -2,11 +2,14 @@
 //! window over the session bus and ends; every design is a window of the one
 //! process. Without a session bus each launch runs on its own.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cosmic::Application;
 use cosmic::app::CosmicFlags;
 use cosmic::dbus_activation::Details;
+use zbus::blocking::Connection;
+use zbus::blocking::connection::Builder;
+use zbus::fdo::RequestNameFlags;
 use zbus::zvariant::Value;
 
 use crate::app::CadStudio;
@@ -78,27 +81,61 @@ impl Launch {
 
 /// How the running copy took a launch.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Answer {
+enum Answer {
     /// It opens the window; this process is done.
     Taken,
-    /// There is none, or no session bus to ask on.
+    /// There is none.
     NoCopy,
-    /// It did not answer in time, as when it hangs.
+    /// It did not answer in time, as when its process is stopped. A copy with
+    /// only its windows frozen still takes launches.
     Silent,
 }
 
-/// Ask the running copy for a window.
-pub fn hand_over() -> Answer {
-    let Ok(bus) = zbus::blocking::connection::Builder::session()
-        .map(|bus| bus.method_timeout(ANSWER_LIMIT))
-        .and_then(|bus| bus.build())
-    else {
-        return Answer::NoCopy;
-    };
-    ask(&bus, CadStudio::APP_ID, &Launch::own())
+/// What a launch does.
+pub enum Start {
+    /// The running copy opens a window; this process is done.
+    HandedOver,
+    /// Run as the one copy, holding the claim to it until the process ends.
+    Only(Connection),
+    /// Run apart: there is no session bus, or the running copy is silent.
+    Apart,
 }
 
-fn ask(bus: &zbus::blocking::Connection, name: &str, launch: &Launch) -> Answer {
+/// Hand this launch to the running copy, or become it.
+pub fn start() -> Start {
+    let bus = Builder::session()
+        .map(|bus| bus.method_timeout(ANSWER_LIMIT))
+        .and_then(Builder::build);
+    match bus {
+        Ok(bus) => start_on(bus, CadStudio::APP_ID, &Launch::own()),
+        Err(_) => Start::Apart,
+    }
+}
+
+/// The toolkit takes the app's name once its window is up, from any copy that
+/// has it. So the copy that may start is settled before that, by a name of
+/// its own that nobody can take over. A launch that finds it held asks until
+/// the holder is up.
+fn start_on(bus: Connection, name: &str, launch: &Launch) -> Start {
+    let claim = format!("{name}.Only");
+    let deadline = Instant::now() + ANSWER_LIMIT;
+    loop {
+        match ask(&bus, name, launch) {
+            Answer::Taken => return Start::HandedOver,
+            Answer::Silent => return Start::Apart,
+            Answer::NoCopy => {}
+        }
+        match bus.request_name_with_flags(claim.as_str(), RequestNameFlags::DoNotQueue.into()) {
+            Ok(_) => return Start::Only(bus),
+            Err(zbus::Error::NameTaken) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(_) => return Start::Apart,
+        }
+    }
+}
+
+fn ask(bus: &Connection, name: &str, launch: &Launch) -> Answer {
     let path = format!("/{}", name.replace('.', "/"));
     let platform_data = std::collections::HashMap::<&str, Value<'_>>::new();
     let answer = bus.call_method(
@@ -117,7 +154,7 @@ fn ask(bus: &zbus::blocking::Connection, name: &str, launch: &Launch) -> Answer 
     }
 }
 
-/// The toolkit's own handover sends nothing: [`hand_over`] has asked before.
+/// The toolkit's own handover sends nothing: [`start`] has asked before.
 #[derive(Debug, Clone)]
 pub struct Flags;
 
@@ -226,10 +263,9 @@ mod tests {
             .connect()
             .serve_at("/org/example/CadStudioTest", served)
             .unwrap()
-            .name(NAME)
-            .unwrap()
             .build()
             .unwrap();
+        running.request_name(NAME).unwrap();
         assert_eq!(ask(&asking, NAME, &launch), Answer::Taken);
         let message = received.try_recv().expect("the running copy heard of it");
         assert_eq!(Launch::received(&message.msg), launch);
@@ -239,5 +275,39 @@ mod tests {
         let hung = bus.connect().name(NAME).unwrap().build().unwrap();
         let _unread = zbus::blocking::MessageIterator::from(&hung);
         assert_eq!(ask(&asking, NAME, &launch), Answer::Silent);
+    }
+
+    #[test]
+    fn of_launches_at_the_same_time_one_runs_and_the_others_reach_it() {
+        const NAME: &str = "org.example.CadStudioTest";
+        let bus = Bus::start();
+        let launch = launch(Some("1.3.0"), None);
+        let Start::Only(first) = start_on(bus.connect().build().unwrap(), NAME, &launch) else {
+            panic!("the first launch runs");
+        };
+        std::thread::scope(|scope| {
+            let others: Vec<_> = (0..3)
+                .map(|_| {
+                    let connection = bus.connect().build().unwrap();
+                    scope.spawn(|| start_on(connection, NAME, &launch))
+                })
+                .collect();
+            // the first one's window takes a while
+            std::thread::sleep(Duration::from_millis(200));
+            let _running = bus
+                .connect()
+                .serve_at("/org/example/CadStudioTest", cosmic::DbusActivation::new())
+                .unwrap()
+                .name(NAME)
+                .unwrap()
+                .build()
+                .unwrap();
+            for other in others {
+                assert!(matches!(other.join().unwrap(), Start::HandedOver));
+            }
+        });
+        drop(first);
+        let next = start_on(bus.connect().build().unwrap(), NAME, &launch);
+        assert!(matches!(next, Start::Only(_)), "it ended, so the next runs");
     }
 }
