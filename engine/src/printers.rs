@@ -14,8 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::parsing::slicer::bed_outline;
 use crate::slicing::presets::{
-    PresetError, PresetLibrary, Target, VendorDir, copy_profiles, profile_dirs,
-    system_profile_dirs,
+    PresetError, PresetLibrary, Target, VendorDir, copy_profiles, profile_dirs, system_profile_dirs,
 };
 
 /// A slicer whose printers and settings the app can read.
@@ -179,11 +178,10 @@ fn library(slicer: Slicer, places: &Places) -> (PresetLibrary, Settings) {
         [std::path::Component::Normal(_)] => folder,
         _ => Path::new("default"),
     };
-    let user = config.as_ref().map(|config| config.join("user").join(folder));
-    (
-        PresetLibrary::load(slicer, &dirs, user.as_deref()),
-        set_up,
-    )
+    let user = config
+        .as_ref()
+        .map(|config| config.join("user").join(folder));
+    (PresetLibrary::load(slicer, &dirs, user.as_deref()), set_up)
 }
 
 /// What a printer preset says about its printer; `None` when it names no bed.
@@ -227,10 +225,8 @@ pub fn installed(places: &Places) -> Vec<Printer> {
     let mut found: Vec<(bool, bool, Printer)> = Vec::new();
     for slicer in [Slicer::OrcaSlicer, Slicer::BambuStudio] {
         let (library, set_up) = library(slicer, places);
-        let mut names: Vec<(bool, &str)> = library
-            .user_printers()
-            .map(|name| (false, name))
-            .collect();
+        let mut names: Vec<(bool, &str)> =
+            library.user_printers().map(|name| (false, name)).collect();
         for model in &set_up.models {
             let variants: Vec<&str> = model.nozzle_diameter.split(';').collect();
             names.extend(

@@ -1167,3 +1167,56 @@ pub fn copy_profiles(dirs: &[PathBuf], into: &Path) -> bool {
     let _ = std::fs::remove_dir_all(fresh);
     placed
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::slicing::opc::tests::{options, packed};
+
+    /// The printers of the packed vendor "Acme" (version 1.2.0.3), beside
+    /// the JSON of the version given, and of a second vendor.
+    fn printers(packed_file: &[u8], json_version: Option<&str>) -> Vec<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let put = |path: &str, content: &[u8]| {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        };
+        put("Acme.opc", packed_file);
+        let preset =
+            |name: &str| format!(r#"{{"type":"machine","instantiation":"true","name":"{name}"}}"#);
+        if let Some(version) = json_version {
+            put(
+                "Acme.json",
+                format!(r#"{{"version":"{version}"}}"#).as_bytes(),
+            );
+            put("Acme/machine/j.json", preset("From JSON").as_bytes());
+        }
+        put("Other.json", br#"{"version":"1.0"}"#);
+        put("Other/machine/o.json", preset("Other").as_bytes());
+        let dirs = [VendorDir {
+            dir: dir.path(),
+            only: None,
+        }];
+        let library = PresetLibrary::load(Slicer::OrcaSlicer, &dirs, None);
+        library.printers().into_iter().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn a_packed_vendor_wins_unless_the_json_is_newer() {
+        let good = packed(options()).file();
+        let from_packed = ["Acme One 0.4", "Other"];
+        let from_json = ["From JSON", "Other"];
+        assert_eq!(printers(&good, None), from_packed);
+        assert_eq!(printers(&good, Some("01.02.00.02")), from_packed);
+        assert_eq!(printers(&good, Some("01.02.00.03")), from_packed);
+        assert_eq!(printers(&good, Some("01.02.00.04")), from_json);
+    }
+
+    #[test]
+    fn a_packed_vendor_that_cannot_be_read_leaves_the_json_or_is_skipped() {
+        let bad = &packed(options()).file()[..40];
+        assert_eq!(printers(bad, Some("01.00.00.00")), ["From JSON", "Other"]);
+        assert_eq!(printers(bad, None), ["Other"]);
+    }
+}

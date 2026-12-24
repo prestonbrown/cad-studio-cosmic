@@ -278,9 +278,7 @@ impl Dictionary {
                 }
                 names.remove(0).into()
             }
-            kind::POINTS_GROUPS => strings(reader.list(8, |r| {
-                Ok(r.list(16, point)?.join(","))
-            })?),
+            kind::POINTS_GROUPS => strings(reader.list(8, |r| Ok(r.list(16, point)?.join(",")))?),
             kind::INTS_GROUPS => strings(reader.list(8, |r| {
                 Ok(r.list(4, |r| Ok(r.i32()?.to_string()))?.join(","))
             })?),
@@ -458,13 +456,13 @@ pub fn decode(file: &[u8]) -> Result<Packed, OpcError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use serde_json::json;
 
     /// A packed file being put together.
     #[derive(Default)]
-    struct Bytes(Vec<u8>);
+    pub(crate) struct Bytes(Vec<u8>);
 
     impl Bytes {
         fn raw(mut self, bytes: &[u8]) -> Bytes {
@@ -493,11 +491,10 @@ mod tests {
             self.u64(v.len() as u64).raw(v.as_bytes())
         }
         fn strings(self, v: &[&str]) -> Bytes {
-            v.iter()
-                .fold(self.u64(v.len() as u64), |b, s| b.string(s))
+            v.iter().fold(self.u64(v.len() as u64), |b, s| b.string(s))
         }
         /// The body behind its header.
-        fn file(&self) -> Vec<u8> {
+        pub(crate) fn file(&self) -> Vec<u8> {
             Bytes::default()
                 .u32(MAGIC)
                 .u32(VERSION)
@@ -534,7 +531,7 @@ mod tests {
 
     /// A file with one vendor, one model and one preset of each kind, the
     /// printer preset holding `config` (an option count and the options).
-    fn packed(config: Bytes) -> Bytes {
+    pub(crate) fn packed(config: Bytes) -> Bytes {
         let keys: Vec<&str> = OPTIONS.iter().map(|(key, _)| *key).collect();
         let mut body = Bytes::default()
             .u32(VERSION)
@@ -566,7 +563,11 @@ mod tests {
             body = body.string("").strings(&[]).string("");
             body = body.string("true").string("").string("").strings(&[]);
         }
-        body = body.u32(1).string("Acme One 0.4").string("sub").raw(&config.0);
+        body = body
+            .u32(1)
+            .string("Acme One 0.4")
+            .string("sub")
+            .raw(&config.0);
         body = body.string("base").strings(&["extra"]).string("about");
         body = body
             .string("true")
@@ -580,7 +581,7 @@ mod tests {
         OPTIONS.iter().position(|(k, _)| *k == key).unwrap() as u16
     }
 
-    fn options() -> Bytes {
+    pub(crate) fn options() -> Bytes {
         let key = |b: Bytes, name: &str| b.u16(at(name));
         let mut b = Bytes::default().u32(19);
         b = key(b, "float").f64(0.42);
@@ -610,7 +611,13 @@ mod tests {
             .f64(300.0);
         b = key(b, "bools").u64(3).u8(0).u8(1).u8(255);
         b = key(b, "enums").u32(2).u16(1).u16(0).i32(i32::MAX);
-        b = key(b, "points_groups").u64(1).u64(2).f64(0.0).f64(1.0).f64(2.0).f64(3.0);
+        b = key(b, "points_groups")
+            .u64(1)
+            .u64(2)
+            .f64(0.0)
+            .f64(1.0)
+            .f64(2.0)
+            .f64(3.0);
         key(b, "ints_groups").u64(2).u64(2).i32(1).i32(2).u64(0)
     }
 
@@ -657,7 +664,10 @@ mod tests {
         assert_eq!(with(4, 3), Err(OpcError::Version(3)));
         assert_eq!(with(HEADER + 30, 0xff), Err(OpcError::Damaged));
         assert_eq!(decode(&good[..good.len() - 1]), Err(OpcError::Damaged));
-        assert_eq!(decode(&[good.clone(), vec![0]].concat()), Err(OpcError::Damaged));
+        assert_eq!(
+            decode(&[good.clone(), vec![0]].concat()),
+            Err(OpcError::Damaged)
+        );
         // a body of another version behind a header of this one
         let mut other = packed(options()).0;
         other[0] = 9;
@@ -861,7 +871,9 @@ mod tests {
                     compared += 1;
                     for (key, value) in &original {
                         match preset.get(key) {
-                            None => note(format!("only in JSON: {key}"), format!("{name}: {value}")),
+                            None => {
+                                note(format!("only in JSON: {key}"), format!("{name}: {value}"))
+                            }
                             Some(packed) if items(packed) != items(value) => note(
                                 if respelled(value, packed) {
                                     format!("respelled: {key}")
