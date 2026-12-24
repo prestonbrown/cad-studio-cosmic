@@ -174,7 +174,8 @@ pub struct Target {
     pub filament: Preset,
     /// The filaments of the colors that print in another.
     pub filaments: BTreeMap<[u8; 3], Preset>,
-    /// The filament types asked for that no preset for the printer has.
+    /// The filament types asked for that no preset for the printer has. The
+    /// printer's own filament takes their place.
     pub missing: Vec<String>,
     /// Width and depth of the bed, in mm.
     pub bed: [f64; 2],
@@ -185,6 +186,12 @@ pub struct Target {
     pub reach: [[f64; 2]; 2],
     /// The build plate on the printer, as the slicer names it.
     pub bed_type: String,
+}
+
+impl Target {
+    pub fn filament_of(&self, color: &[u8; 3]) -> &Preset {
+        self.filaments.get(color).unwrap_or(&self.filament)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -495,24 +502,21 @@ impl PresetLibrary {
             .strings("printer_model")
             .first()
             .and_then(|model| self.model(model, vendor));
-        let mut filament = self.default_filament(&printer, vendor, model)?;
+        let own = self.default_filament(&printer, vendor, model)?;
         let mut missing = Vec::new();
-        let mut of_type = |kind: &String, filament: &Preset| {
-            if same_type(filament, kind) {
-                return Some(filament.clone());
+        let mut of_type = |kind: &String| {
+            if same_type(&own, kind) {
+                return own.clone();
             }
             let found = self.filament_of_type(kind, &printer, vendor, model);
             if found.is_none() && !missing.contains(kind) {
                 missing.push(kind.clone());
             }
-            found
+            found.unwrap_or_else(|| own.clone())
         };
-        if let Some(found) = (materials.default.as_ref()).and_then(|kind| of_type(kind, &filament))
-        {
-            filament = found;
-        }
+        let filament = (materials.default.as_ref()).map_or_else(|| own.clone(), &mut of_type);
         let filaments = (materials.colors.iter())
-            .filter_map(|(color, kind)| Some((*color, of_type(kind, &filament)?)))
+            .map(|(color, kind)| (*color, of_type(kind)))
             .collect();
         let bed_type = self.bed_type(&printer, model);
         let reach = reach(&printer, bed);

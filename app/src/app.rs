@@ -1466,9 +1466,17 @@ impl CadStudio {
             WindowKind::Welcome => {
                 // the first-run sheet replaces the whole body: Continua is
                 // its only, default, button (SetupSheet.swift:31-35)
-                if self.setup.is_some() {
-                    return (role == SheetKey::Default)
-                        .then_some(Message::SetupSheet(sheets::SetupMessage::Continue));
+                if let Some(setup) = &self.setup {
+                    let choosing = setup.printer.is_open();
+                    return match role {
+                        SheetKey::Default if !choosing => {
+                            Some(Message::SetupSheet(sheets::SetupMessage::Continue))
+                        }
+                        SheetKey::Cancel if choosing => Some(Message::SetupSheet(
+                            sheets::SetupMessage::Printer(printer_choice::Message::Escape),
+                        )),
+                        _ => None,
+                    };
                 }
                 if self.modal_sheet_up() {
                     return self.modal_sheet_key(role);
@@ -1494,7 +1502,14 @@ impl CadStudio {
             WindowKind::About(_) | WindowKind::Shortcuts => {
                 (role == SheetKey::Cancel).then_some(Message::CloseWindow(id))
             }
-            WindowKind::Settings(_) | WindowKind::LoadError(_) => None,
+            WindowKind::Settings(state) => (role == SheetKey::Cancel && state.printer.is_open())
+                .then_some(Message::Settings(
+                    id,
+                    settings::Message::PrintPref(sheets::PrintPrefMessage::Printer(
+                        printer_choice::Message::Escape,
+                    )),
+                )),
+            WindowKind::LoadError(_) => None,
         }
     }
 
@@ -2004,7 +2019,6 @@ fn settings_resize(id: window::Id, before: f32, after: f32) -> Task<Action<Messa
     window::resize(id, cosmic::iced::Size::new(settings::WIDTH, after))
 }
 
-/// Drop keyboard focus from every focusable widget.
 /// The printers set up in the slicers installed here.
 async fn list_printers() -> slicer_printers::Found {
     tokio::task::spawn_blocking(|| slicer_printers::find(&slicer_printers::here()))
@@ -2012,6 +2026,7 @@ async fn list_printers() -> slicer_printers::Found {
         .unwrap_or_default()
 }
 
+/// Drop keyboard focus from every focusable widget.
 fn release_focus() -> Task<Action<Message>> {
     cosmic::iced::advanced::widget::operate(
         cosmic::iced::advanced::widget::operation::focusable::unfocus::<()>(),
@@ -3073,6 +3088,16 @@ mod shell_behavior {
             f.app.setup.is_some(),
             "Esc must not dismiss the first-run sheet"
         );
+        let choice = |f: &mut Fixture, message| {
+            let message = Message::SetupSheet(sheets::SetupMessage::Printer(message));
+            let _ = f.app.update(message);
+        };
+        choice(&mut f, printer_choice::Message::Open);
+        key(&mut f.app, f.welcome, Named::Enter);
+        let open = |f: &Fixture| f.app.setup.as_ref().is_some_and(|s| s.printer.is_open());
+        assert!(open(&f), "Return leaves the open printer list alone");
+        key(&mut f.app, f.welcome, Named::Escape);
+        assert!(f.app.setup.is_some() && !open(&f), "Esc closes the list");
         key(&mut f.app, f.welcome, Named::Enter);
         assert!(f.app.setup.is_none(), "Return runs Continua");
         assert!(

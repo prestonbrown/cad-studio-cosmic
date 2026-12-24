@@ -541,7 +541,7 @@ fn project_settings(target: &Target, slots: &[[u8; 3]], towers: &[[f64; 2]]) -> 
     settings.extend(target.process.settings.clone());
     let filaments: Vec<&Preset> = slots
         .iter()
-        .map(|color| target.filaments.get(color).unwrap_or(&target.filament))
+        .map(|color| target.filament_of(color))
         .collect();
     let variants = |filament: &Preset| {
         let variants = filament.strings("filament_extruder_variant");

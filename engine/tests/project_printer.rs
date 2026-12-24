@@ -150,3 +150,13 @@ fn a_part_above_the_printable_height_says_by_how_much() {
         }]
     );
 }
+
+#[test]
+fn a_projects_count_leaves_the_default_printers_alone() {
+    let mut settings = Settings::default();
+    let single = printer("P", &[0.4]);
+    settings.set_default_printer(Some((&single, 1)));
+    settings.remember_printer(&single, 4);
+    assert_eq!(settings.default_printer(), Some((&single, 1)));
+    assert_eq!(settings.slots_for(&single), 4);
+}

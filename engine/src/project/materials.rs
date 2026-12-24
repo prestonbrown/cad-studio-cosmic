@@ -52,6 +52,18 @@ impl Materials {
             .map(String::as_str)
     }
 
+    /// The types `colors` print in, without those of any other color.
+    pub fn only(&self, colors: &[[u8; 3]]) -> Materials {
+        let unnamed = colors.iter().any(|color| !self.colors.contains_key(color));
+        Materials {
+            default: self.default.clone().filter(|_| unnamed),
+            colors: (self.colors.iter())
+                .filter(|(color, _)| colors.contains(color))
+                .map(|(color, kind)| (*color, kind.clone()))
+                .collect(),
+        }
+    }
+
     /// The types in force. A choice of the user's for every color outranks
     /// the agent's for one.
     pub fn resolve(
@@ -213,5 +225,17 @@ mod tests {
         );
         assert_eq!(offered(Some(&printer(&[])), None)[0], "PLA");
         assert_eq!(offered(None, Some(&"PLA".into())).len(), COMMON.len());
+    }
+
+    #[test]
+    fn the_types_of_some_colors_leave_out_the_others() {
+        let all = Materials {
+            default: Some("PLA".into()),
+            colors: BTreeMap::from([(RED, "TPU".to_string()), (BLUE, "PETG".to_string())]),
+        };
+        let red = all.only(&[RED]);
+        assert_eq!(red.of(RED), Some("TPU"));
+        assert_eq!((red.default, red.colors.len()), (None, 1));
+        assert_eq!(all.only(&[RED, [1, 1, 1]]).default.as_deref(), Some("PLA"));
     }
 }

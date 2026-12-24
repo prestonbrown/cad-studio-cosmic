@@ -135,7 +135,11 @@ fn filament_section(viewer: &ViewerPane) -> Element<'_, Viewer> {
     };
     let mut rows = vec![row(form::label_text(fl!("filament-type")).into(), None)];
     let colors = &viewer.printed_colors;
-    if colors.len() > 1 {
+    // a color with a type of its own shows it even when it prints alone
+    let has_own = |color: &[u8; 3]| {
+        own.contains_key(&materials::key(*color)) || designed.colors.contains_key(color)
+    };
+    if colors.len() > 1 || colors.iter().any(|(color, _)| has_own(color)) {
         rows.extend(colors.iter().map(|(color, parts)| {
             let name = match parts.join(", ") {
                 names if names.is_empty() => materials::key(*color),

@@ -5,9 +5,10 @@
 //! and the purge volume laid out evenly, which OrcaSlicer places its own
 //! generator's tower with (`WipeTowerEstimate.cpp`).
 
+use std::collections::BTreeMap;
 use std::f64::consts::{FRAC_PI_4, PI, SQRT_2};
 
-use super::presets::Target;
+use super::presets::{Preset, Target};
 use super::write::plate_colors;
 use crate::parsing::Part;
 use crate::parsing::slicer::Plate;
@@ -65,9 +66,8 @@ fn yes(target: &Target, key: &str, unset: bool) -> bool {
 const RAMMING: &str = "120 100 6.6 6.8 7.2 7.6 7.9 8.2 8.7 9.4 9.9 10.0";
 
 /// A filament setting's first value as a number.
-fn filament(target: &Target, key: &str, unset: f64) -> f64 {
-    target
-        .filament
+fn value(filament: &Preset, key: &str, unset: f64) -> f64 {
+    filament
         .strings(key)
         .first()
         .and_then(|value| value.parse().ok())
@@ -79,7 +79,7 @@ fn filament(target: &Target, key: &str, unset: f64) -> f64 {
 /// of filament on a tower `width` mm wide with layers `layer` mm high: the rows
 /// that ram the old filament out, then those that wipe the new one. It takes
 /// some of the last wipe back out of the walls, which is not counted here.
-fn rows_of_a_change(target: &Target, width: f64, layer: f64) -> f64 {
+fn rows_of_a_change(target: &Target, filament: &Preset, width: f64, layer: f64) -> f64 {
     let line = largest(target.printer.strings("nozzle_diameter"), 0.4) * 1.25;
     let across = width - 3.0 * line;
     // the area of a line's section, so volume over length
@@ -91,7 +91,7 @@ fn rows_of_a_change(target: &Target, width: f64, layer: f64) -> f64 {
     let mut ramming = 0.0;
     let mut first_wipe = 0.0;
     let (rams, volume, wide, step) = if shared {
-        let parameters = target.filament.strings("filament_ramming_parameters");
+        let parameters = filament.strings("filament_ramming_parameters");
         let parameters = parameters.first().copied().unwrap_or(RAMMING);
         let mut numbers = parameters
             .split('|')
@@ -108,13 +108,9 @@ fn rows_of_a_change(target: &Target, width: f64, layer: f64) -> f64 {
             step,
         )
     } else {
-        let volume = filament(target, "filament_multitool_ramming_volume", 10.0);
-        let rate = filament(target, "filament_multitool_ramming_flow", 10.0);
-        let rams = target
-            .filament
-            .strings("filament_multitool_ramming")
-            .first()
-            == Some(&"1")
+        let volume = value(filament, "filament_multitool_ramming_volume", 10.0);
+        let rate = value(filament, "filament_multitool_ramming_flow", 10.0);
+        let rams = filament.strings("filament_multitool_ramming").first() == Some(&"1")
             && volume > 0.0
             && rate > 0.0;
         (rams, volume, 2.0, 1.0)
@@ -136,8 +132,8 @@ fn rows_of_a_change(target: &Target, width: f64, layer: f64) -> f64 {
     } else {
         setting(target, "prime_volume", 45.0)
     };
-    let purge = purge.max(filament(
-        target,
+    let purge = purge.max(value(
+        filament,
         "filament_minimal_purge_on_wipe_tower",
         15.0,
     ));
@@ -148,13 +144,20 @@ fn rows_of_a_change(target: &Target, width: f64, layer: f64) -> f64 {
 
 /// Width and depth OrcaSlicer's own generator gives a tower of `changes`
 /// changes a layer. A ribbed one is replanned as near a square.
-fn generated(target: &Target, changes: f64, width: f64, layer: f64, ribbed: bool) -> [f64; 2] {
+fn generated(
+    target: &Target,
+    filament: &Preset,
+    changes: f64,
+    width: f64,
+    layer: f64,
+    ribbed: bool,
+) -> [f64; 2] {
     let line = largest(target.printer.strings("nozzle_diameter"), 0.4) * 1.25;
     let mut width = width.max(4.0 * line);
-    let mut depth = changes * rows_of_a_change(target, width, layer);
+    let mut depth = changes * rows_of_a_change(target, filament, width, layer);
     if ribbed {
         width = ((depth * width).sqrt() / line).ceil() * line;
-        depth = changes * rows_of_a_change(target, width, layer);
+        depth = changes * rows_of_a_change(target, filament, width, layer);
     }
     [width, depth + line]
 }
@@ -163,7 +166,14 @@ fn generated(target: &Target, changes: f64, width: f64, layer: f64, ribbed: bool
 /// one kind: whole rows for each change, and on two nozzles the rows that ram
 /// the filament left behind. A ribbed one is replanned as near a square. As in
 /// `WipeTower::estimate_tower_blocks_depth`.
-fn blocks(target: &Target, colors: f64, width: f64, layer: f64, ribbed: bool) -> [f64; 2] {
+fn blocks(
+    target: &Target,
+    filament: &Preset,
+    colors: f64,
+    width: f64,
+    layer: f64,
+    ribbed: bool,
+) -> [f64; 2] {
     let nozzle = largest(target.printer.strings("nozzle_diameter"), 0.4);
     let line = nozzle * 1.25;
     // the generator's line width for ramming at each nozzle size it knows
@@ -178,7 +188,7 @@ fn blocks(target: &Target, colors: f64, width: f64, layer: f64, ribbed: bool) ->
         15.0
     } else {
         let prime = setting(target, "prime_volume", 45.0);
-        largest(target.filament.strings("filament_prime_volume"), prime)
+        largest(filament.strings("filament_prime_volume"), prime)
     };
     // Where a nozzle is swapped for another, as on a printer that keeps
     // several for one side, the filament left in it is rammed out at every
@@ -195,13 +205,13 @@ fn blocks(target: &Target, colors: f64, width: f64, layer: f64, ribbed: bool) ->
         f64::from(u8::from(two))
     };
     let length = ["filament_change_length", "filament_change_length_nc"]
-        .map(|key| largest(target.filament.strings(key), 10.0));
+        .map(|key| largest(filament.strings(key), 10.0));
     let length = if swaps {
         length[0].max(length[1])
     } else {
         length[0]
     };
-    let across = largest(target.filament.strings("filament_diameter"), 1.75);
+    let across = largest(filament.strings("filament_diameter"), 1.75);
     let ramming = length * PI * across * across / 4.0 / section(ramming_line);
     let depth = |width: f64| {
         let rows = (volume / section(line) / (width - 2.0 * line)).ceil();
@@ -235,18 +245,39 @@ fn least_depth(height: f64) -> f64 {
     below.1
 }
 
-/// The footprint of the tower of `plate`; nothing where one color prints,
-/// which takes no tower.
+/// The footprint of the tower of `plate`, with room for whichever of its
+/// filaments needs the most; nothing where one color prints, which takes no
+/// tower.
 pub(super) fn footprint(plate: &Plate, target: &Target) -> Footprint {
-    let colors = plate_colors(plate).len() as f64;
-    if colors < 2.0 {
-        return Footprint {
-            size: [0.0; 2],
-            estimate: [0.0; 2],
-            brim: 0.0,
-            overhang: 0.0,
-        };
+    let nothing = Footprint {
+        size: [0.0; 2],
+        estimate: [0.0; 2],
+        brim: 0.0,
+        overhang: 0.0,
+    };
+    let colors = plate_colors(plate);
+    if colors.len() < 2 {
+        return nothing;
     }
+    let filaments: BTreeMap<&str, &Preset> = (colors.iter())
+        .map(|color| target.filament_of(color))
+        .map(|filament| (filament.name.as_str(), filament))
+        .collect();
+    let larger = |one: [f64; 2], other: [f64; 2]| [0, 1].map(|axis| one[axis].max(other[axis]));
+    filaments.into_values().fold(nothing, |most, filament| {
+        let one = footprint_of(plate, target, filament, colors.len() as f64);
+        Footprint {
+            size: larger(most.size, one.size),
+            estimate: larger(most.estimate, one.estimate),
+            brim: most.brim.max(one.brim),
+            overhang: most.overhang.max(one.overhang),
+        }
+    })
+}
+
+/// The footprint of the tower of a plate that prints `colors` colors, all in
+/// `filament`.
+fn footprint_of(plate: &Plate, target: &Target, filament: &Preset, colors: f64) -> Footprint {
     let height = plate
         .parts
         .iter()
@@ -268,18 +299,17 @@ pub(super) fn footprint(plate: &Plate, target: &Target) -> Footprint {
     } / 100.0;
     let width = setting(target, "prime_tower_width", 60.0).max(1.0);
     let prime = setting(target, "prime_volume", 45.0);
-    let filament_preset = &target.filament;
     let dual = nozzles == 2;
     let changes = if dual { colors } else { colors - 1.0 };
     let each = if bambu {
-        largest(filament_preset.strings("filament_prime_volume"), prime)
+        largest(filament.strings("filament_prime_volume"), prime)
     } else {
         prime
     };
     let mut volume = each * changes;
     if dual {
-        let length = largest(filament_preset.strings("filament_change_length"), 10.0);
-        let across = largest(filament_preset.strings("filament_diameter"), 1.75);
+        let length = largest(filament.strings("filament_change_length"), 10.0);
+        let across = largest(filament.strings("filament_diameter"), 1.75);
         volume += length * PI * across * across / 4.0 * (colors / 2.0).floor();
     }
     let flushed = !bambu
@@ -292,9 +322,9 @@ pub(super) fn footprint(plate: &Plate, target: &Target) -> Footprint {
     let wall = text(target, "wipe_tower_wall_type").unwrap_or("rib");
     let ribbed = wall == "rib";
     let rows = if bambu {
-        blocks(target, colors, width, layer, ribbed)
+        blocks(target, filament, colors, width, layer, ribbed)
     } else {
-        generated(target, colors - 1.0, width, layer, ribbed)
+        generated(target, filament, colors - 1.0, width, layer, ribbed)
     };
     // the purge volume laid out evenly: a ribbed tower's square, or the depth
     // of a rectangle, where the flush volumes hold the room between wipes
@@ -375,7 +405,6 @@ fn cone_bulge([width, depth]: [f64; 2], height: f64, angle: f64) -> f64 {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::super::presets::Preset;
     use super::*;
     use crate::printers::Slicer;
 
@@ -541,5 +570,23 @@ mod tests {
                 "{colors} colors, {printer}: {planned:.1} planned, {printed} printed"
             );
         }
+    }
+
+    #[test]
+    fn a_tower_has_room_for_the_filament_that_purges_most() {
+        let printer = json!({"nozzle_diameter": ["0.4"], "printer_model": "Bambu Lab X"});
+        let mut target = target(printer, rectangle());
+        let plate = plate(3);
+        let usual = footprint(&plate, &target).size[1];
+        let mut soft = preset(json!({"filament_prime_volume": ["90"]}));
+        soft.name = "soft".into();
+        target.filaments.insert([9, 0, 0], soft.clone());
+        assert_eq!(
+            footprint(&plate, &target).size[1],
+            usual,
+            "not on the plate"
+        );
+        target.filaments.insert([1, 0, 0], soft);
+        assert!(footprint(&plate, &target).size[1] > usual * 1.5);
     }
 }

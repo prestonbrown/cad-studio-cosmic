@@ -616,7 +616,13 @@ fn a_filament_type_asked_for_finds_the_preset_that_fits_the_printer() {
         )
     );
     assert_eq!(
-        target(Some("ABS"), &["ABS"]),
-        ("Basic PLA".into(), None, None, vec!["ABS".into()])
+        target(Some("TPU"), &["ABS"]),
+        (
+            "Generic TPU".into(),
+            some("Basic PLA"),
+            None,
+            vec!["ABS".into()]
+        ),
+        "the printer's own filament stands in"
     );
 }

@@ -437,9 +437,9 @@ plate-overlap = {$first} e {$second} si sovrappongono
 # Port addition (no upstream key).
 plate-more-problems = e altri {$count}
 # Port addition (no upstream key).
-slicer-printer-unknown = È stato aperto solo questo piatto; il modello di stampante nelle Impostazioni non è stato riconosciuto.
+slicer-printer-unknown = È stato aperto solo questo piatto; la stampante predefinita nelle Impostazioni non è stata riconosciuta.
 # Port addition (no upstream key).
-slicer-printer-not-set = È stato aperto solo questo piatto; indica il modello della stampante nelle Impostazioni per aprire tutti i piatti insieme.
+slicer-printer-not-set = È stato aperto solo questo piatto; indica la stampante predefinita nelle Impostazioni per aprire tutti i piatti insieme.
 # Port addition (no upstream key).
 slicer-no-presets = È stato aperto solo questo piatto; i profili stampante di Bambu Studio non sono stati trovati.
 # Port addition (no upstream key).

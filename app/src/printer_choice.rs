@@ -206,8 +206,9 @@ impl PrinterChoice {
     /// The choice of the app-wide printer. One typed by name before there
     /// was a list to choose from shows as in force.
     pub fn app_wide(settings: &Settings) -> PrinterChoice {
-        let printer = settings.default_printer.clone();
-        let slots = printer.as_ref().map(|printer| settings.slots_for(printer));
+        let (printer, slots) = (settings.default_printer())
+            .map(|(printer, slots)| (printer.clone(), slots))
+            .unzip();
         PrinterChoice {
             scope: Scope::Default,
             wider: settings.printer_model.clone(),
@@ -232,8 +233,13 @@ impl PrinterChoice {
     /// The printer new projects start with: the default one, else the one
     /// last chosen.
     pub fn last(settings: &Settings) -> PrinterChoice {
-        let printer = (settings.default_printer.clone()).or_else(|| settings.last_printer.clone());
-        let slots = printer.as_ref().map(|printer| settings.slots_for(printer));
+        let last = || {
+            let printer = settings.last_printer.as_ref()?;
+            Some((printer, settings.slots_for(printer)))
+        };
+        let (printer, slots) = (settings.default_printer().or_else(last))
+            .map(|(printer, slots)| (printer.clone(), slots))
+            .unzip();
         PrinterChoice::new(printer, slots)
     }
 

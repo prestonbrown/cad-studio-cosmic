@@ -173,6 +173,9 @@ pub struct Settings {
     /// holds its name, or a name typed by hand, which leaves this empty.
     #[serde(deserialize_with = "crate::project::printer::readable")]
     pub default_printer: Option<Printer>,
+    /// How many filaments the default printer can load at once.
+    #[serde(deserialize_with = "crate::project::printer::lenient")]
+    pub default_printer_slots: Option<u8>,
     /// The filament type of a project that names none; `None` leaves it to
     /// the printer.
     #[serde(deserialize_with = "crate::project::printer::lenient")]
@@ -222,6 +225,7 @@ impl Default for Settings {
             printer_type: PrinterType::Fdm,
             printer_model: None,
             default_printer: None,
+            default_printer_slots: None,
             filament_type: None,
             last_printer: None,
             printer_slots: BTreeMap::new(),

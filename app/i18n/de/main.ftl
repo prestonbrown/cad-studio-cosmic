@@ -437,9 +437,9 @@ plate-overlap = {$first} und {$second} überschneiden sich
 # Port addition (no upstream key).
 plate-more-problems = und {$count} weitere
 # Port addition (no upstream key).
-slicer-printer-unknown = Nur diese Platte wurde geöffnet; das Druckermodell in den Einstellungen wurde nicht erkannt.
+slicer-printer-unknown = Nur diese Platte wurde geöffnet; der Standarddrucker in den Einstellungen wurde nicht erkannt.
 # Port addition (no upstream key).
-slicer-printer-not-set = Nur diese Platte wurde geöffnet; lege in den Einstellungen das Druckermodell fest, um alle Platten zusammen zu öffnen.
+slicer-printer-not-set = Nur diese Platte wurde geöffnet; lege in den Einstellungen den Standarddrucker fest, um alle Platten zusammen zu öffnen.
 # Port addition (no upstream key).
 slicer-no-presets = Nur diese Platte wurde geöffnet; die Druckerprofile von Bambu Studio wurden nicht gefunden.
 # Port addition (no upstream key).

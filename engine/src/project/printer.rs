@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::parsing::Part;
-use crate::printers::Printer;
+use crate::printers::{Printer, PrinterSource};
 use crate::project::folder::output_dir;
 use crate::project::plates::plain_plates;
 use crate::project::store::{ProjectMetadata, ProjectStoreError, update_metadata};
@@ -166,6 +166,15 @@ pub fn key(printer: &Printer) -> String {
     serde_json::to_string(&(&printer.source, &printer.name)).unwrap_or_default()
 }
 
+/// Whether two stored printers are one. A copy of a slicer's preset can be
+/// older than another; one entered by hand is what was typed.
+pub fn same(one: &Printer, other: &Printer) -> bool {
+    match one.source {
+        PrinterSource::Preset { .. } => key(one) == key(other),
+        PrinterSource::Manual => one == other,
+    }
+}
+
 /// How many filaments a printer loads at once unless the user says.
 pub fn default_slots(printer: &Printer) -> u8 {
     printer.nozzles.len().clamp(1, MAX_SLOTS as usize) as u8
@@ -202,6 +211,7 @@ impl Settings {
     pub fn set_default_printer(&mut self, printer: Option<(&Printer, u8)>) {
         self.printer_model = printer.map(|(printer, _)| printer.name.clone());
         self.default_printer = printer.map(|(printer, _)| printer.clone());
+        self.default_printer_slots = printer.map(|(_, slots)| slots);
         if let Some((printer, slots)) = printer {
             self.remember_slots(printer, slots);
         }
@@ -210,7 +220,10 @@ impl Settings {
     /// The printer of every project without its own, with its filaments.
     pub fn default_printer(&self) -> Option<(&Printer, u8)> {
         let printer = self.default_printer.as_ref()?;
-        Some((printer, self.slots_for(printer)))
+        Some((
+            printer,
+            slots_or_default(self.default_printer_slots, printer),
+        ))
     }
 
     /// What the design agent is told about the default printer.
@@ -301,6 +314,7 @@ pub fn choose(project_root: &Path, printer: &Printer, slots: u8) -> Result<(), P
     update_metadata(project_root, |metadata| {
         metadata.printer = Some(printer.clone());
         metadata.filament_slots = Some(slots);
+        metadata.opens_without_printer = false;
     })
     .map(drop)
 }

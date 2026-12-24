@@ -811,6 +811,7 @@ impl ProjectWindow {
             Message::SlicerPrinter(answer) => self.slicer_printer(answer),
             Message::SheetKey(escape) => self.sheet_key(escape),
             Message::CloseSheet => {
+                while self.viewer.take_escape() {}
                 self.sheet = None;
                 Task::none()
             }
@@ -1480,8 +1481,13 @@ impl ProjectWindow {
     /// The answer to which printer the project is for. The opening goes on
     /// with the printer just chosen, also when it could not be saved.
     fn slicer_printer(&mut self, answer: Ask) -> Task<Message> {
-        let Some(Sheet::SlicerPrinter(mut choice)) = self.sheet.take() else {
-            return Task::none();
+        let mut choice = match self.sheet.take() {
+            Some(Sheet::SlicerPrinter(choice)) => choice,
+            // a listing can come back after its question was answered
+            other => {
+                self.sheet = other;
+                return Task::none();
+            }
         };
         match answer {
             Ask::Cancel => {
@@ -1521,6 +1527,7 @@ impl ProjectWindow {
     fn sheet_key(&mut self, escape: bool) -> Task<Message> {
         match &self.sheet {
             Some(Sheet::Settings) if escape && self.viewer.take_escape() => {}
+            Some(Sheet::Settings) if self.viewer.choosing() => {}
             Some(Sheet::Settings) => self.sheet = None,
             Some(Sheet::SlicerPrinter(choice)) if escape => {
                 let answer = if choice.is_typing() {
@@ -2588,7 +2595,6 @@ pub fn menu_key_binds() -> HashMap<KeyBind, Command> {
     binds
 }
 
-/// The line that tells a note of "Open in Slicer".
 /// What to say of one opening: which plates it took to which printer when
 /// there are others, then its notes.
 fn slicer_lines(told: Told) -> Vec<String> {
@@ -2607,6 +2613,7 @@ fn slicer_lines(told: Told) -> Vec<String> {
     share.into_iter().chain(notes).collect()
 }
 
+/// The line that tells a note of "Open in Slicer".
 fn slicer_note(note: Note) -> String {
     match note {
         Note::PrinterNotSet => fl!("slicer-printer-not-set"),
@@ -3333,11 +3340,34 @@ mod tests {
             store::load_metadata_or_new(&root).printer,
             Some(printer.clone())
         );
-        assert_eq!(window.viewer.printer.printer, Some(printer));
+        assert_eq!(window.viewer.printer.printer, Some(printer.clone()));
 
         let _ = window.update(Message::AskSlicerPrinter);
         let _ = window.update(Message::SlicerPrinter(Ask::Without));
         assert!(store::load_metadata_or_new(&root).opens_without_printer);
+        engine::project::printer::choose(&root, &printer, 1).unwrap();
+        assert!(!store::load_metadata_or_new(&root).opens_without_printer);
+
+        // a listing the question asked for comes back after it is gone
+        window.show_settings();
+        let late = printer_choice::Message::Listed(1, Default::default(), None);
+        let _ = window.update(choice(late));
+        assert!(matches!(window.sheet, Some(Sheet::Settings)));
+
+        // Return and Escape are the open card's before they are the sheet's
+        let open = || {
+            Message::Viewer(crate::viewer_pane::Message::Printer(
+                printer_choice::Message::Open,
+            ))
+        };
+        let _ = window.update(open());
+        let _ = window.update(Message::SheetKey(false));
+        assert!(window.sheet.is_some() && window.viewer.choosing());
+        let _ = window.update(Message::SheetKey(true));
+        assert!(window.sheet.is_some() && !window.viewer.choosing());
+        let _ = window.update(open());
+        let _ = window.update(Message::CloseSheet);
+        assert!(window.sheet.is_none() && !window.viewer.choosing());
     }
 
     #[test]
@@ -3378,7 +3408,7 @@ mod tests {
             ),
             (Note::FilamentChanges, "between plates"),
             (Note::PresetsUnreadable, "could not be read"),
-            (Note::PrinterNotSet, "set the printer model"),
+            (Note::PrinterNotSet, "set the default printer"),
             (Note::PrinterUnknown, "was not recognized"),
             (Note::NoPresets, "presets were not found"),
             (Note::NotJoined, "could not be prepared"),

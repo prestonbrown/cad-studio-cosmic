@@ -863,10 +863,10 @@ fn printer_news(root: &Path, settings: &Settings, metadata: &ProjectMetadata) ->
             news.push_str(&format!(" {OWN_PLATES}"));
         }
         news.push('\n');
-        news.push_str(settings.printer_type.prompt_guidelines());
+        news.push_str(guidelines(settings, None));
         return Some(news);
     };
-    let guidelines = printer::printer_type(settings.printer_type, slots).prompt_guidelines();
+    let guidelines = guidelines(settings, Some(slots));
     let own = match printer::plates_briefing(root, metadata).is_empty() {
         true => String::new(),
         false => format!(" {OWN_PLATES}"),
@@ -875,6 +875,17 @@ fn printer_news(root: &Path, settings: &Settings, metadata: &ProjectMetadata) ->
         "the project's printer changed. It is now {now}. Design and lay the plates out for it \
          from here on, and write its bed as `bed` in manifest.json.{own}\n{guidelines}"
     ))
+}
+
+/// The guidelines for a project whose own printer loads `slots` filaments, or
+/// one without its own.
+fn guidelines(settings: &Settings, slots: Option<u8>) -> &'static str {
+    slots
+        .or(settings.default_printer().map(|(_, slots)| slots))
+        .map_or(settings.printer_type, |slots| {
+            printer::printer_type(settings.printer_type, slots)
+        })
+        .prompt_guidelines()
 }
 
 /// What to do about the plates that have a printer of their own.
@@ -1087,12 +1098,7 @@ fn prompt_ctx(root: &Path, settings: &Settings) -> PromptCtx {
             own if own.is_empty() => own,
             own => format!("; {own}"),
         },
-        guidelines: made_for
-            .map_or(settings.printer_type, |(_, slots)| {
-                printer::printer_type(settings.printer_type, slots)
-            })
-            .prompt_guidelines()
-            .to_string(),
+        guidelines: guidelines(settings, made_for.map(|(_, slots)| slots)).to_string(),
     }
 }
 

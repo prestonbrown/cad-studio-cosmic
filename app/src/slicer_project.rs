@@ -17,7 +17,7 @@ use engine::slicer_apps::{self, SlicerApp};
 use engine::slicing::fit::Needs;
 use engine::slicing::presets::{PresetError, Target};
 use engine::slicing::save::save_project;
-use engine::slicing::write::{color_need, slots_with_parts, write_project};
+use engine::slicing::write::{color_need, slot_colors, slots_with_parts, write_project};
 
 use crate::filaments::{self, Excess};
 use crate::slicer_printers::{self, Places};
@@ -84,6 +84,12 @@ impl Request {
         (self.printer_model.as_deref()).filter(|model| !model.trim().is_empty())
     }
 
+    /// Whether the group's printer is the one named in Settings.
+    fn is_app_wide(&self, group: &Group) -> bool {
+        let name = group.printer.as_ref().map(|(printer, _)| &printer.name);
+        name.is_some() && name == self.printer_model.as_ref()
+    }
+
     /// Whether the file to open is one of the plain plates.
     fn opens_plates(&self) -> bool {
         let name = self.file.file_name().and_then(|name| name.to_str());
@@ -134,9 +140,9 @@ fn groups(request: &Request) -> Vec<Group> {
             .own(&path, count)
             .or(request.printer.as_ref())
             .cloned();
-        let same = |group: &&mut Group| {
-            group.printer.as_ref().map(|(printer, _)| printer)
-                == printer.as_ref().map(|(printer, _)| printer)
+        let same = |group: &&mut Group| match (&group.printer, &printer) {
+            (Some((one, _)), Some((other, _))) => printer::same(one, other),
+            (one, other) => one.is_none() && other.is_none(),
         };
         match groups.iter_mut().find(same) {
             Some(group) => {
@@ -207,13 +213,18 @@ pub fn needs(project_root: &Path, file: Option<&str>) -> Option<Needs> {
     (!plates.is_empty()).then(|| Needs::of(&plates))
 }
 
-/// The colors of all the plain plates, each a filament of the project opened
-/// for them, with the names of the parts in it.
+/// The colors that print, each a filament of the project opened in the
+/// slicer, with the names of the parts in it: those of the plain plates, or
+/// without any the model's. Reads the files.
 pub fn colors(project_root: &Path) -> Vec<([u8; 3], Vec<String>)> {
-    let plates: Vec<Plate> = plates::plain_plates(&folder::output_dir(project_root))
+    let mut plates: Vec<Plate> = plates::plain_plates(&folder::output_dir(project_root))
         .into_iter()
         .filter_map(|(path, name)| read_plate(&path, name))
         .collect();
+    if plates.is_empty() {
+        let model = folder::output_dir(project_root).join(folder::MODEL_3MF);
+        plates.extend(read_plate(&model, String::new()));
+    }
     slots_with_parts(&plates)
 }
 
@@ -313,6 +324,9 @@ fn prepare_group(request: &Request, group: &Group, several: bool) -> Opening {
                 None => Err(Skip::Tell(Note::SlicerMissing(*wanted))),
             }
         }
+        // of the printers entered by hand only the one in Settings is looked
+        // up by its name
+        Some(PrinterSource::Manual) if !request.is_app_wide(group) => Err(Skip::Quietly),
         Some(PrinterSource::Manual) | None => join_for_setting(request, group),
     };
     let left = several && group.plates.len() > 1;
@@ -427,14 +441,15 @@ fn join_for_printer(
     if !request.opens_plates() {
         return Err(Skip::Quietly);
     }
-    let target =
-        slicer_printers::target(source, &request.places, &request.materials).map_err(|error| {
-            Skip::Tell(match error {
-                PresetError::Unreadable { .. } => Note::PresetsUnreadable,
-                _ => Note::PresetMissing,
-            })
-        })?;
-    save_joined(request, group, &target)
+    let plates = read_plates(group)?;
+    let materials = request.materials.only(&slot_colors(&plates));
+    let target = slicer_printers::target(source, &request.places, &materials).map_err(|error| {
+        Skip::Tell(match error {
+            PresetError::Unreadable { .. } => Note::PresetsUnreadable,
+            _ => Note::PresetMissing,
+        })
+    })?;
+    save_joined(request, group, &plates, &target)
 }
 
 /// The plates for the printer named in Settings, when Bambu Studio is the
@@ -462,19 +477,27 @@ fn join_for_setting(request: &Request, group: &Group) -> Result<Joined, Skip> {
     let printer = library
         .find_printer(model)
         .ok_or_else(|| missed(Note::PrinterUnknown))?;
-    let target = library
-        .target_in(printer, &request.materials)
-        .map_err(failed)?;
-    save_joined(request, group, &target)
+    let plates = read_plates(group)?;
+    let materials = request.materials.only(&slot_colors(&plates));
+    let target = library.target_in(printer, &materials).map_err(failed)?;
+    save_joined(request, group, &plates, &target)
 }
 
-/// Write the plates as one project for `target`.
-fn save_joined(request: &Request, group: &Group, target: &Target) -> Result<Joined, Skip> {
-    let plates = (group.plates.iter())
+fn read_plates(group: &Group) -> Result<Vec<Plate>, Skip> {
+    (group.plates.iter())
         .map(|(path, name)| read_plate(path, name.clone()))
-        .collect::<Option<Vec<_>>>()
-        .ok_or(Skip::Tell(Note::NotJoined))?;
-    let bytes = write_project(&plates, target).map_err(|_| Skip::Tell(Note::NotJoined))?;
+        .collect::<Option<_>>()
+        .ok_or(Skip::Tell(Note::NotJoined))
+}
+
+/// Write the group's plates as one project for `target`.
+fn save_joined(
+    request: &Request,
+    group: &Group,
+    plates: &[Plate],
+    target: &Target,
+) -> Result<Joined, Skip> {
+    let bytes = write_project(plates, target).map_err(|_| Skip::Tell(Note::NotJoined))?;
     let wanted = folder::slicer_project_path(&request.project_root, group.name.as_deref());
     let project = save_project(&wanted, &bytes).map_err(|_| Skip::Tell(Note::NotJoined))?;
     Ok((project, target.missing.clone()))
@@ -1021,12 +1044,72 @@ mod tests {
             vec![bambu()],
         );
         let mut other = request.printer.clone().unwrap();
-        other.0.bed = [199.0, 200.0];
+        request.printer.as_mut().unwrap().0.name = "P1S/2".to_string();
+        other.0.name = "P1S:2".to_string();
         request.plate_printers = BTreeMap::from([("plate-2.3mf".to_string(), other)]);
         let openings = prepare(&request);
         assert_eq!(openings.len(), 2);
         assert_ne!(openings[0].file, openings[1].file);
         assert_eq!(joined(&openings[0]).len() + joined(&openings[1]).len(), 3);
+    }
+
+    /// The bed of a printer changes in the slicer after one plate got it.
+    #[test]
+    fn an_older_copy_of_a_preset_is_still_that_printer() {
+        let (_dir, mut request) = made_for(
+            Slicer::BambuStudio,
+            "Bambu Lab P1S 0.4 nozzle",
+            vec![bambu()],
+        );
+        let mut older = request.printer.clone().unwrap();
+        older.0.bed = [199.0, 200.0];
+        request.plate_printers = BTreeMap::from([("plate-2.3mf".to_string(), older)]);
+        assert_eq!(joined(&only(&request)).len(), 3);
+    }
+
+    #[test]
+    fn a_plate_for_a_printer_entered_by_hand_is_not_made_for_the_one_in_settings() {
+        let (_dir, mut request) = chest();
+        request.plate_printers = BTreeMap::from([("plate-2.3mf".to_string(), (typed(), 1))]);
+        let openings = prepare(&request);
+        assert_eq!(openings.len(), 2);
+        let own = (openings.iter())
+            .find(|one| one.share.as_ref().unwrap().printer.is_some())
+            .unwrap();
+        assert_eq!(own.file, request.file.with_file_name("plate-2.3mf"));
+        assert_eq!(own.notes, []);
+    }
+
+    #[test]
+    fn a_type_only_another_printers_plates_use_is_not_missed() {
+        let (_dir, mut request) = made_for(
+            Slicer::BambuStudio,
+            "Bambu Lab P1S 0.4 nozzle",
+            vec![bambu()],
+        );
+        std::fs::write(&request.file, colored_plate("#FF0000")).unwrap();
+        request.materials.colors = BTreeMap::from([([0, 0, 255], "TPU".to_string())]);
+        let missed = Note::FilamentMissing(vec!["TPU".into()]);
+        assert!(!only(&request).notes.contains(&missed));
+        std::fs::write(&request.file, colored_plate("#0000FF")).unwrap();
+        assert!(only(&request).notes.contains(&missed));
+    }
+
+    #[test]
+    fn the_colors_that_print_are_the_plates_or_the_models() {
+        let (_dir, request) = chest();
+        let output = folder::output_dir(&request.project_root);
+        std::fs::write(output.join("model.3mf"), colored_plate("#0000FF")).unwrap();
+        std::fs::write(output.join("plate.3mf"), colored_plate("#FF0000")).unwrap();
+        let read = || -> Vec<[u8; 3]> {
+            let colors = colors(&request.project_root).into_iter();
+            colors.map(|(color, _)| color).collect()
+        };
+        assert!(read().contains(&[255, 0, 0]) && !read().contains(&[0, 0, 255]));
+        for name in ["plate.3mf", "plate-2.3mf", "plate-10.3mf"] {
+            std::fs::remove_file(output.join(name)).unwrap();
+        }
+        assert_eq!(read(), [[0, 0, 255]]);
     }
 
     #[test]

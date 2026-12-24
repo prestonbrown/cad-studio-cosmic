@@ -139,7 +139,7 @@ use engine::project::store::{self, ProjectMetadata, ProjectStoreError};
 use engine::settings::{MeasurementUnit, PartsLayout, Settings};
 use engine::slicing::check::Problem;
 use engine::slicing::fit::Needs;
-use engine::slicing::write::{color_need, slots_with_parts};
+use engine::slicing::write::color_need;
 use engine::watch::{ReloadKind, WatchHandle, watch_directory};
 use viewer::camera_input::CameraInput;
 use viewer::render::markers;
@@ -900,6 +900,15 @@ impl ViewerPane {
         Task::none()
     }
 
+    /// Whether a printer card is open.
+    pub fn choosing(&self) -> bool {
+        self.printer.is_open()
+            || self
+                .plate_printers
+                .iter()
+                .any(|plate| plate.choice.is_open())
+    }
+
     /// Step back out of the open printer card; `false` when it is closed.
     pub fn take_escape(&mut self) -> bool {
         let settings = self.settings.clone();
@@ -1071,22 +1080,14 @@ impl ViewerPane {
             .or_else(|| self.project_prints_on())
     }
 
-    /// Read the colors that print, for the project's settings: the parts' now
-    /// and, once read, those of all the plates.
-    pub fn read_colors(&mut self) {
-        self.printed_colors = slots_with_parts(&[Plate {
-            name: String::new(),
-            parts: self.model_parts.clone(),
-        }]);
+    /// Have the colors that print read, for the project's settings.
+    pub fn read_colors(&self) {
         let events = self.events.clone();
         let root = self.project_root.clone();
         let _ = thread::Builder::new()
             .name("viewer-colors".into())
             .spawn(move || {
-                let colors = slicer_project::colors(&root);
-                if !colors.is_empty() {
-                    let _ = events.send(PaneEvent::ColorsRead(colors));
-                }
+                let _ = events.send(PaneEvent::ColorsRead(slicer_project::colors(&root)));
             });
     }
 
