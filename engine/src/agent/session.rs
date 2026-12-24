@@ -829,7 +829,15 @@ fn printer_news(settings: &Settings, metadata: &ProjectMetadata) -> Option<Strin
         return None;
     }
     let Some((_, slots)) = printer::of(metadata) else {
-        return Some("the project no longer has a printer of its own.".to_string());
+        let mut news = "the project no longer has a printer of its own.".to_string();
+        if let Some(model) = &settings.printer_model {
+            news.push_str(&format!(
+                " The default printer is {model}: design for it from here on."
+            ));
+        }
+        news.push('\n');
+        news.push_str(settings.printer_type.prompt_guidelines());
+        return Some(news);
     };
     let guidelines = printer::printer_type(settings.printer_type, slots).prompt_guidelines();
     Some(format!(

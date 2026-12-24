@@ -486,3 +486,5 @@ printer-default-setting = Imprimante par défaut :
 slicer-preset-missing = Le profil de l’imprimante est introuvable dans son slicer ; seul ce plateau a été ouvert.
 
 slicer-not-started = Le slicer n’a pas démarré.
+
+printer-default = Utiliser l’imprimante par défaut

@@ -318,5 +318,13 @@
       "de": "Der Slicer ist nicht gestartet.",
       "fr": "Le slicer n’a pas démarré."
     }
+  },
+  "printer-default": {
+    "localizations": {
+      "en": "Use the default printer",
+      "it": "Usa la stampante predefinita",
+      "de": "Standarddrucker verwenden",
+      "fr": "Utiliser l’imprimante par défaut"
+    }
   }
 }

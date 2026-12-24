@@ -15,7 +15,7 @@ use engine::agent::session::{
 };
 use engine::agent::tool_summary::{ToolAction, ToolTitle};
 use engine::printers::{Printer, PrinterSource};
-use engine::project::printer::choose;
+use engine::project::printer::{choose, clear};
 use engine::project::store::{ProjectMetadata, load_metadata, save_metadata};
 use engine::settings::{PrinterType, Settings};
 
@@ -827,6 +827,25 @@ async fn the_agent_is_told_the_projects_printer_and_of_a_change_once() {
         message.contains("loads one filament at a time"),
         "{message}"
     );
+
+    // back to the app-wide printer: told once, by name
+    clear(&root).unwrap();
+    let (system, message) = said(&root, &settings).await;
+    assert!(
+        system.contains("User's printer model: Old App Printer."),
+        "{system}"
+    );
+    assert!(
+        message.contains("no longer has a printer of its own"),
+        "{message}"
+    );
+    assert!(
+        message.contains("The default printer is Old App Printer"),
+        "{message}"
+    );
+    assert!(message.contains("Single-filament FDM"), "{message}");
+    let (_, message) = said(&root, &settings).await;
+    assert!(!message.contains("no longer has a printer"), "{message}");
 
     // resin and powder are the app's setting, whatever is loaded
     settings.printer_type = PrinterType::Resin;

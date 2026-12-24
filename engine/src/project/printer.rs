@@ -139,6 +139,15 @@ pub fn printer_type(setting: PrinterType, slots: u8) -> PrinterType {
     }
 }
 
+/// Leave the project to the app-wide printer.
+pub fn clear(project_root: &Path) -> Result<(), ProjectStoreError> {
+    update_metadata(project_root, |metadata| {
+        metadata.printer = None;
+        metadata.filament_slots = None;
+    })
+    .map(drop)
+}
+
 /// Make `printer`, loading `slots` filaments, the project's.
 pub fn choose(project_root: &Path, printer: &Printer, slots: u8) -> Result<(), ProjectStoreError> {
     update_metadata(project_root, |metadata| {

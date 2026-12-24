@@ -203,6 +203,9 @@ The list shows the printers set up in OrcaSlicer and Bambu Studio, your own pres
 **Enter a printer…** and type its name, bed width and depth, print height and nozzle. **Filaments** sets how
 many it can load at once, from 1 to 16.
 
+Under the printer's name are its slicer, bed and nozzle; point at the name to read all of it. **Use the default
+printer**, at the end of the list, takes the project's own printer away again.
+
 The project's printer sets:
 
 - the bed in the Plate view, unless a slicer project there was saved for its own;

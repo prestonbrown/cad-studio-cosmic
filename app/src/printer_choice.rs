@@ -48,6 +48,8 @@ pub enum Message {
     Submit,
     /// Leave the form for the list.
     Back,
+    /// Drop the printer, for the app-wide one.
+    UseDefault,
     Slots(u8),
 }
 
@@ -221,6 +223,13 @@ impl PrinterChoice {
                 }
             }
             Message::Back => self.form = None,
+            Message::UseDefault => {
+                self.open = false;
+                if self.printer.take().is_some() {
+                    self.slots = 1;
+                    return Outcome::Changed;
+                }
+            }
             Message::Slots(slots) => {
                 if self.printer.is_some() && slots != self.slots && (1..=MAX_SLOTS).contains(&slots)
                 {
@@ -251,9 +260,15 @@ impl PrinterChoice {
             .as_ref()
             .map_or_else(|| fl!("printer-choose"), |printer| printer.name.clone());
         let face = picker::face(name, Tone::Primary);
-        button::borderless(face, Some(Message::Open))
-            .width(Length::Fill)
-            .into()
+        let pressed = button::borderless(face, Some(Message::Open)).width(Length::Fill);
+        match &self.printer {
+            Some(printer) => button::with_help(
+                pressed,
+                help(printer),
+                cosmic::widget::tooltip::Position::Top,
+            ),
+            None => pressed.into(),
+        }
     }
 
     /// The printer row and, once one is chosen, the filaments row. With
@@ -269,7 +284,16 @@ impl PrinterChoice {
         let mut rows = Column::new()
             .spacing(6)
             .push(labelled(fl!("printer-label"), anchored.into()));
-        if self.printer.is_some() {
+        if let Some(printer) = &self.printer {
+            // the name can be cut in the middle, where two presets differ
+            rows = rows.push(
+                text(details(printer))
+                    .size(typography::CAPTION)
+                    .wrapping(Wrapping::None)
+                    .width(Length::Fill)
+                    .align_x(Alignment::End)
+                    .class(Tone::Secondary.text(BACKDROP)),
+            );
             let counts: Vec<String> = (1..=MAX_SLOTS).map(|count| count.to_string()).collect();
             let slots = picker::picker(counts, Some(usize::from(self.slots) - 1), |index| {
                 Message::Slots(index as u8 + 1)
@@ -343,19 +367,23 @@ impl PrinterChoice {
                 );
             }
         }
-        column
-            .push(surface::divider())
-            .push(
-                cosmic::widget::button::custom(
-                    text(fl!("printer-enter"))
-                        .size(typography::BODY)
-                        .class(Tone::Primary.text(BACKDROP)),
-                )
-                .padding([4.0, 6.0])
-                .width(Length::Fill)
-                .class(button::hover_wash(false, Corner::Xs))
-                .on_press(Message::Enter),
+        let action = |label: String, message: Message| {
+            cosmic::widget::button::custom(
+                text(label)
+                    .size(typography::BODY)
+                    .class(Tone::Primary.text(BACKDROP)),
             )
+            .padding([4.0, 6.0])
+            .width(Length::Fill)
+            .class(button::hover_wash(false, Corner::Xs))
+            .on_press(message)
+        };
+        column = column.push(surface::divider());
+        if self.printer.is_some() {
+            column = column.push(action(fl!("printer-default"), Message::UseDefault));
+        }
+        column
+            .push(action(fl!("printer-enter"), Message::Enter))
             .into()
     }
 }
@@ -382,13 +410,38 @@ pub fn number(value: f64) -> String {
     ((value * 100.0).round() / 100.0).to_string()
 }
 
-/// A listed printer's second line: its slicer and its bed.
+/// A printer's second line: its slicer, its bed and its nozzles.
 pub fn details(printer: &Printer) -> String {
-    let bed = format!("{} × {} mm", number(printer.bed[0]), number(printer.bed[1]));
-    match &printer.source {
-        PrinterSource::Preset { slicer, .. } => format!("{} · {bed}", slicer_name(*slicer)),
-        PrinterSource::Manual => bed,
+    let mut parts = Vec::new();
+    if let PrinterSource::Preset { slicer, .. } = &printer.source {
+        parts.push(slicer_name(*slicer).to_string());
     }
+    parts.push(format!(
+        "{} × {} mm",
+        number(printer.bed[0]),
+        number(printer.bed[1])
+    ));
+    parts.extend(nozzles(&printer.nozzles));
+    parts.join(" · ")
+}
+
+/// "0.4 mm", "4 × 0.4 mm" for several of one size, "0.4 + 0.6 mm" for sizes
+/// that differ; `None` when no nozzle is known.
+fn nozzles(sizes: &[f64]) -> Option<String> {
+    let first = *sizes.first()?;
+    Some(if sizes.iter().any(|size| *size != first) {
+        let each: Vec<String> = sizes.iter().copied().map(number).collect();
+        format!("{} mm", each.join(" + "))
+    } else if sizes.len() > 1 {
+        format!("{} × {} mm", sizes.len(), number(first))
+    } else {
+        format!("{} mm", number(first))
+    })
+}
+
+/// The printer button's tooltip: the whole name over its details.
+fn help(printer: &Printer) -> String {
+    format!("{}\n{}", printer.name, details(printer))
 }
 
 pub fn slicer_name(slicer: Slicer) -> &'static str {
@@ -530,7 +583,7 @@ mod tests {
         send(&mut choice, Message::Listed(0, list.to_vec()));
         send(&mut choice, Message::Filter(" prusa ".into()));
         assert_eq!(choice.matching(), [1, 2]);
-        assert_eq!(details(&list[0]), "OrcaSlicer · 256 × 256.5 mm");
+        assert_eq!(details(&list[0]), "OrcaSlicer · 256 × 256.5 mm · 0.4 mm");
     }
 
     #[test]
@@ -562,5 +615,30 @@ mod tests {
             spoil(&mut form);
             assert_eq!(form.printer(), None, "{form:?}");
         }
+    }
+
+    #[test]
+    fn the_second_line_and_tooltip_tell_printers_apart_by_nozzle() {
+        let k2 = |nozzles: &[f64]| preset("Creality K2 Plus - Garage", nozzles);
+        let line = |nozzles: &[f64]| details(&k2(nozzles));
+        let bed = "OrcaSlicer · 256 × 256.5 mm";
+        assert_eq!(line(&[0.6]), format!("{bed} · 0.6 mm"));
+        assert_eq!(line(&[0.4; 4]), format!("{bed} · 4 × 0.4 mm"));
+        assert_eq!(line(&[0.4, 0.6]), format!("{bed} · 0.4 + 0.6 mm"));
+        assert_eq!(line(&[]), bed);
+        assert_eq!(
+            help(&k2(&[0.6])),
+            format!("Creality K2 Plus - Garage\n{bed} · 0.6 mm")
+        );
+    }
+
+    #[test]
+    fn using_the_default_drops_the_printer() {
+        let mut choice = PrinterChoice::new(Some(preset("a", &[0.4])), Some(5));
+        send(&mut choice, Message::Open);
+        assert_eq!(send(&mut choice, Message::UseDefault), Outcome::Changed);
+        assert_eq!((choice.printer.clone(), choice.slots), (None, 1));
+        assert!(!choice.is_open());
+        assert_eq!(send(&mut choice, Message::UseDefault), Outcome::Nothing);
     }
 }

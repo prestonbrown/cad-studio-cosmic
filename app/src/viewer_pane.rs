@@ -830,12 +830,14 @@ impl ViewerPane {
                     });
             }
             Outcome::Changed => {
-                let Some(printer) = self.printer.printer.clone() else {
-                    return;
-                };
-                let slots = self.printer.slots;
-                let _ = printer::choose(&self.project_root, &printer, slots);
-                self.persist_setting(|s| s.remember_printer(&printer, slots));
+                if let Some(printer) = self.printer.printer.clone() {
+                    let slots = self.printer.slots;
+                    let _ = printer::choose(&self.project_root, &printer, slots);
+                    self.persist_setting(|s| s.remember_printer(&printer, slots));
+                } else {
+                    // this project only: new ones keep the last one chosen
+                    let _ = printer::clear(&self.project_root);
+                }
                 self.show_plate();
                 self.check_heights();
                 self.apply_arrangement();
@@ -3206,6 +3208,32 @@ mod tests {
 
         let metadata = store::load_metadata_or_new(&root);
         assert_eq!(metadata.printer.unwrap().bed, [150.0, 300.0]);
+        let settings = SettingsStore::at(root.join("settings.json")).load();
+        assert_eq!(settings.last_printer.unwrap().name, "Mine");
+    }
+
+    #[test]
+    fn going_back_to_the_default_printer_clears_the_projects_alone() {
+        let (root, mut pane) = pane("printer-default", &[], &["golden/model.3mf"]);
+        std::fs::write(
+            root.join("output/manifest.json"),
+            manifest_with_bed(220.0, 220.0),
+        )
+        .unwrap();
+        std::fs::write(root.join("output/a.3mf"), slicer_project(&[20.0], false)).unwrap();
+        let _ = pane.update(Message::Reload(ReloadKind::Manifest));
+        pane.settle_plate();
+        let _ = pane.update(Message::SetLayout(PartsLayout::Plate));
+        enter_printer(&mut pane, "300", "3");
+        assert_eq!(pane.scene.bed, Some([300.0, 300.0]));
+        assert_eq!(pane.plate_too_tall.len(), 1);
+
+        let _ = pane.update(Message::Printer(printer_choice::Message::UseDefault));
+        pane.settle_plate();
+        assert_eq!(pane.scene.bed, Some([220.0, 220.0]));
+        assert!(pane.plate_too_tall.is_empty());
+        let metadata = store::load_metadata_or_new(&root);
+        assert_eq!((metadata.printer, metadata.filament_slots), (None, None));
         let settings = SettingsStore::at(root.join("settings.json")).load();
         assert_eq!(settings.last_printer.unwrap().name, "Mine");
     }
