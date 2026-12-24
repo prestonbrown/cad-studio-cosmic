@@ -3429,6 +3429,7 @@ mod tests {
 
     #[test]
     fn a_printer_that_cannot_be_saved_is_told_and_not_shown() {
+        let _lang = crate::localize::pin_en();
         use std::os::unix::fs::PermissionsExt as _;
         let (root, mut pane) = pane("printer-unsaved", &[], &["golden/model.3mf"]);
         let folder = root.join(".cadstudio");

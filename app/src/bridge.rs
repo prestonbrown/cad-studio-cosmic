@@ -1609,13 +1609,15 @@ mod tests {
         root
     }
 
-    /// Drains bridge messages until `pred`, bounded (5 s) — never a fixed
-    /// sleep (app/tests/build_pipeline.rs's helper, same shape).
+    /// Drains bridge messages until `pred`, never a fixed sleep
+    /// (app/tests/build_pipeline.rs's helper, same shape). The deadline only
+    /// ends a test whose message never comes: a turn starts processes, which
+    /// takes seconds on a loaded machine.
     async fn run_until(
         messages: &mut UnboundedReceiver<Message>,
         mut pred: impl FnMut(&Message) -> bool,
     ) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         loop {
             match tokio::time::timeout_at(deadline, messages.next()).await {
                 Ok(Some(message)) if pred(&message) => return,

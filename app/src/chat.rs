@@ -806,6 +806,7 @@ mod tests {
     /// persisted end state is preview-less), name kept, state set.
     #[test]
     fn tool_lifecycle_full() {
+        let _lang = crate::localize::pin_en();
         let t0 = Instant::now();
         let mut state = ChatState::new(Vec::new());
         state.apply_at(&started(), t0);
@@ -875,6 +876,7 @@ mod tests {
     /// passed, the next delta recomputes over everything accumulated.
     #[test]
     fn tool_input_recomputes_after_window() {
+        let _lang = crate::localize::pin_en();
         let t0 = Instant::now();
         let mut state = ChatState::new(Vec::new());
         state.apply_at(&tool_started("t1", "Write"), t0);
