@@ -60,6 +60,7 @@
           <li>Voice typing and input methods such as Fcitx work in the text fields.</li>
           <li>Escape closes an open menu instead of stopping the agent.</li>
           <li>The chat stays where it was when a window opens or closes over it.</li>
+          <li>Open in Slicer chooses a filament that fits the printer. For many Creality printers, OrcaSlicer showed the name of another one.</li>
         </ul>
       </description>
     </release>
