@@ -1,6 +1,6 @@
 # CAD Studio changelog
 
-## 1.2.0 (not released yet)
+## 1.2.0 (2026-12-24)
 
 - The Plate view shows several plates: `plate-2.3mf`, `plate-3.3mf` and so on, and the plates of Bambu Studio and OrcaSlicer projects in `output/`. Choose one in the Parts card.
 - Each project has its own printer. Choose it in the Parts card or when you create the project: one set up in OrcaSlicer or Bambu Studio, or one you enter by hand.

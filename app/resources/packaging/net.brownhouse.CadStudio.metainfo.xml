@@ -54,7 +54,16 @@
   <content_rating type="oars-1.1"/>
   <launchable type="desktop-id">net.brownhouse.CadStudio.desktop</launchable>
   <releases>
-    <release version="@CARGO_PKG_VERSION@" date="2026-12-23">
+    <release version="@CARGO_PKG_VERSION@" date="2026-12-24">
+      <description>
+        <ul>
+          <li>Each project has its own printer, chosen from the ones set up in OrcaSlicer or Bambu Studio or entered by hand. It sets the bed, what the agent designs for, and what Open in Slicer uses.</li>
+          <li>The Plate view shows several plates, and Open in Slicer opens them as one project in OrcaSlicer or Bambu Studio.</li>
+          <li>The Plate view names parts that do not fit the printer or overlap, and plates with more colors than it loads.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.1.0" date="2026-12-23">
       <description>
         <ul>
           <li>Running out of graphics memory no longer closes the app in most cases. The model is drawn without smoothed edges, or a notice says that parts are missing until there is room again.</li>
