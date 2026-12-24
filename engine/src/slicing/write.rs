@@ -51,24 +51,23 @@ pub enum WriteError {
     Json(#[from] serde_json::Error),
 }
 
-/// How many filaments a project takes.
+/// How many filaments the plates print with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ColorNeed {
-    /// The filaments the project lists.
+    /// The colors all the plates print between them.
     pub total: usize,
     /// The colors each plate prints, in the plates' order.
     pub plates: Vec<usize>,
 }
 
-/// The filaments [`write_project`] gives `plates`; uncolored counts as a
-/// color of its own, [`UNCOLORED`].
+/// The colors [`write_project`]'s plates print; uncolored counts as a color
+/// of its own, [`UNCOLORED`]. A color only a triangle without area has is not
+/// printed, though the project lists a filament for it.
 pub fn color_need(plates: &[Plate]) -> ColorNeed {
+    let colors: Vec<_> = plates.iter().map(plate_colors).collect();
     ColorNeed {
-        total: slot_colors(plates).len(),
-        plates: plates
-            .iter()
-            .map(|plate| plate_colors(plate).len())
-            .collect(),
+        total: colors.iter().flatten().collect::<BTreeSet<_>>().len(),
+        plates: colors.iter().map(BTreeSet::len).collect(),
     }
 }
 

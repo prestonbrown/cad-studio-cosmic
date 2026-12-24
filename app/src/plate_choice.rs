@@ -152,6 +152,13 @@ impl Plates {
         self.files.iter().find(|file| file.path == path)
     }
 
+    /// Whether the plate in view is of a project saved by a slicer.
+    pub fn shows_slicer_project(&self) -> bool {
+        self.chosen()
+            .and_then(|choice| self.file(&choice.path))
+            .is_some_and(|file| file.kind == PlateKind::SlicerProject)
+    }
+
     /// The plate in view: the user's pick while its file is listed, else the
     /// first slicer project's first plate, else the first plain plate.
     pub fn chosen(&self) -> Option<PlateChoice> {

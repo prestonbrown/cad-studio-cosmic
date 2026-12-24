@@ -2719,7 +2719,7 @@ mod shell_behavior {
                 panic!("the project window is gone");
             };
             let open = window.viewer.printer.is_open();
-            (open, window.is_busy())
+            (open, window.stops_for_test())
         };
         if let Some(WindowKind::Project(window)) = f.app.windows.get_mut(&project) {
             let printer = &mut window.viewer.printer;
@@ -2728,9 +2728,11 @@ mod shell_behavior {
             window.activity = crate::activity::Activity::Working("working".into());
         }
         key(&mut f.app, project, Named::Escape);
-        assert_eq!(window(&mut f.app), (true, true), "the form goes first");
+        assert_eq!(window(&mut f.app), (true, 0), "the form goes first");
         key(&mut f.app, project, Named::Escape);
-        assert_eq!(window(&mut f.app), (false, true));
+        assert_eq!(window(&mut f.app), (false, 0));
+        key(&mut f.app, project, Named::Escape);
+        assert_eq!(window(&mut f.app), (false, 1), "with nothing open, Stop");
     }
 
     /// A new project starts with the printer chosen last, Escape leaves the

@@ -333,6 +333,9 @@ pub struct Bridge {
     /// label a send shows before the driver starts it (the driver's
     /// [`Message::TurnStarted`] then names the engine the turn runs).
     session: Session,
+    /// How often [`Bridge::cancel`] was asked for.
+    #[cfg(test)]
+    cancels: std::sync::atomic::AtomicUsize,
 }
 
 /// [`Bridge::with_interpreter`]'s pending launch — a named construction seam
@@ -415,6 +418,8 @@ impl Bridge {
                 root,
                 interpreter,
                 session,
+                #[cfg(test)]
+                cancels: Default::default(),
             },
             msg_rx,
         )
@@ -665,7 +670,15 @@ impl Bridge {
     /// upstream `stop()`'s one `task` owns both. The running one only: the
     /// queue keeps its items and pauses when the stopped one ends.
     pub fn cancel(&self) {
+        #[cfg(test)]
+        self.cancels
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let _ = self.commands.send(Command::Cancel);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cancels_for_test(&self) -> usize {
+        self.cancels.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Answer the running turn's permission question; `None` declines to

@@ -210,7 +210,8 @@ Opening the list also reads the chosen printer's preset anew, so a change made i
 
 When a plate has more colors than the printer loads filaments, the Plate view and **Open in Slicer** say so.
 When each plate fits but not all of them with the same filaments, **Open in Slicer** says to change filaments
-between plates. The file opens either way.
+between plates. The file opens either way. A project you saved from a slicer has
+its own filaments and is not checked.
 
 If a newer slicer keeps its presets in a form the app cannot read, the list and **Open in Slicer** say so.
 

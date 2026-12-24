@@ -655,7 +655,7 @@ fn a_part_over_a_corner_of_a_centered_bed_moves_the_tower() {
 }
 
 #[test]
-fn the_colors_a_project_takes_are_counted_as_they_are_written() {
+fn the_colors_the_plates_print_are_counted_by_plate_and_together() {
     // a color only a triangle without area has is on no plate
     let mut lost = part("b", [0.0; 3], &[None, Some([1, 2, 3])]);
     lost.positions[3] = lost.positions[4];
@@ -665,13 +665,11 @@ fn the_colors_a_project_takes_are_counted_as_they_are_written() {
     ];
     let need = color_need(&plates);
     assert_eq!(need.plates, [3, 1]);
-    assert_eq!(need.total, 4);
-    assert_eq!(need.total, slot_colors(&plates).len());
+    assert_eq!(need.total, 3);
+    // the project lists a filament for the unprinted color all the same
+    assert_eq!(slot_colors(&plates).len(), 4);
     let listed = settings(&write_project(&plates, &target()).unwrap());
-    assert_eq!(
-        listed["filament_colour"].as_array().unwrap().len(),
-        need.total
-    );
+    assert_eq!(listed["filament_colour"].as_array().unwrap().len(), 4);
 }
 
 #[test]

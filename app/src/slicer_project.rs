@@ -141,9 +141,10 @@ fn too_many_colors(request: &Request) -> Option<Note> {
     if plates::is_slicer_project(&request.file) {
         return None;
     }
+    // any other file is opened alone, and counts alone
     let mut files = plates::plain_plates(&folder::output_dir(&request.project_root));
-    if files.is_empty() {
-        files.push((request.file.clone(), String::new()));
+    if files.iter().all(|(path, _)| *path != request.file) {
+        files = vec![(request.file.clone(), String::new())];
     }
     let plates: Vec<Plate> = files
         .into_iter()
@@ -356,6 +357,17 @@ mod tests {
             .unwrap();
         zip.write_all(model.as_bytes()).unwrap();
         zip.finish().unwrap().into_inner()
+    }
+
+    fn typed() -> Printer {
+        Printer {
+            source: PrinterSource::Manual,
+            name: "Mine".into(),
+            bed: [200.0, 200.0],
+            height: None,
+            nozzles: vec![0.4],
+            filaments: Vec::new(),
+        }
     }
 
     /// A project `Chest` with three plates, the middle one titled, and a
@@ -664,14 +676,7 @@ mod tests {
     #[test]
     fn colors_beyond_the_filaments_are_told_and_it_opens_all_the_same() {
         let (_dir, mut request) = chest();
-        let typed = Printer {
-            source: PrinterSource::Manual,
-            name: "Mine".into(),
-            bed: [200.0, 200.0],
-            height: None,
-            nozzles: vec![0.4],
-            filaments: Vec::new(),
-        };
+        let typed = typed();
         request.slicer = Some("cura.desktop".into());
         // two colors over the plates, one on each
         let output = folder::output_dir(&request.project_root);
@@ -693,6 +698,40 @@ mod tests {
         as_it_is(&request, None);
         // without a printer of the project's there is nothing to compare
         request.printer = None;
+        as_it_is(&request, None);
+    }
+
+    #[test]
+    fn a_file_that_is_not_one_of_the_plates_is_counted_alone() {
+        let (_dir, mut request) = chest();
+        request.slicer = Some("cura.desktop".into());
+        let output = folder::output_dir(&request.project_root);
+        std::fs::remove_file(output.join("plate.3mf")).unwrap();
+        request.file = output.join("model.3mf");
+        std::fs::write(&request.file, two_colored_plate()).unwrap();
+        request.printer = Some((typed(), 1));
+        let excess = Excess {
+            needed: 2,
+            loads: 1,
+        };
+        as_it_is(&request, Some(Note::TooManyColors(excess)));
+    }
+
+    #[test]
+    fn a_slicer_project_of_the_users_is_not_counted() {
+        let (_dir, mut request) = chest();
+        request.slicer = Some("cura.desktop".into());
+        request.printer = Some((typed(), 1));
+        // the project's own parts have two colors, and can be read
+        let mut zip =
+            zip::ZipWriter::new_append(std::io::Cursor::new(two_colored_plate())).unwrap();
+        zip.start_file(
+            "Metadata/model_settings.config",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(b"<config><plate></plate></config>").unwrap();
+        std::fs::write(&request.file, zip.finish().unwrap().into_inner()).unwrap();
         as_it_is(&request, None);
     }
 

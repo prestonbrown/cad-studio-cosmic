@@ -269,13 +269,14 @@ impl PrinterChoice {
         (self.printer, self.slots) = (stored.printer, stored.slots);
     }
 
-    /// What stands in the card where there is no printer to list.
+    /// The quiet line of the card: the list still being read, presets that
+    /// could not be, or no printer at all.
     fn status(&self) -> Option<String> {
         match &self.list {
             None => Some(fl!("printer-loading")),
-            Some(list) if !list.is_empty() => None,
             Some(_) if self.unreadable => Some(fl!("printer-unreadable")),
-            Some(_) => Some(fl!("printer-none-found")),
+            Some(list) if list.is_empty() => Some(fl!("printer-none-found")),
+            Some(_) => None,
         }
     }
 
@@ -377,9 +378,6 @@ impl PrinterChoice {
             )
             .padding([4.0, 6.0])
         };
-        if let Some(label) = self.status() {
-            column = column.push(status(label));
-        }
         match &self.list {
             Some(list) if !list.is_empty() => {
                 let rows =
@@ -404,6 +402,9 @@ impl PrinterChoice {
                 );
             }
             _ => {}
+        }
+        if let Some(label) = self.status() {
+            column = column.push(status(label));
         }
         let action = |label: String, message: Message| {
             cosmic::widget::button::custom(
@@ -633,7 +634,7 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_list_says_when_presets_could_not_be_read() {
+    fn the_card_says_when_presets_could_not_be_read() {
         let _lang = crate::localize::pin_en();
         let mut choice = PrinterChoice::default();
         let found = |printers, unreadable: &[&str]| {
@@ -657,7 +658,10 @@ mod tests {
         assert_eq!(choice.status(), Some(fl!("printer-none-found")));
         send(&mut choice, found(Vec::new(), &["Later"]));
         assert!(choice.status().unwrap().contains("could not be read"));
+        // some printers listed do not make up for the ones missing
         send(&mut choice, found(vec![preset("a", &[0.4])], &["Later"]));
+        assert!(choice.status().unwrap().contains("could not be read"));
+        send(&mut choice, found(vec![preset("a", &[0.4])], &[]));
         assert_eq!(choice.status(), None);
     }
 

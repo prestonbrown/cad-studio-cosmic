@@ -669,6 +669,23 @@ impl ViewerPane {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.fold(message);
+        self.forget_dropped_menu();
+        task
+    }
+
+    /// A plate menu that is no longer drawn closed with its picker.
+    fn forget_dropped_menu(&mut self) {
+        let menu = self.plates.menu();
+        let drawn = self.shows_parts_panel()
+            && !self.tools.collapsed
+            && self.tools.layout == PartsLayout::Plate
+            && !(self.comparing || self.tools.animating)
+            && !(menu.plates.is_empty() && menu.files.is_empty());
+        self.plate_menu_open &= drawn;
+    }
+
+    fn fold(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Pressed => {
                 self.last_press_primary = true;
@@ -906,9 +923,13 @@ impl ViewerPane {
     }
 
     /// Colors of the plate in view that the project's printer cannot load;
-    /// nothing without one.
+    /// nothing without one, or for a slicer project of the user's, which
+    /// carries filaments of its own.
     fn filament_excess(&self) -> Option<Excess> {
         self.printer.printer.as_ref()?;
+        if self.plates.shows_slicer_project() {
+            return None;
+        }
         filaments::excess(self.plate_colors, self.printer.slots)
     }
 
@@ -1773,6 +1794,7 @@ impl ViewerPane {
         if self.comparing != comparing {
             self.comparing = comparing;
             self.apply_arrangement();
+            self.forget_dropped_menu();
         }
     }
 
@@ -3380,9 +3402,8 @@ mod tests {
     #[test]
     fn the_parts_card_names_a_plate_of_too_many_colors() {
         let _lang = crate::localize::pin_en();
-        let (root, mut pane) = pane("colors-card", &[], &["golden/model.3mf"]);
-        std::fs::write(root.join("output/a.3mf"), slicer_project(&[20.0], true)).unwrap();
-        reload_plates(&mut pane);
+        let files = &["golden/model.3mf", "golden/plate.3mf"];
+        let (_root, mut pane) = pane("colors-card", &[], files);
         let _ = pane.update(Message::SetLayout(PartsLayout::Plate));
         enter_printer(&mut pane, "300", "300");
         let named = |pane: &ViewerPane| {
@@ -3390,6 +3411,7 @@ mod tests {
             assert!(!texts.is_empty(), "the card's texts are found");
             texts.iter().any(|text| text.contains("This plate needs"))
         };
+        pane.plate_colors = 1;
         assert!(!named(&pane));
         pane.plate_colors = 3;
         assert!(named(&pane));
@@ -3451,9 +3473,49 @@ mod tests {
         assert_eq!(pane.settings.load().last_printer, None);
     }
 
+    /// A pane in the Plate view with a list of two plates to draw.
+    fn pane_with_a_plate_menu(tag: &str) -> (PathBuf, ViewerPane) {
+        let (root, mut pane) = pane(tag, &[], &["golden/model.3mf"]);
+        let project = slicer_project(&[20.0, 30.0], true);
+        std::fs::write(root.join("output/a.3mf"), project).unwrap();
+        reload_plates(&mut pane);
+        let _ = pane.update(Message::SetLayout(PartsLayout::Plate));
+        (root, pane)
+    }
+
+    #[test]
+    fn a_plate_menu_dropped_with_its_picker_leaves_escape_alone() {
+        let (_root, mut pane) = pane_with_a_plate_menu("menu-dropped");
+        let open = |pane: &mut ViewerPane| {
+            let _ = pane.update(Message::PlateMenu(true));
+            assert!(pane.plate_menu_open);
+        };
+        open(&mut pane);
+        let _ = pane.update(Message::SetLayout(PartsLayout::Assembled));
+        assert!(!pane.take_escape(), "another layout");
+        let _ = pane.update(Message::SetLayout(PartsLayout::Plate));
+        open(&mut pane);
+        let _ = pane.update(Message::TogglePartsCollapsed);
+        assert!(!pane.take_escape(), "the card folded");
+        let _ = pane.update(Message::TogglePartsCollapsed);
+        open(&mut pane);
+        pane.set_comparing(true);
+        assert!(!pane.take_escape(), "comparing");
+    }
+
+    #[test]
+    fn a_slicer_project_in_view_is_not_warned_about() {
+        let (root, mut pane) = pane("colors-project", &[], &["golden/model.3mf"]);
+        enter_printer(&mut pane, "300", "300");
+        std::fs::write(root.join("output/a.3mf"), slicer_project(&[20.0], true)).unwrap();
+        reload_plates(&mut pane);
+        pane.plate_colors = 3;
+        assert_eq!(pane.filament_excess(), None);
+    }
+
     #[test]
     fn escape_closes_an_open_plate_menu_and_is_then_the_windows() {
-        let (_root, mut pane) = pane("plate-menu", &[], &["golden/model.3mf"]);
+        let (_root, mut pane) = pane_with_a_plate_menu("plate-menu");
         assert!(!pane.take_escape());
         let _ = pane.update(Message::PlateMenu(true));
         assert!(pane.take_escape());

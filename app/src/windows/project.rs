@@ -623,6 +623,12 @@ impl ProjectWindow {
         self.engine = chat_view::empty_state_engine(&self.settings);
     }
 
+    /// How often this window asked its bridge to stop.
+    #[cfg(test)]
+    pub(crate) fn stops_for_test(&self) -> usize {
+        self.bridge.cancels_for_test()
+    }
+
     pub fn is_busy(&self) -> bool {
         self.activity.is_working()
     }
