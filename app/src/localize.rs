@@ -13,6 +13,7 @@
 
 use std::sync::{LazyLock, OnceLock};
 
+use fluent::FluentValue;
 use i18n_embed::fluent::{FluentLanguageLoader, fluent_language_loader};
 use i18n_embed::{DefaultLocalizer, LanguageLoader, Localizer};
 use rust_embed::RustEmbed;
@@ -90,7 +91,19 @@ pub fn lookup(message_id: &str) -> String {
 /// One formatted lookup for [`fl!`](crate::fl), isolates stripped (see
 /// [`strip_isolates`]).
 pub fn lookup_args(message_id: &str, args: std::collections::HashMap<&str, String>) -> String {
-    strip_isolates(LANGUAGE_LOADER.get_args(message_id, args))
+    let args = args
+        .into_iter()
+        .map(|(name, value)| (name, argument(value)));
+    strip_isolates(LANGUAGE_LOADER.get_args(message_id, args.collect()))
+}
+
+/// A whole number goes in as a number: only that selects a message's `[one]`
+/// form. Text that reads otherwise as a number, such as 007, stays text.
+fn argument(value: String) -> FluentValue<'static> {
+    match value.parse::<i64>() {
+        Ok(number) if number.to_string() == value => number.into(),
+        _ => value.into(),
+    }
 }
 
 /// `format_pattern` wraps every interpolated arg in bidi isolate code
@@ -104,8 +117,8 @@ fn strip_isolates(text: String) -> String {
 
 /// Look up `message_id` in the selected catalog (en fallback), formatting
 /// the value's `{$placeables}` from named args — `fl!("versione-lld",
-/// version = 3)`. Arg values go through `Display` (the loader's arg map
-/// takes strings), so numbers format exactly as Rust prints them. First use
+/// version = 3)`. Arg values go through `Display`, so numbers read
+/// exactly as Rust prints them. First use
 /// selects the desktop's requested languages via [`localize`].
 #[macro_export]
 macro_rules! fl {
@@ -194,6 +207,20 @@ mod tests {
     /// per-file iteration passes silently when it/de/fr lose keys. Placeholder
     /// name sets must agree too (call sites pass args by name against the en
     /// file of record), and no Swift-era marker may survive anywhere.
+    #[test]
+    fn a_count_selects_the_singular_and_other_text_stays_as_written() {
+        select("en");
+        assert_eq!(
+            crate::fl!("quit-working", count = 1),
+            "One project is still working. Quitting stops it."
+        );
+        assert_eq!(
+            crate::fl!("quit-working", count = 12_000),
+            "12000 projects are still working. Quitting stops them."
+        );
+        assert_eq!(crate::fl!("versione", version = "007"), "Version 007");
+    }
+
     #[test]
     fn all_four_catalogs_carry_the_same_keys_and_placeables() {
         let langs = ["en", "it", "de", "fr"];

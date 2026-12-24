@@ -57,6 +57,16 @@
     <release version="@CARGO_PKG_VERSION@" date="2026-12-24">
       <description>
         <ul>
+          <li>CAD Studio runs once, with a window for each project, and uses less memory with several open.</li>
+          <li>A project that is already open comes to the front when you choose it again.</li>
+          <li>Quit asks first while the agent or a build is working.</li>
+          <li>Closing one project from the dock leaves the others open.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.2.1" date="2026-12-24">
+      <description>
+        <ul>
           <li>Voice typing and input methods such as Fcitx work in the text fields.</li>
           <li>Escape closes an open menu instead of stopping the agent.</li>
           <li>The chat stays where it was when a window opens or closes over it.</li>

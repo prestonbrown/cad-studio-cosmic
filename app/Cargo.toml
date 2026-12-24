@@ -49,6 +49,7 @@ pulldown-cmark = { version = "0.13.4", default-features = false }
 # tree keeps one copy of each). ashpd's default feature set is tokio.
 ashpd = "0.12"
 zbus = { version = "5.15", default-features = false, features = ["tokio", "blocking-api"] }
+fluent = "0.17.0"
 i18n-embed = { version = "0.16.0", features = ["fluent-system", "desktop-requester"] }
 rust-embed = "8.11.0"
 # the export portal's default folder (upstream's Downloads directory,

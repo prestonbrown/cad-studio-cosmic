@@ -75,6 +75,7 @@ pub mod parts_overlay;
 pub mod permission_queue;
 pub mod plate_choice;
 pub mod printer_choice;
+pub mod raise;
 pub mod recents;
 pub mod schematic;
 pub mod settings_store;

@@ -115,6 +115,10 @@ recent project to open it, show it in Files or remove it from the list.
 
 ![The welcome window: Create New Project, Open Existing Project and three recent projects](images/welcome.png)
 
+Each project has its own window. To open another, start CAD Studio again and choose it in the welcome window.
+Closing a window stops that project's agent and leaves the others working. Ctrl+Q closes them all, and asks first
+while one is working.
+
 To create a project, click **Create New Project…**, type a name, click **Next** and choose where the folder
 goes. The name cannot start with a period or contain `/` or `:`.
 

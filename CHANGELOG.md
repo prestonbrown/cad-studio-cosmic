@@ -1,5 +1,14 @@
 # CAD Studio changelog
 
+## 1.3.0 (not released)
+
+- CAD Studio runs once, with a window for each project. Start it again for the welcome window and open the next project there. Two projects use about a third less memory than before.
+- A project that is already open comes to the front when you choose it again.
+- Quit asks first while the agent or a build is working.
+- Closing one project from the dock or with Super+Q leaves the others open.
+- After an update, the welcome window says to quit and open CAD Studio again.
+- The page menu of the drawings is no longer covered by its own hint.
+
 ## 1.2.1 (2026-12-24)
 
 - Voice typing and input methods such as Fcitx work in the text fields.

@@ -38,7 +38,7 @@ use cosmic::iced::time;
 use cosmic::iced::widget::image::{FilterMethod, Handle};
 use cosmic::iced::widget::responsive;
 use cosmic::iced::{Length, Padding, Point, Rectangle, Size, Subscription, Task};
-use cosmic::widget::{Column, Image, Row, Space, container, mouse_area, text, tooltip};
+use cosmic::widget::{Column, Image, Row, Space, container, mouse_area, text};
 use engine::project::manifest::Manifest;
 
 use crate::typography;
@@ -1249,11 +1249,6 @@ impl SchematicPane {
             12.0,
             BACKDROP,
             Message::SelectPage,
-        );
-        let menu = tooltip(
-            menu,
-            text(fl!("scegli-la-pagina-della-tavola")),
-            cosmic::widget::tooltip::Position::Top,
         );
         Row::new()
             .spacing(2)

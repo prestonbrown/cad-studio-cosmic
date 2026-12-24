@@ -37,7 +37,7 @@ use engine::slicer_apps::{self, SlicerApp};
 use crate::fl;
 use crate::printer_choice::{self, Outcome, PrinterChoice};
 use crate::recents::{self, Recents};
-use cosmic::iced::platform_specific::shell::commands::activation::{activate, request_token};
+use cosmic::iced::platform_specific::shell::commands::activation::activate;
 
 use crate::instance::{Flags, Launch};
 use crate::settings_store::SettingsStore;
@@ -171,6 +171,8 @@ pub enum Message {
     ToggleMaximize(window::Id),
     /// Header-bar right-click: the window menu.
     WindowMenu(window::Id),
+    /// A window is on screen.
+    WindowOpened(window::Id),
     /// A window finished closing (the platform Closed event).
     WindowClosed(window::Id),
     /// The quit question's Quit, or Return on it.
@@ -415,6 +417,7 @@ impl Application for CadStudio {
             Message::DragWindow(id) => cosmic::iced::window::drag(id),
             Message::ToggleMaximize(id) => cosmic::iced::window::toggle_maximize(id),
             Message::WindowMenu(id) => cosmic::iced::window::show_system_menu(id),
+            Message::WindowOpened(id) => window::run(id, crate::raise::listen).discard(),
             Message::WindowClosed(id) => self.window_closed(id),
             Message::QuitConfirmed => self.quit(),
             Message::QuitDismissed => {
@@ -1534,12 +1537,14 @@ impl CadStudio {
     /// welcome window.
     fn open_project(&mut self, root: PathBuf) -> Task<Action<Message>> {
         // already open? focus it
-        for (id, kind) in &self.windows {
-            if let WindowKind::Project(project) = kind {
-                if same_folder(&project.root, &root) {
-                    return self.bring_forward(*id, None);
-                }
-            }
+        let open = self.windows.iter().find_map(|(id, kind)| {
+            matches!(kind, WindowKind::Project(project) if same_folder(&project.root, &root))
+                .then_some(*id)
+        });
+        if let Some(id) = open {
+            // the welcome window is the one in use, which the raise needs
+            let raise = self.bring_forward(id, None);
+            return raise.chain(self.dismiss_welcome());
         }
         if let Err(why) = store::prepare(&root) {
             // ProjectWindow.swift:16-22, 42-44: the window opens on the
@@ -1656,16 +1661,14 @@ impl CadStudio {
             .map(|(id, _)| *id)
     }
 
-    /// Raise an open window and give it the keyboard. On Wayland that takes a
-    /// token: `token`, or one asked for by the window in use. X11 takes the
-    /// plain request, which Wayland ignores.
+    /// Raise an open window and give it the keyboard, with a launch's token
+    /// or for the press being handled. X11 takes the plain request, which
+    /// Wayland ignores.
     fn bring_forward(&self, id: window::Id, token: Option<String>) -> Task<Action<Message>> {
-        let token = match token {
-            Some(token) => Task::done(Some(token)),
-            None => request_token(
-                Some(<Self as Application>::APP_ID.to_string()),
-                self.core.focused_window(),
-            ),
+        let token = match (token, self.core.focused_window()) {
+            (Some(token), _) => Task::done(Some(token)),
+            (None, Some(in_use)) => window::run(in_use, crate::raise::token),
+            (None, None) => Task::none(),
         };
         let raise = token.then(move |token| match token {
             Some(token) => activate(id, token),
@@ -1992,6 +1995,9 @@ fn key_events(
         // it last held is released rather than left to stick
         cosmic::iced::Event::Window(cosmic::iced::window::Event::Unfocused) => {
             Some(Message::ModifiersChanged(id, Modifiers::empty()))
+        }
+        cosmic::iced::Event::Window(cosmic::iced::window::Event::Opened { .. }) => {
+            Some(Message::WindowOpened(id))
         }
         // the drop is not a widget event on this surface — capture status
         // does not apply
