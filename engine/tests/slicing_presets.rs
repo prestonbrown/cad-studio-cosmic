@@ -307,6 +307,54 @@ fn a_default_filament_that_is_not_installed_gives_way_to_the_models_pla() {
     );
 }
 
+/// A printer whose named default filament is made for another one.
+fn with_a_default_made_for_others(filaments: &[Value]) -> String {
+    let (_dir, library) = library(|at| {
+        put(
+            at,
+            "machine",
+            json!({"type": "machine", "name": "P 0.4 nozzle", "instantiation": "true",
+                   "printer_model": "P", "printable_area": ["0x0", "100x100"],
+                   "default_print_profile": "fine", "default_filament_profile": ["PLA @Q"]}),
+        );
+        put(
+            at,
+            "machine",
+            json!({"type": "machine_model", "name": "P",
+                   "default_materials": "PLA @Q;PLA @P"}),
+        );
+        put(at, "process", json!({"name": "fine"}));
+        put(
+            at,
+            "filament",
+            json!({"name": "PLA @Q", "compatible_printers": ["Q 0.4 nozzle"]}),
+        );
+        for filament in filaments {
+            put(at, "filament", filament.clone());
+        }
+    });
+    library.target("P 0.4 nozzle").unwrap().filament.name
+}
+
+#[test]
+fn a_default_filament_made_for_other_printers_gives_way_to_one_that_fits() {
+    let listed = json!({"name": "PLA @P", "compatible_printers": ["P 0.4 nozzle"]});
+    let unlisted = json!({"name": "Any PLA", "filament_type": ["PLA"],
+                          "compatible_printers": ["P 0.4 nozzle"]});
+    assert_eq!(
+        with_a_default_made_for_others(&[listed, unlisted.clone()]),
+        "PLA @P"
+    );
+    assert_eq!(with_a_default_made_for_others(&[unlisted]), "Any PLA");
+}
+
+#[test]
+fn a_default_filament_made_for_other_printers_stays_where_no_pla_fits() {
+    let abs = json!({"name": "ABS", "filament_type": ["ABS"],
+                     "compatible_printers": ["P 0.4 nozzle"]});
+    assert_eq!(with_a_default_made_for_others(&[abs]), "PLA @Q");
+}
+
 #[test]
 fn installed_slicers_are_looked_for_under_the_given_roots() {
     let dir = tempfile::tempdir().unwrap();

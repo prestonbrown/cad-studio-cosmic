@@ -5,6 +5,7 @@
 - Voice typing and input methods such as Fcitx work in the text fields.
 - Escape closes an open menu. With the animation speed, drawing page or version compare menu open, it stopped the agent instead.
 - The chat stays where it was when a window such as "Claude Code not found" opens or closes over it.
+- Open in Slicer chooses a filament that fits the printer. For many Creality printers, such as the K2 Plus and K1C, OrcaSlicer showed the name of another filament.
 
 ## 1.2.0 (2026-12-24)
 

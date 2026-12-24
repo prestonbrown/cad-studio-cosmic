@@ -607,32 +607,60 @@ impl PresetLibrary {
     }
 
     /// The printer's default filament. Where that names a preset the slicer
-    /// does not install, the first PLA its model lists that there is, else
-    /// the first compatible one, a PLA before others.
+    /// does not install or one made for other printers, the first PLA its
+    /// model lists that fits it, then the first compatible PLA. Where none
+    /// fits: the default as named, a PLA the model lists, any compatible one.
     fn default_filament(
         &self,
         printer: &Preset,
         vendor: Option<usize>,
         model: Option<&Map<String, Value>>,
     ) -> Result<Preset, PresetError> {
-        let named = printer.first("default_filament_profile");
-        let failed = match named.and_then(|name| self.flatten_near(Kind::Filament, name, vendor)) {
-            Err(failed @ (PresetError::Missing { .. } | PresetError::Incomplete { .. })) => failed,
+        let near = |name: &str| self.flatten_near(Kind::Filament, name, vendor);
+        let named = printer.first("default_filament_profile").and_then(near);
+        let named = match named {
+            Err(PresetError::Missing { .. } | PresetError::Incomplete { .. }) => named,
+            Ok(ref filament) if !self.fits(filament, printer, vendor) => named,
             found => return found,
         };
-        model
+        let listed: Vec<Preset> = model
             .and_then(|model| text(model, "default_materials"))
             .into_iter()
             .flat_map(|list| list.split(';'))
             .filter(|name| name.contains("PLA") && !name.contains("Support"))
-            .find_map(|name| self.flatten_near(Kind::Filament, name, vendor).ok())
-            .or_else(|| {
-                self.compatible(Kind::Filament, printer, vendor, |choice| {
-                    choice.filament_type == "PLA"
-                })
+            .filter_map(|name| near(name).ok())
+            .collect();
+        if let Some(fitting) = listed
+            .iter()
+            .find(|filament| self.fits(filament, printer, vendor))
+        {
+            return Ok(fitting.clone());
+        }
+        self.compatible(Kind::Filament, printer, vendor, |choice| {
+            choice.filament_type == "PLA"
+        })
+        .map_or(named, Ok)
+        .or_else(|failed| {
+            listed
+                .into_iter()
+                .next()
+                .or_else(|| self.compatible(Kind::Filament, printer, vendor, |_| true))
+                .ok_or(failed)
+        })
+    }
+
+    /// Whether a filament can be used on the printer: it lists it, or lists
+    /// none. OrcaSlicer shows another filament's name for one that cannot.
+    fn fits(&self, filament: &Preset, printer: &Preset, vendor: Option<usize>) -> bool {
+        let names = printer_names(&printer.name, printer.inherits.as_deref());
+        self.merged_near(Kind::Filament, &filament.name, vendor)
+            .is_ok_and(|merged| {
+                let mut listed = strings(&merged.settings, "compatible_printers")
+                    .into_iter()
+                    .filter(|name| !name.is_empty())
+                    .peekable();
+                listed.peek().is_none() || listed.any(|name| names.contains(&name))
             })
-            .or_else(|| self.compatible(Kind::Filament, printer, vendor, |_| true))
-            .ok_or(failed)
     }
 
     fn model(&self, name: &str, vendor: Option<usize>) -> Option<&Map<String, Value>> {
