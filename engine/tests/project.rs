@@ -26,6 +26,8 @@ fn metadata_roundtrips_upstream_shape() {
         session_context: None,
         printer: None,
         filament_slots: None,
+        plate_printers: Default::default(),
+        opens_without_printer: false,
         printer_told: None,
     };
     let json = serde_json::to_string(&m).unwrap();
@@ -292,4 +294,32 @@ fn prepare_rejects_non_folders() {
         !file.join("output").exists(),
         "no scaffolding beside a file path"
     );
+}
+
+#[test]
+fn a_plate_printer_that_cannot_be_read_takes_nothing_else_with_it() {
+    use engine::project::printer::own_of_plate;
+    let root = tempfile::tempdir().unwrap();
+    let mut json = serde_json::to_value(ProjectMetadata::new("1.0")).unwrap();
+    let printer = |bed: [f64; 2]| {
+        serde_json::json!({"printer": {"source": engine::printers::PrinterSource::Manual,
+            "name": "Mine", "bed": bed, "height": null, "nozzles": [0.4], "filaments": []},
+            "filamentSlots": 200})
+    };
+    json["platePrinters"] = serde_json::json!({
+        "plate.3mf": printer([200.0, 200.0]),
+        "plate-2.3mf": printer([0.0, 200.0]),
+        "plate-3.3mf": "K2",
+    });
+    json["opensWithoutPrinter"] = "maybe".into();
+    std::fs::create_dir_all(root.path().join(".cadstudio")).unwrap();
+    std::fs::write(
+        engine::project::folder::metadata_path(root.path()),
+        json.to_string(),
+    )
+    .unwrap();
+    let read = engine::project::store::load_metadata(root.path()).unwrap();
+    assert_eq!(own_of_plate(&read, "plate.3mf", 3).unwrap().1, 1);
+    assert_eq!(read.plate_printers.len(), 1);
+    assert!(!read.opens_without_printer);
 }

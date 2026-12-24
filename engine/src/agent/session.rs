@@ -684,9 +684,9 @@ async fn dance(ctx: &mut TurnCtx) {
 /// the next turn sends the news again.
 async fn run_attempt(ctx: &mut TurnCtx, resume_sid: Option<&str>) -> Attempt {
     let metadata = load_metadata_or_new(&ctx.root);
-    let told = told_now(&metadata);
+    let told = told_now(&ctx.root, &metadata);
     // a new session reads the printer in its system prompt
-    let news = resume_sid.and_then(|_| printer_news(&ctx.settings, &metadata));
+    let news = resume_sid.and_then(|_| printer_news(&ctx.root, &ctx.settings, &metadata));
     let line = (!told.is_empty()).then_some(told);
     if news.is_some() || resume_sid.is_none() {
         let _ = update_metadata(&ctx.root, |metadata| {
@@ -838,13 +838,13 @@ fn turn_prompt(ctx: &TurnCtx, settings: &Settings, news: Option<&str>) -> String
 
 /// What a resumed session has yet to hear about the project's printer: it was
 /// told `told`, and the printer now reads `now` (empty for none).
-fn printer_news(settings: &Settings, metadata: &ProjectMetadata) -> Option<String> {
-    let now = told_now(metadata);
+fn printer_news(root: &Path, settings: &Settings, metadata: &ProjectMetadata) -> Option<String> {
+    let now = told_now(root, metadata);
     if now == metadata.printer_told.as_deref().unwrap_or_default() {
         return None;
     }
     let Some((_, slots)) = printer::of(metadata) else {
-        let has = if metadata.printer_told.as_deref() == Some(TOLD_UNKNOWN) {
+        let has = if metadata.printer_told.as_deref() == Some(TOLD_UNKNOWN) || !now.is_empty() {
             "has no"
         } else {
             "no longer has a"
@@ -855,22 +855,34 @@ fn printer_news(settings: &Settings, metadata: &ProjectMetadata) -> Option<Strin
                 " The default printer is {model}: design for it from here on."
             ));
         }
+        if !now.is_empty() {
+            news.push_str(&format!(" Some plates have one: {now}. {OWN_PLATES}"));
+        }
         news.push('\n');
         news.push_str(settings.printer_type.prompt_guidelines());
         return Some(news);
     };
     let guidelines = printer::printer_type(settings.printer_type, slots).prompt_guidelines();
+    let own = match printer::plates_briefing(root, metadata).is_empty() {
+        true => String::new(),
+        false => format!(" {OWN_PLATES}"),
+    };
     Some(format!(
         "the project's printer changed. It is now {now}. Design and lay the plates out for it \
-         from here on, and write its bed as `bed` in manifest.json.\n{guidelines}"
+         from here on, and write its bed as `bed` in manifest.json.{own}\n{guidelines}"
     ))
 }
 
+/// What to do about the plates that have a printer of their own.
+const OWN_PLATES: &str = "Lay out each plate with a printer of its own for that printer's bed, \
+     height and filaments, and keep the parts on it there.";
+
 /// The line a session is told about the project's printer as it is.
-fn told_now(metadata: &ProjectMetadata) -> String {
-    printer::of(metadata).map_or_else(String::new, |(printer, slots)| {
-        printer::briefing(printer, slots)
-    })
+fn told_now(root: &Path, metadata: &ProjectMetadata) -> String {
+    let project = printer::of(metadata).map(|(printer, slots)| printer::briefing(printer, slots));
+    let plates = Some(printer::plates_briefing(root, metadata)).filter(|line| !line.is_empty());
+    let told: Vec<String> = project.into_iter().chain(plates).collect();
+    told.join("; ")
 }
 
 /// One attempt through an ACP agent: the same prompt, the agent's own
@@ -1058,6 +1070,9 @@ fn prompt_ctx(root: &Path, settings: &Settings) -> PromptCtx {
         printer: match made_for {
             Some((printer, slots)) => printer::briefing(printer, slots),
             None => (settings.printer_model.clone()).unwrap_or_else(|| "not specified".to_string()),
+        } + &match printer::plates_briefing(root, &metadata) {
+            plates if plates.is_empty() => plates,
+            plates => format!("; {plates}. {OWN_PLATES}"),
         },
         guidelines: made_for
             .map_or(settings.printer_type, |(_, slots)| {
@@ -1417,5 +1432,53 @@ mod tests {
         assert_eq!(metadata.session_id.as_deref(), Some("s2"));
         assert_eq!(metadata.printer, Some(printer));
         assert_eq!(metadata.filament_slots, Some(3));
+    }
+
+    #[test]
+    fn a_session_hears_which_plates_have_a_printer_of_their_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = crate::project::folder::output_dir(dir.path());
+        std::fs::create_dir_all(&output).unwrap();
+        let small = Printer {
+            source: PrinterSource::Manual,
+            name: "Small one".into(),
+            bed: [120.0, 120.0],
+            height: None,
+            nozzles: vec![0.4],
+            filaments: Vec::new(),
+        };
+        let own = |file| printer::choose_for_plate(dir.path(), file, Some((&small, 2))).unwrap();
+        own("plate-2.3mf");
+        let news = || {
+            printer_news(
+                dir.path(),
+                &Settings::default(),
+                &load_metadata_or_new(dir.path()),
+            )
+        };
+        std::fs::write(output.join("plate-2.3mf"), "").unwrap();
+        assert_eq!(news(), None, "a plate that is alone has the project's");
+
+        std::fs::write(output.join("plate.3mf"), "").unwrap();
+        let told = news().unwrap();
+        assert!(told.contains("plate-2.3mf is printed on Small one (bed 120 × 120 mm"));
+        assert!(told.contains("the project has no printer of its own"));
+
+        printer::choose(
+            dir.path(),
+            &Printer {
+                name: "Big".into(),
+                ..small.clone()
+            },
+            1,
+        )
+        .unwrap();
+        let told = news().unwrap();
+        assert!(told.contains("It is now Big ("), "{told}");
+        assert!(told.contains("plate-2.3mf is printed on Small one"));
+        assert!(!told.contains("plate.3mf is printed on"));
+
+        printer::choose_for_plate(dir.path(), "plate-2.3mf", None).unwrap();
+        assert!(!news().unwrap().contains("Small one"));
     }
 }

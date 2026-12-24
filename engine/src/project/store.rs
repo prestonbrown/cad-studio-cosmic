@@ -5,6 +5,7 @@
 //! dialog, and [`create_project`]'s new-project scaffolding.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use time::OffsetDateTime;
@@ -12,7 +13,7 @@ use time::OffsetDateTime;
 use crate::printers::Printer;
 use crate::project::folder;
 use crate::project::layout::LayoutNode;
-use crate::project::printer::{self, lenient};
+use crate::project::printer::{self, PlatePrinter, lenient};
 use crate::storage::atomic_write;
 
 /// Whole-second UTC RFC 3339. Upstream's `.iso8601` date strategy rejects
@@ -130,6 +131,23 @@ pub struct ProjectMetadata {
         skip_serializing_if = "Option::is_none"
     )]
     pub filament_slots: Option<u8>,
+    /// The printers of the plates that have one of their own, by the plate's
+    /// file name.
+    #[serde(
+        default,
+        rename = "platePrinters",
+        deserialize_with = "printer::readable_plates",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub plate_printers: BTreeMap<String, PlatePrinter>,
+    /// The user chose to open the project in the slicer without a printer.
+    #[serde(
+        default,
+        rename = "opensWithoutPrinter",
+        deserialize_with = "printer::lenient_or_default",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub opens_without_printer: bool,
     /// What the stored agent session was last told about the printer: the
     /// line it got, nothing for no printer, or [`TOLD_UNKNOWN`].
     #[serde(
@@ -171,6 +189,8 @@ impl ProjectMetadata {
             session_context: None,
             printer: None,
             filament_slots: None,
+            plate_printers: BTreeMap::new(),
+            opens_without_printer: false,
             printer_told: None,
         }
     }

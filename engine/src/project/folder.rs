@@ -100,17 +100,38 @@ const SLICER_NAME_BYTES: usize = 180;
 
 /// `<root>/.cadstudio/slicer/<root's name>.3mf`: the plain plates as one
 /// slicer project. It is outside `output/`, so the app never lists it as a
-/// plate of its own.
-pub fn slicer_project_path(root: &Path) -> PathBuf {
+/// plate of its own. Of several, for different printers, each is named after
+/// its printer too.
+pub fn slicer_project_path(root: &Path, printer: Option<&str>) -> PathBuf {
     let folder = root.file_name().unwrap_or_default().to_string_lossy();
+    let printer = printer.map(|name| {
+        let plain = |c: char| {
+            if c.is_control() || "/\\:*?\"<>|".contains(c) {
+                ' '
+            } else {
+                c
+            }
+        };
+        format!(" - {}", name.chars().map(plain).collect::<String>().trim())
+    });
+    let printer = cut(
+        printer.as_deref().unwrap_or_default(),
+        SLICER_NAME_BYTES / 2,
+    );
     // the record beside the file and the temporary files add to the name
-    let mut end = folder.len().min(SLICER_NAME_BYTES);
-    while !folder.is_char_boundary(end) {
-        end -= 1;
-    }
+    let folder = cut(&folder, SLICER_NAME_BYTES - printer.len());
     support_dir(root)
         .join("slicer")
-        .join(format!("{}.3mf", &folder[..end]))
+        .join(format!("{folder}{printer}.3mf"))
+}
+
+/// The longest start of `text` within `bytes`.
+fn cut(text: &str, bytes: usize) -> &str {
+    let mut end = text.len().min(bytes);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 /// `<root>/.cadstudio/logs`: one tee log per agent turn.

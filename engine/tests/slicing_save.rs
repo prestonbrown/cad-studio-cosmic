@@ -106,7 +106,7 @@ fn a_record_that_cannot_be_written_leaves_no_file_behind() {
 fn a_very_long_folder_name_still_saves_and_replaces() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join(format!("a{}", "é".repeat(126)));
-    let wanted = engine::project::folder::slicer_project_path(&root);
+    let wanted = engine::project::folder::slicer_project_path(&root, None);
     assert_eq!(save_project(&wanted, b"one").unwrap(), wanted);
     assert_eq!(save_project(&wanted, b"two").unwrap(), wanted);
 }

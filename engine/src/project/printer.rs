@@ -1,12 +1,15 @@
 //! A project's printer: how it is stored and remembered.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::parsing::Part;
 use crate::printers::Printer;
+use crate::project::folder::output_dir;
+use crate::project::plates::plain_plates;
 use crate::project::store::{ProjectMetadata, ProjectStoreError, update_metadata};
 use crate::settings::{PrinterType, Settings};
 use crate::slicing::check::TOLERANCE;
@@ -53,12 +56,93 @@ where
     D: Deserializer<'de>,
 {
     let printer: Option<Printer> = lenient(deserializer)?;
-    Ok(printer.filter(|printer| {
-        printer
-            .bed
-            .iter()
-            .all(|side| side.is_finite() && *side > 0.0)
-    }))
+    Ok(printer.filter(has_bed))
+}
+
+/// [`lenient`], with the default for a value of another shape.
+pub(crate) fn lenient_or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned + Default,
+{
+    Ok(lenient(deserializer)?.unwrap_or_default())
+}
+
+/// A plate's own printer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlatePrinter {
+    pub printer: Printer,
+    /// How many filaments it can load at once.
+    #[serde(default, rename = "filamentSlots", deserialize_with = "lenient")]
+    pub slots: Option<u8>,
+}
+
+/// The plates' printers, less the entries that cannot be read.
+pub(crate) fn readable_plates<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<String, PlatePrinter>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let entries: BTreeMap<String, serde_json::Value> = lenient_or_default(deserializer)?;
+    Ok(entries
+        .into_iter()
+        .filter_map(|(file, value)| Some((file, serde_json::from_value(value).ok()?)))
+        .filter(|(_, own): &(_, PlatePrinter)| has_bed(&own.printer))
+        .collect())
+}
+
+fn has_bed(printer: &Printer) -> bool {
+    (printer.bed.iter()).all(|side| side.is_finite() && *side > 0.0)
+}
+
+/// The printer the plain plate `file` prints on, one of `plates`: its own,
+/// else the project's. A plate that is alone has none of its own.
+pub fn of_plate<'a>(
+    metadata: &'a ProjectMetadata,
+    file: &str,
+    plates: usize,
+) -> Option<(&'a Printer, u8)> {
+    own_of_plate(metadata, file, plates).or_else(|| of(metadata))
+}
+
+/// The printer chosen for the plain plate `file` alone.
+pub fn own_of_plate<'a>(
+    metadata: &'a ProjectMetadata,
+    file: &str,
+    plates: usize,
+) -> Option<(&'a Printer, u8)> {
+    let own = metadata.plate_printers.get(file).filter(|_| plates > 1)?;
+    Some((&own.printer, slots_or_default(own.slots, &own.printer)))
+}
+
+/// Give the plate `file` a printer of its own, or with `None` the project's.
+pub fn choose_for_plate(
+    project_root: &Path,
+    file: &str,
+    printer: Option<(&Printer, u8)>,
+) -> Result<(), ProjectStoreError> {
+    update_metadata(project_root, |metadata| {
+        match printer {
+            Some((printer, slots)) => metadata.plate_printers.insert(
+                file.to_string(),
+                PlatePrinter {
+                    printer: printer.clone(),
+                    slots: Some(slots),
+                },
+            ),
+            None => metadata.plate_printers.remove(file),
+        };
+    })
+    .map(drop)
+}
+
+/// Open the project in the slicer without asking for a printer from now on.
+pub fn open_without(project_root: &Path) -> Result<(), ProjectStoreError> {
+    update_metadata(project_root, |metadata| {
+        metadata.opens_without_printer = true
+    })
+    .map(drop)
 }
 
 /// The printer a project is made for, with the filaments it loads.
@@ -127,6 +211,24 @@ pub fn briefing(printer: &Printer, slots: u8) -> String {
         slots => format!("loads {slots} filaments at once"),
     });
     format!("{} ({})", clean(&printer.name), facts.join(", "))
+}
+
+/// What the design agent is told about the plates with a printer of their
+/// own, on one line; empty without any.
+pub fn plates_briefing(project_root: &Path, metadata: &ProjectMetadata) -> String {
+    if metadata.plate_printers.is_empty() {
+        return String::new();
+    }
+    let plates = plain_plates(&output_dir(project_root));
+    let lines: Vec<String> = plates
+        .iter()
+        .filter_map(|(path, _)| {
+            let file = path.file_name()?.to_str()?;
+            let (printer, slots) = own_of_plate(metadata, file, plates.len())?;
+            Some(format!("{file} is printed on {}", briefing(printer, slots)))
+        })
+        .collect();
+    lines.join("; ")
 }
 
 /// The kind of printing the guidelines are written for: resin and powder are
