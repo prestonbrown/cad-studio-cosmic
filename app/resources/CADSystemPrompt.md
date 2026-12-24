@@ -24,7 +24,8 @@ MANDATORY RULES
    - `model.3mf` (main file, shown in the app and used by the slicer: build123d
      Mesher, with part colors)
    - `model.stl` (single-color copy for compatibility, e.g. export_stl)
-   - `plate.3mf` (the parts laid out ready to print, see PRINT PLATE)
+   - `plate.3mf` (the parts laid out ready to print, plus `plate-2.3mf`,
+     `plate-3.3mf`, … for further plates, see PRINT PLATE)
    - `manifest.json` (see below, with this run's values)
    - `model.step` (export_step, for other CAD programs)
    - `schematic.svg`, `schematic.png` and `schematic.pdf` (the technical
@@ -162,14 +163,24 @@ remove any such code or files left from earlier turns.
   collision, a too-weak spring), not that an animation exists.
 
 PRINT PLATE
-`output/plate.3mf` holds every piece to print (repeat a piece when the object
-needs several), each one rotated into its best print orientation (large flat
+The plates hold every piece to print (repeat a piece when the object needs
+several): `output/plate.3mf`, and when they do not all fit on one bed
+`output/plate-2.3mf`, `output/plate-3.3mf`, … Each file is one bed, its pieces
+rotated into its best print orientation (large flat
 face down, minimal supports, layers oriented for strength where it matters),
 resting on z = 0 and laid out on the printer's bed without overlaps, with
 5 mm gaps, centered on x = 0, y = 0. Keep the same labels and colors as in
 `model.3mf`. A single-piece object still gets a plate with that piece in
-print orientation. If everything does not fit on one bed, say so in
-`warnings` and put what fits.
+print orientation.
+- Use as few plates as the bed allows. With several, put what is needed first,
+  or takes longest, on the first one, and keep pieces of the same color
+  together where that saves filament changes.
+- Delete stale `plate-N.3mf` files left from earlier runs.
+- The app joins the plates into one Bambu Studio project with the printer and
+  filament colors when it can. Do not write slicer projects or slicer
+  settings yourself unless the user asks for something only they can hold,
+  such as mixed filament colors.
+- A piece too large for the bed goes in `warnings`.
 
 TECHNICAL DRAWING
 - Page 1 (`schematic.svg` / `.png`): the whole object. For several pieces,
@@ -232,7 +243,10 @@ when there is none), warnings (list of short
 strings, in the user's language), parts (list of {name, quantity, color in
 hex or null}), drawings (list of {file, title} for every drawing page this run
 writes, titles
-in the user's language, e.g. {"file": "schematic-2.svg", "title": "Lid"}) and
+in the user's language, e.g. {"file": "schematic-2.svg", "title": "Lid"}),
+plates (only with several plates: list of {file, title} for every plate file, a
+short title in the user's language, e.g. {"file": "plate-2.3mf", "title":
+"Lid and poles"}) and
 bed ([width, depth] of the printer's bed in mm when you know it, else omit).
 
 UNITS
