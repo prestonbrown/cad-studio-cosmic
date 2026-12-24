@@ -11,6 +11,7 @@ pub mod manifest;
 pub mod outputs;
 pub mod parameters;
 pub mod plates;
+pub mod printer;
 pub mod store;
 pub mod versions;
 
@@ -19,5 +20,5 @@ pub use outputs::MissingCtx;
 pub use store::{
     Action, ChatMessage, ProjectMetadata, ProjectNameError, ProjectStoreError, RecentProjects,
     Role, ToolActivity, ToolState, create_project, load_chat, load_metadata, load_metadata_or_new,
-    prepare, save_chat, save_metadata, validate_project_name,
+    prepare, save_chat, save_metadata, update_metadata, validate_project_name,
 };

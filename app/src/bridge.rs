@@ -622,10 +622,13 @@ impl Bridge {
             .unwrap_or_else(|| Err(fl!("version-not-in-history", version = number)));
         match outcome {
             Ok(session_id) => {
-                let mut metadata = store::load_metadata_or_new(&self.root);
-                metadata.session_id = session_id;
-                metadata.current_version = Some(number);
-                let _ = store::save_metadata(&self.root, &metadata);
+                let _ = store::update_metadata(&self.root, |metadata| {
+                    metadata.session_id = session_id;
+                    metadata.current_version = Some(number);
+                    // the session gone back to may have been told of
+                    // another printer
+                    metadata.printer_told = None;
+                });
                 let mut pipeline = self.pipeline();
                 pipeline.parameters = refresh_parameters(&self.root);
                 pipeline.missing_outputs = Vec::new();
@@ -1428,7 +1431,7 @@ impl Drive {
     /// `session_id` into the same file mid-turn, and a copy held from launch
     /// would clobber it.
     fn record_version(&mut self, prompt: &str) {
-        let mut metadata = self.load_metadata();
+        let metadata = self.load_metadata();
         if !versions::has_changes(
             &self.root,
             &self.pipeline().versions,
@@ -1465,8 +1468,9 @@ impl Drive {
         self.pipeline().versions = versions;
         match recorded {
             Ok(version) => {
-                metadata.current_version = Some(version.number);
-                let _ = store::save_metadata(&self.root, &metadata);
+                let _ = store::update_metadata(&self.root, |metadata| {
+                    metadata.current_version = Some(version.number);
+                });
             }
             Err(err) => {
                 self.pipeline().build_error = Some(err.to_string());

@@ -5,7 +5,7 @@
 
 use cosmic::widget::pane_grid::{self, Configuration, Node, Split, State};
 use engine::project::layout::{self, Axis, LayoutNode, PaneKind};
-use engine::project::store::{ProjectMetadata, ProjectStoreError, load_metadata, save_metadata};
+use engine::project::store::{ProjectMetadata, ProjectStoreError, load_metadata, update_metadata};
 use engine::settings::{Settings, SettingsError};
 
 use crate::settings_store::SettingsStore;
@@ -212,9 +212,11 @@ pub fn persist_layout(
     settings: &SettingsStore,
     node: &LayoutNode,
 ) -> Result<(), PersistLayoutError> {
-    let mut metadata = load_metadata(project_root)?;
-    metadata.layout = Some(node.clone());
-    save_metadata(project_root, &metadata)?;
+    // a project.json that cannot be read is left as it is
+    load_metadata(project_root)?;
+    update_metadata(project_root, |metadata| {
+        metadata.layout = Some(node.clone())
+    })?;
     let layout = serde_json::to_value(node)?;
     settings.update(|settings| settings.default_layout = Some(layout))?;
     Ok(())

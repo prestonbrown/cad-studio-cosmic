@@ -4,9 +4,11 @@
 //! spaces, so the app id must already be "cad-studio").
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::agent::locator::AgentKind;
+use crate::printers::Printer;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MeasurementUnit {
@@ -167,6 +169,13 @@ pub struct Settings {
     pub measurement_unit: MeasurementUnit,
     pub printer_type: PrinterType,
     pub printer_model: Option<String>,
+    /// The printer last chosen for a project, which new projects start with.
+    #[serde(deserialize_with = "crate::project::printer::readable")]
+    pub last_printer: Option<Printer>,
+    /// The filaments loaded at once, per printer
+    /// ([`crate::project::printer::key`]).
+    #[serde(deserialize_with = "slots_map")]
+    pub printer_slots: BTreeMap<String, u8>,
     /// The desktop id of the application "Open in Slicer" uses; `None` opens
     /// with the system default.
     pub slicer: Option<String>,
@@ -204,6 +213,8 @@ impl Default for Settings {
             measurement_unit: MeasurementUnit::Millimeters,
             printer_type: PrinterType::Fdm,
             printer_model: None,
+            last_printer: None,
+            printer_slots: BTreeMap::new(),
             slicer: None,
             has_completed_setup: false,
             default_layout: None,
@@ -214,6 +225,10 @@ impl Default for Settings {
             language: None,
         }
     }
+}
+
+fn slots_map<'de, D: serde::Deserializer<'de>>(de: D) -> Result<BTreeMap<String, u8>, D::Error> {
+    Ok(crate::project::printer::lenient(de)?.unwrap_or_default())
 }
 
 fn default_projects_dir() -> PathBuf {

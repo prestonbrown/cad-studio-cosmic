@@ -90,9 +90,7 @@ use crate::processes::{Line, RunningProcess, spawn_streaming, tool_environment};
 use crate::project::folder;
 use crate::project::manifest::Manifest;
 use crate::project::outputs::MissingCtx;
-use crate::project::store::{
-    ProjectMetadata, SessionContext, load_metadata, load_metadata_or_new, save_metadata,
-};
+use crate::project::store::{SessionContext, load_metadata, load_metadata_or_new, update_metadata};
 use crate::settings::Settings;
 
 /// Names an executable to spawn instead of discovering one — the test and
@@ -503,7 +501,6 @@ impl TurnCtx {
 /// session ids into.
 struct TurnDriver {
     root: PathBuf,
-    metadata: ProjectMetadata,
     state: TurnState,
     events: mpsc::Sender<EngineEvent>,
 }
@@ -685,24 +682,7 @@ async fn dance(ctx: &mut TurnCtx) {
 async fn run_attempt(ctx: &mut TurnCtx, resume_sid: Option<&str>) -> Attempt {
     let settings = ctx.settings.clone();
     let engine = settings.agent_kind();
-    let mut driver = TurnDriver {
-        root: ctx.root.clone(),
-        metadata: load_metadata_or_new(&ctx.root),
-        state: TurnState {
-            engine,
-            translator: CodexTranslator::default(),
-            session_id: None,
-            streaming_text: String::new(),
-            tool_ids: HashMap::new(),
-            thinking_index: None,
-            seen_tools: HashSet::new(),
-            has_confirmed_text: false,
-            last_confirmed_text: String::new(),
-            turn_result: None,
-            stdout_text: String::new(),
-        },
-        events: ctx.events.clone(),
-    };
+    let mut driver = TurnDriver::new(&ctx.root, engine, ctx.events.clone());
 
     if engine == AgentKind::Acp {
         return run_acp_attempt(ctx, driver, &settings, resume_sid).await;
@@ -830,7 +810,7 @@ fn turn_prompt(ctx: &TurnCtx, settings: &Settings) -> String {
 /// conversation protocol, the same chat events out.
 async fn run_acp_attempt(
     ctx: &mut TurnCtx,
-    driver: TurnDriver,
+    _driver: TurnDriver,
     settings: &Settings,
     resume_sid: Option<&str>,
 ) -> Attempt {
@@ -850,7 +830,6 @@ async fn run_acp_attempt(
         render_system_prompt(&ctx.system_template, &prompt_ctx(&ctx.root, settings));
     let agent_name = acp::command::display_name(settings);
     let env = command_env();
-    let mut metadata = driver.metadata;
     let root = ctx.root.clone();
     let mut slot = std::mem::take(&mut *ctx.acp.lock().unwrap_or_else(|e| e.into_inner()));
     let result = acp::run::run(
@@ -872,9 +851,10 @@ async fn run_acp_attempt(
             log: open_log(&ctx.root),
         },
         |session_id| {
-            metadata.session_id = Some(session_id.to_string());
-            metadata.session_context = None;
-            let _ = save_metadata(&root, &metadata);
+            let _ = update_metadata(&root, |metadata| {
+                metadata.session_id = Some(session_id.to_string());
+                metadata.session_context = None;
+            });
         },
     )
     .await;
@@ -983,9 +963,8 @@ fn combined_text(attempt: &Attempt) -> String {
 /// Clear the stored session id and persist it (upstream
 /// `project.metadata.sessionID = nil` before a fresh re-run).
 fn clear_session_id(root: &Path) {
-    if let Ok(mut metadata) = load_metadata(root) {
-        metadata.session_id = None;
-        let _ = save_metadata(root, &metadata);
+    if load_metadata(root).is_ok() {
+        let _ = update_metadata(root, |metadata| metadata.session_id = None);
     }
 }
 
@@ -1043,6 +1022,26 @@ pub(crate) fn open_log(root: &Path) -> Option<std::fs::File> {
 }
 
 impl TurnDriver {
+    fn new(root: &Path, engine: AgentKind, events: mpsc::Sender<EngineEvent>) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            state: TurnState {
+                engine,
+                translator: CodexTranslator::default(),
+                session_id: None,
+                streaming_text: String::new(),
+                tool_ids: HashMap::new(),
+                thinking_index: None,
+                seen_tools: HashSet::new(),
+                has_confirmed_text: false,
+                last_confirmed_text: String::new(),
+                turn_result: None,
+                stdout_text: String::new(),
+            },
+            events,
+        }
+    }
+
     /// Translate one raw stdout line (AgentSession.swift:104-109's
     /// `handle`): the codex engine routes the line through the translator
     /// (one line → zero or more events), the claude engine decodes it
@@ -1065,11 +1064,9 @@ impl TurnDriver {
             StreamEvent::System(system) => match system.kind {
                 SystemKind::Init => {
                     if let Some(session_id) = &system.session_id {
-                        if self.metadata.session_id.as_deref() != Some(session_id) {
-                            self.metadata.session_id = Some(session_id.clone());
-                        }
-                        // upstream saves unconditionally on .started
-                        let _ = save_metadata(&self.root, &self.metadata);
+                        let _ = update_metadata(&self.root, |metadata| {
+                            metadata.session_id = Some(session_id.clone());
+                        });
                         self.state.session_id = Some(session_id.clone());
                     }
                     let _ = self
@@ -1186,17 +1183,20 @@ impl TurnDriver {
             }
             StreamEvent::Result(result) => {
                 if let Some(session_id) = &result.session_id {
-                    self.metadata.session_id = Some(session_id.clone());
                     self.state.session_id = Some(session_id.clone());
                 }
                 // the session's size for idle compaction; an engine that
                 // reports none clears the previous turn's figure
-                self.metadata.session_context =
-                    result.context_tokens.map(|tokens| SessionContext {
-                        tokens,
-                        at: OffsetDateTime::now_utc(),
-                    });
-                let _ = save_metadata(&self.root, &self.metadata);
+                let context = result.context_tokens.map(|tokens| SessionContext {
+                    tokens,
+                    at: OffsetDateTime::now_utc(),
+                });
+                let _ = update_metadata(&self.root, |metadata| {
+                    if let Some(session_id) = &result.session_id {
+                        metadata.session_id = Some(session_id.clone());
+                    }
+                    metadata.session_context = context;
+                });
                 self.state.turn_result = Some(result);
             }
             // decoded enough to be skippable: rate limits, unknown shapes,
@@ -1307,4 +1307,41 @@ fn contains_word(haystack: &str, needle: &str) -> bool {
 fn contains_any_ci(haystack: &str, needles: &[&str]) -> bool {
     let haystack = haystack.to_ascii_lowercase();
     needles.iter().any(|needle| haystack.contains(needle))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::printers::{Printer, PrinterSource};
+    use crate::project::printer::choose;
+
+    #[tokio::test]
+    async fn a_printer_chosen_during_a_turn_outlives_the_turns_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (events, _received) = mpsc::channel(16);
+        let mut driver = TurnDriver::new(dir.path(), AgentKind::Claude, events);
+        let printer = Printer {
+            source: PrinterSource::Manual,
+            name: "Mine".into(),
+            bed: [200.0, 200.0],
+            height: None,
+            nozzles: vec![0.4],
+            filaments: Vec::new(),
+        };
+
+        driver
+            .on_stdout_line(r#"{"type":"system","subtype":"init","session_id":"s1"}"#)
+            .await;
+        choose(dir.path(), &printer, 3).unwrap();
+        driver
+            .on_stdout_line(
+                r#"{"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"s2"}"#,
+            )
+            .await;
+
+        let metadata = load_metadata_or_new(dir.path());
+        assert_eq!(metadata.session_id.as_deref(), Some("s2"));
+        assert_eq!(metadata.printer, Some(printer));
+        assert_eq!(metadata.filament_slots, Some(3));
+    }
 }

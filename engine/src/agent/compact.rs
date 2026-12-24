@@ -33,7 +33,7 @@ use crate::agent::locator::AgentKind;
 use crate::agent::session::{open_log, spawn_plan};
 use crate::agent::stream_event::{StreamEvent, parse_line};
 use crate::processes::{Line, spawn_streaming};
-use crate::project::store::{ProjectMetadata, load_metadata_or_new, save_metadata};
+use crate::project::store::{ProjectMetadata, load_metadata_or_new, update_metadata};
 use crate::settings::Settings;
 
 /// When a session is compacted.
@@ -224,12 +224,12 @@ impl Job {
         let Some(compacted) = result.session_id else {
             return;
         };
-        let mut metadata = load_metadata_or_new(&self.root);
-        if metadata.session_id.as_deref() == Some(session_id.as_str()) {
-            metadata.session_id = Some(compacted);
-            metadata.session_context = None;
-            let _ = save_metadata(&self.root, &metadata);
-        }
+        let _ = update_metadata(&self.root, |metadata| {
+            if metadata.session_id.as_deref() == Some(session_id.as_str()) {
+                metadata.session_id = Some(compacted);
+                metadata.session_context = None;
+            }
+        });
     }
 }
 

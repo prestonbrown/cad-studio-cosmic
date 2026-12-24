@@ -646,12 +646,14 @@ impl ProjectWindow {
     /// behind the window's back, so those fields are re-read here, never
     /// held from open.
     fn save_metadata(&mut self) {
-        let mut metadata = store::load_metadata_or_new(&self.root);
-        metadata.layout = Some(self.layout.clone());
-        metadata.updated_at = OffsetDateTime::now_utc();
-        metadata.app_version = store::APP_VERSION.to_string();
-        self.metadata = metadata.clone();
-        let _ = store::save_metadata(&self.root, &metadata);
+        let saved = store::update_metadata(&self.root, |metadata| {
+            metadata.layout = Some(self.layout.clone());
+            metadata.updated_at = OffsetDateTime::now_utc();
+            metadata.app_version = store::APP_VERSION.to_string();
+        });
+        if let Ok(metadata) = saved {
+            self.metadata = metadata;
+        }
     }
 
     /// Upstream `activity`'s didSet (Project.swift:74-83): entering work

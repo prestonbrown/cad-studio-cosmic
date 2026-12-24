@@ -6,10 +6,13 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use time::OffsetDateTime;
 
+use crate::printers::Printer;
 use crate::project::folder;
 use crate::project::layout::LayoutNode;
+use crate::project::printer::{self, lenient};
 use crate::storage::atomic_write;
 
 /// Whole-second UTC RFC 3339. Upstream's `.iso8601` date strategy rejects
@@ -107,6 +110,30 @@ pub struct ProjectMetadata {
     /// it, and cleared once the session is compacted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_context: Option<SessionContext>,
+    /// The printer the project is made for; `None` leaves the app-wide
+    /// setting in force, as does a value that cannot be read.
+    #[serde(
+        default,
+        deserialize_with = "printer::readable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub printer: Option<Printer>,
+    /// How many filaments that printer can load at once.
+    #[serde(
+        default,
+        rename = "filamentSlots",
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub filament_slots: Option<u8>,
+    /// What the stored agent session was last told about the printer.
+    #[serde(
+        default,
+        rename = "printerTold",
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub printer_told: Option<String>,
 }
 
 /// How large the stored agent session was when its last turn ended.
@@ -137,6 +164,9 @@ impl ProjectMetadata {
             app_version: app_version.to_owned(),
             layout: None,
             session_context: None,
+            printer: None,
+            filament_slots: None,
+            printer_told: None,
         }
     }
 }
@@ -176,6 +206,26 @@ pub fn load_metadata(project_root: &Path) -> Result<ProjectMetadata, ProjectStor
 /// clobber them.
 pub fn load_metadata_or_new(project_root: &Path) -> ProjectMetadata {
     load_metadata(project_root).unwrap_or_else(|_| ProjectMetadata::new(APP_VERSION))
+}
+
+/// Read project.json, apply `edit` and write it back if that changed it,
+/// with no other writer in this process between the two: the window, the
+/// build pipeline and the agent session each change fields of their own.
+pub fn update_metadata(
+    project_root: &Path,
+    edit: impl FnOnce(&mut ProjectMetadata),
+) -> Result<ProjectMetadata, ProjectStoreError> {
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _writing = WRITING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut metadata = load_metadata_or_new(project_root);
+    let before = metadata.clone();
+    edit(&mut metadata);
+    if metadata != before {
+        save_metadata(project_root, &metadata)?;
+    }
+    Ok(metadata)
 }
 
 pub fn save_chat(project_root: &Path, messages: &[ChatMessage]) -> Result<(), ProjectStoreError> {
