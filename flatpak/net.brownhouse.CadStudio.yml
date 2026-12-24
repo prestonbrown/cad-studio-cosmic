@@ -19,6 +19,12 @@ finish-args:
   # Projects live anywhere under the home folder, and the agent on the host
   # reads and writes the same folders.
   - --filesystem=home
+  # The printers set up in slicers installed as Flatpaks, which the line above
+  # does not reach: their settings, and the presets Bambu Studio comes with.
+  - --filesystem=~/.var/app/com.bambulab.BambuStudio/config/BambuStudio:ro
+  - --filesystem=~/.var/app/com.orcaslicer.OrcaSlicer/config/OrcaSlicer:ro
+  - --filesystem=~/.var/app/io.github.softfever.OrcaSlicer/config/OrcaSlicer:ro
+  - --filesystem=~/.local/share/flatpak/app/com.bambulab.BambuStudio:ro
   # The user's own agent (claude or codex), their login, uv and Python run on
   # the host, started through the Flatpak session helper. This permission is
   # what lets them start at all: it leaves the sandbox open.
