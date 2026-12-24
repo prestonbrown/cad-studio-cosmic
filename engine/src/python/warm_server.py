@@ -14,6 +14,9 @@ Protocol (all records newline-terminated text on one stream socket):
   srv  -> "E <line>\n"  for every model.py stderr line
   srv  -> "X <waitpid status>\n"   (the raw 16-bit wait status)
 
+  app  -> "HOLD\n"                 kept open for as long as the app runs: the
+                                   server ends with it, however the app went
+
 argv: warm_server.py <socket path> [module ...] — the app passes build123d
 and matplotlib; tests pass nothing (a bare interpreter still speaks the
 protocol, so the fork/pipe machinery is testable without the venv).
@@ -21,6 +24,7 @@ protocol, so the fork/pipe machinery is testable without the venv).
 import json
 import os
 import runpy
+import select
 import signal
 import socket
 import sys
@@ -70,8 +74,24 @@ def pump(conn, lock, fd, tag):
                 conn.sendall(record)
 
 
+def released(hold):
+    """Whether the app at the other end of `hold` is gone."""
+    if hold is None or not select.select([hold], [], [], 0)[0]:
+        return False
+    try:
+        return not hold.recv(64)
+    except OSError:
+        return True
+
+
+hold = None
 while True:
     try:
+        ready, _, _ = select.select([srv] if hold is None else [srv, hold], [], [])
+        if hold in ready and released(hold):
+            break
+        if srv not in ready:
+            continue
         conn, _ = srv.accept()
     except OSError:
         break  # socket torn down
@@ -83,6 +103,9 @@ while True:
                 request = None
                 break
             request += chunk
+        if request == b"HOLD\n":
+            hold = conn.dup()
+            continue
         if request and request.startswith(b"RUN "):
             root, argv, source = request[4:].strip().decode(), ["model.py"], None
         elif request and request.startswith(b"EXEC "):
@@ -104,6 +127,8 @@ while True:
             os.close(err_read)
             srv.close()
             conn.close()
+            if hold is not None:
+                hold.close()
             os.dup2(out_write, 1)
             os.dup2(err_write, 2)
             # an ignored disposition would survive from the app; the build
@@ -142,6 +167,10 @@ while True:
         for reader in readers:
             reader.start()
         for reader in readers:
-            reader.join()
+            while reader.is_alive():
+                reader.join(0.5)
+                if released(hold):
+                    os.kill(pid, signal.SIGTERM)
+                    os._exit(0)
         _, status = os.waitpid(pid, 0)
         conn.sendall(b"X %d\n" % status)

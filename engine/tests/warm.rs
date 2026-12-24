@@ -385,3 +385,73 @@ async fn the_client_runs_check_scripts_and_stdin_warm_and_cold() {
     );
     drop(builder);
 }
+
+/// The server started as the app does it, with the app's end of the hold.
+fn held_server(tag: &str) -> (std::process::Child, std::os::unix::net::UnixStream, PathBuf) {
+    use std::io::{BufRead, BufReader, Write};
+    let dir = std::env::temp_dir().join(format!("cad-warm-hold-{tag}-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let socket = dir.join("warm.sock");
+    let mut server = std::process::Command::new(system_python())
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/python/warm_server.py"
+        ))
+        .arg(&socket)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    BufReader::new(server.stdout.take().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    assert_eq!(ready.trim(), "READY");
+    let mut hold = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    hold.write_all(b"HOLD\n").unwrap();
+    (server, hold, socket)
+}
+
+fn ended(server: &mut std::process::Child) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        if server.try_wait().unwrap().is_some() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = server.kill();
+    let _ = server.wait();
+    false
+}
+
+#[test]
+fn the_server_ends_with_the_app_that_holds_it() {
+    let (mut server, hold, _) = held_server("idle");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(server.try_wait().unwrap().is_none(), "it runs while held");
+    drop(hold);
+    assert!(ended(&mut server));
+}
+
+#[test]
+fn a_build_under_way_ends_with_the_app_too() {
+    use std::io::{BufRead, BufReader, Write};
+    let (mut server, hold, socket) = held_server("busy");
+    let root = tmp_project("busy", "import time\ntime.sleep(60)\n");
+    let mut run = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    writeln!(run, "RUN {}", root.display()).unwrap();
+    let mut line = String::new();
+    BufReader::new(run).read_line(&mut line).unwrap();
+    let build = line.trim().strip_prefix("P ").unwrap().to_string();
+    drop(hold);
+    assert!(ended(&mut server));
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let gone = || match std::fs::read_to_string(format!("/proc/{build}/stat")) {
+        Ok(stat) => stat.contains(") Z "),
+        Err(_) => true,
+    };
+    while !gone() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(gone(), "the build outlived the app");
+}

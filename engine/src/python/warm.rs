@@ -101,6 +101,9 @@ pub struct WarmBuilder {
 struct Server {
     socket: PathBuf,
     pid: u32,
+    /// Closed by the system when the app ends, crashes included, which ends
+    /// the server: on the host of a Flatpak nothing else would.
+    _hold: std::os::unix::net::UnixStream,
 }
 
 impl Drop for Server {
@@ -171,10 +174,23 @@ impl WarmBuilder {
                 "warm builder never reached READY (import failure or timeout)",
             ));
         }
+        let hold = std::os::unix::net::UnixStream::connect(&socket).and_then(|mut hold| {
+            use std::io::Write;
+            hold.write_all(b"HOLD\n")?;
+            Ok(hold)
+        });
+        let hold = match hold {
+            Ok(hold) => hold,
+            Err(error) => {
+                proc.interrupt();
+                return Err(error);
+            }
+        };
         Ok(WarmBuilder {
             inner: Arc::new(Server {
                 socket,
                 pid: proc.pid,
+                _hold: hold,
             }),
         })
     }
