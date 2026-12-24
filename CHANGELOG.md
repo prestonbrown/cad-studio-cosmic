@@ -3,7 +3,11 @@
 ## 1.2.0 (not released yet)
 
 - The Plate view shows several plates: `plate-2.3mf`, `plate-3.3mf` and so on, and the plates of Bambu Studio and OrcaSlicer projects in `output/`. Choose one in the Parts card.
-- Choose the slicer that Open in Slicer uses, in Settings.
+- Each project has its own printer. Choose it in the Parts card or when you create the project: one set up in OrcaSlicer or Bambu Studio, or one you enter by hand.
+- The project's printer sets the bed in the Plate view and what the agent designs for. The Plate view names parts that are too tall for it.
+- Set how many filaments the printer can load at once.
+- Open in Slicer uses the project's printer and its slicer, OrcaSlicer included.
+- Choose the slicer that Open in Slicer uses otherwise, in Settings.
 - Open in Slicer opens the file chosen in the Plate view.
 - With Bambu Studio chosen and the printer model set, Open in Slicer opens all the numbered plates as one project. A project you have saved changes into is not overwritten.
 - The Plate view names parts that are past the edge of the bed, above or below it, or overlapping.

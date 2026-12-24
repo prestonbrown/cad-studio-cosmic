@@ -316,6 +316,7 @@ pub enum PrintPrefMessage {
 /// form parts, for the caller's [`ui::form::form`].
 pub fn print_preferences_parts<'a>(
     printer_type: PrinterType,
+    model_label: String,
     printer_model: &'a str,
     unit: MeasurementUnit,
 ) -> [Element<'a, PrintPrefMessage>; 2] {
@@ -329,7 +330,7 @@ pub fn print_preferences_parts<'a>(
             }),
         ),
         ui::form::row(
-            fl!("modello-2"),
+            model_label,
             ui::form::field(
                 fl!("facoltativo-ad-esempio-bambu-lab-p1s"),
                 printer_model,
@@ -364,9 +365,14 @@ pub fn view_setup(sheet: &Setup) -> Element<'_, SetupMessage> {
         cosmic::iced::Alignment::Center,
     );
     let form = ui::form::form(
-        print_preferences_parts(sheet.printer_type, &sheet.printer_model, sheet.unit)
-            .into_iter()
-            .collect(),
+        print_preferences_parts(
+            sheet.printer_type,
+            fl!("modello-2"),
+            &sheet.printer_model,
+            sheet.unit,
+        )
+        .into_iter()
+        .collect(),
     );
     let form: Element<'_, SetupMessage> = form.map(|message| match message {
         PrintPrefMessage::PrinterType(kind) => SetupMessage::PrinterType(kind),
@@ -1006,6 +1012,7 @@ mod tests {
         let _ = view_setup(&sheet);
         let _ = print_preferences_parts(
             PrinterType::FdmMultiMaterial,
+            "Model".to_string(),
             &String::new(),
             MeasurementUnit::Inches,
         );

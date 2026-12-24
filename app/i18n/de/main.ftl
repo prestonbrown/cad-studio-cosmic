@@ -481,6 +481,6 @@ plate-too-tall = {$part} ist {$distance} zu hoch für den Drucker
 
 slicer-missing = {$slicer} ist nicht installiert, daher wurde nur diese Platte geöffnet.
 
-printer-default-setting = Projekte ohne eigenen Drucker
+printer-default-setting = Standarddrucker:
 
 slicer-preset-missing = Das Druckerprofil wurde im Slicer nicht gefunden, daher wurde nur diese Platte geöffnet.

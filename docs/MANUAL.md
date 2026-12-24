@@ -13,6 +13,7 @@ see the [README](../README.md).
 - [While the agent works](#while-the-agent-works)
 - [Changing parameters](#changing-parameters)
 - [The 3D viewer](#the-3d-viewer)
+- [The project's printer](#the-projects-printer)
 - [Parts and the print plate](#parts-and-the-print-plate)
 - [Animation](#animation)
 - [The technical drawing](#the-technical-drawing)
@@ -76,6 +77,8 @@ Each message goes to the agent, and from there to its maker's service:
 - the files you attach: Codex gets images with the message, and other files are sent when the agent reads them;
 - instructions describing how to write the model, with the project folder's name, your units, printer type
   and printer model, and the path of the app's Python, which contains your user name;
+- for a project with its own printer: that printer's name, bed, height, nozzles, filament types and how many
+  filaments it loads;
 - the Python package versions, and the names of the files in the project's `output/` and `references/`;
 - whatever the agent reads while it works, including `model.py` and error messages;
 - what the agent adds itself, such as the project's path and your operating system.
@@ -191,6 +194,25 @@ The bar under the model has, from the left:
 
 ![The model cut open along X, with the axis buttons and position slider](images/section.png)
 
+## The project's printer
+
+Each project can have its own printer. Choose it next to **Printer** at the top left of the 3D view, or in the
+**Create New Project** sheet. A new project starts with the printer you chose last.
+
+The list shows the printers set up in OrcaSlicer and Bambu Studio, your own presets first. For any other, choose
+**Enter a printer…** and type its name, bed width and depth, print height and nozzle. **Filaments** sets how
+many it can load at once, from 1 to 16.
+
+The project's printer sets:
+
+- the bed in the Plate view, unless a slicer project there was saved for its own;
+- which parts are named as past the edge of the bed or too tall;
+- what the agent designs for. With more than one filament it designs for several materials, unless the printer
+  type in Settings is resin or SLS. Changing the printer is told to the agent with your next message;
+- what **Open in Slicer** does.
+
+A project without a printer of its own uses the printer type and model in Settings.
+
 ## Parts and the print plate
 
 A model made of several pieces gets a **Parts** card with three views:
@@ -220,7 +242,8 @@ triangles in the slicer show; finer painting shows in the part's own color.
 
 Under the lists, the card names what would keep the plate in view from printing as drawn:
 
-- a part past the edge of the bed (needs a bed, from the project or the model);
+- a part past the edge of the bed (needs a bed, from the slicer project, the printer or the model);
+- a part taller than the project's printer can print;
 - a part floating above the bed or sinking into it;
 - two parts overlapping, seen from above.
 
@@ -271,10 +294,14 @@ The buttons at the right of the header, also in the **Model** menu:
 
 - **Show in Files** opens the project folder.
 - **Export Package** writes a ZIP with `model.py` and everything in `output/`.
-- **Open in Slicer** opens the file chosen in the Plate view, or the model when there is no plate. It uses the
-  slicer chosen in Settings.
+- **Open in Slicer** opens the file chosen in the Plate view, or the model when there is no plate.
 
-With Bambu Studio chosen in Settings and a printer model it knows, opening `plate.3mf` or another numbered
+With a printer from OrcaSlicer or Bambu Studio chosen for the project, **Open in Slicer** opens that slicer.
+The numbered plates, even a single one, open as one project set up for that printer. A slicer project of your
+own opens unchanged. If the printer's slicer is not installed, the plain plate opens in the slicer from
+Settings and a notice says so.
+
+Otherwise it uses the slicer chosen in Settings. With Bambu Studio chosen in Settings and a printer model it knows, opening `plate.3mf` or another numbered
 plate opens all the numbered plates as one project, set up with that printer's default settings. The project is
 kept in `.cadstudio/slicer/` in the project folder. If you save changes into it from the slicer, the app leaves
 that file alone and writes a new one beside it, such as `name 2.3mf`.
@@ -298,7 +325,7 @@ Open with Ctrl+comma.
 |---|---|---|
 | New projects location | Documents, or your home folder without one | Where the folder chooser starts |
 | Language | System Language | English, German, French or Italian. Applies at the next start. |
-| Printer type, Model, Units | FDM, empty, millimeters | As in the setup sheet |
+| Printer type, Default printer, Units | FDM, empty, millimeters | As in the setup sheet. The default printer is used by projects without a printer of their own. |
 | Slicer | System default | What **Open in Slicer** uses: your desktop's application for 3MF files, or an installed application that opens them. If the chosen one is gone or does not start, the default is used. |
 
 ### Agent

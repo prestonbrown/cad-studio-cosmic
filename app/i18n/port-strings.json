@@ -297,10 +297,10 @@
   },
   "printer-default-setting": {
     "localizations": {
-      "en": "Projects without a printer",
-      "it": "Progetti senza stampante",
-      "de": "Projekte ohne eigenen Drucker",
-      "fr": "Projets sans imprimante"
+      "en": "Default printer:",
+      "it": "Stampante predefinita:",
+      "de": "Standarddrucker:",
+      "fr": "Imprimante par défaut :"
     }
   },
   "slicer-preset-missing": {

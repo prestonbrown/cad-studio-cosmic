@@ -690,6 +690,8 @@ fn view_general(state: &SettingsState) -> Vec<Element<'_, Message>> {
     parts.extend(
         crate::sheets::print_preferences_parts(
             state.printer_type,
+            // a project's own printer comes before this one
+            fl!("printer-default-setting"),
             &state.printer_model,
             state.measurement_unit,
         )
