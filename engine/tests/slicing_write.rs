@@ -1,0 +1,323 @@
+//! Projects written from plates, read back with the slicer project reader
+//! and opened as archives.
+
+use engine::parsing::slicer::{Plate, parse_slicer_project};
+use engine::parsing::{Part, TriangleColor};
+use engine::slicing::presets::{Preset, Target};
+use engine::slicing::write::{WriteError, slot_colors, write_project};
+use serde_json::{Value, json};
+use std::io::Read as _;
+
+const RED: TriangleColor = Some([0xff, 0x00, 0x00]);
+const BLUE: TriangleColor = Some([0x00, 0x00, 0xff]);
+const GRAY: TriangleColor = Some([0x80, 0x80, 0x80]);
+
+fn preset(name: &str, settings: Value) -> Preset {
+    Preset {
+        name: name.into(),
+        settings: settings.as_object().unwrap().clone(),
+        filament_id: None,
+    }
+}
+
+fn target() -> Target {
+    Target {
+        printer: preset(
+            "Printer 0.4 nozzle",
+            json!({"printable_area": ["0x0", "200x0", "200x100", "0x100"],
+                   "nozzle_diameter": ["0.4"], "shared": "printer"}),
+        ),
+        process: preset("Fine", json!({"layer_height": "0.2", "shared": "process"})),
+        filament: Preset {
+            filament_id: Some("GF1".into()),
+            ..preset(
+                "PLA",
+                json!({"filament_extruder_variant": ["Standard", "High"],
+                       "nozzle_temperature": ["220", "230"], "filament_type": ["PLA"],
+                       "filament_contact_safe": "1"}),
+            )
+        },
+        bed: [200.0, 100.0],
+        bed_type: "Textured PEI Plate".into(),
+    }
+}
+
+/// One triangle per color given, each 10 mm further along x.
+fn part(name: &str, at: [f32; 3], colors: &[TriangleColor]) -> Part {
+    let positions = (0..colors.len())
+        .flat_map(|i| {
+            let x = at[0] + 10.0 * i as f32;
+            [
+                [x, at[1], at[2]],
+                [x + 5.0, at[1], at[2]],
+                [x, at[1] + 5.0, at[2] + 2.5],
+            ]
+        })
+        .collect();
+    Part {
+        name: name.into(),
+        positions,
+        triangle_colors: colors.to_vec(),
+    }
+}
+
+fn plate(name: &str, parts: Vec<Part>) -> Plate {
+    Plate {
+        name: name.into(),
+        parts,
+    }
+}
+
+fn entry(bytes: &[u8], name: &str) -> String {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut text = String::new();
+    zip.by_name(name)
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    text
+}
+
+fn settings(bytes: &[u8]) -> Value {
+    serde_json::from_str(&entry(bytes, "Metadata/project_settings.config")).unwrap()
+}
+
+#[test]
+fn plates_read_back_as_they_were_written() {
+    for count in [1usize, 2, 3, 5] {
+        let plates: Vec<Plate> = (0..count)
+            .map(|i| {
+                let i_mm = i as f32;
+                plate(
+                    &format!("plate {i}"),
+                    vec![
+                        part("red", [-40.0 + i_mm, -20.0, 0.0], &[RED]),
+                        part("two-tone", [-3.25, 7.5 + i_mm, 0.0], &[BLUE, RED]),
+                    ],
+                )
+            })
+            .collect();
+        let bytes = write_project(&plates, &target()).unwrap();
+        let read = parse_slicer_project(&bytes).unwrap().unwrap();
+        assert_eq!(read.bed, Some([200.0, 100.0]));
+        assert_eq!(read.plates.len(), count);
+        for (wrote, read) in plates.iter().zip(&read.plates) {
+            assert_eq!(read.name, wrote.name);
+            assert_eq!(read.parts.len(), 2, "{count} plates");
+            for (wrote, read) in wrote.parts.iter().zip(&read.parts) {
+                assert_eq!(read.name, wrote.name);
+                assert_eq!(read.triangle_colors, wrote.triangle_colors);
+                assert_eq!(read.positions.len(), wrote.positions.len());
+                for (a, b) in wrote.positions.iter().zip(&read.positions) {
+                    for axis in 0..3 {
+                        assert!(
+                            (a[axis] - b[axis]).abs() < 1e-3,
+                            "{count} plates: {a:?} {b:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Four plates of a 200 x 100 bed: two columns 240 apart, rows 120 apart.
+#[test]
+fn items_stand_on_the_slicers_grid() {
+    let plates: Vec<Plate> = (0..4)
+        .map(|_| plate("", vec![part("p", [0.0; 3], &[RED])]))
+        .collect();
+    let model = entry(
+        &write_project(&plates, &target()).unwrap(),
+        "3D/3dmodel.model",
+    );
+    for spot in ["100 50 0", "340 50 0", "100 -70 0", "340 -70 0"] {
+        assert!(
+            model.contains(&format!(r#"transform="1 0 0 0 1 0 0 0 1 {spot}""#)),
+            "{spot}"
+        );
+    }
+    assert!(model.contains(r#"<metadata name="Application">BambuStudio-02.09.01.70</metadata>"#));
+}
+
+#[test]
+fn a_part_of_several_colors_is_one_object_with_a_mesh_each() {
+    let plates = [plate("", vec![part("inlaid", [0.0; 3], &[RED, BLUE, RED])])];
+    let bytes = write_project(&plates, &target()).unwrap();
+    let model = entry(&bytes, "3D/3dmodel.model");
+    assert_eq!(model.matches("<item ").count(), 1);
+    assert_eq!(model.matches("<mesh>").count(), 2);
+    assert_eq!(model.matches("<component ").count(), 2);
+    let config = entry(&bytes, "Metadata/model_settings.config");
+    assert_eq!(config.matches("<object ").count(), 1);
+    assert!(config.contains(r#"<part id="1""#) && config.contains(r#"<part id="2""#));
+    assert!(config.contains(r#"<metadata key="extruder" value="2"/></part>"#));
+}
+
+#[test]
+fn corners_in_one_place_are_one_vertex_and_empty_triangles_go() {
+    let square = Part {
+        name: "square".into(),
+        positions: vec![
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [-0.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [0.0, 10.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [2.0, 2.0, 0.0],
+        ],
+        triangle_colors: vec![None; 3],
+    };
+    let bytes = write_project(&[plate("", vec![square])], &target()).unwrap();
+    let model = entry(&bytes, "3D/3dmodel.model");
+    assert_eq!(model.matches("<vertex ").count(), 4);
+    assert_eq!(model.matches("<triangle ").count(), 2);
+}
+
+#[test]
+fn slots_follow_first_use_with_uncolored_first() {
+    let colored = [plate(
+        "",
+        vec![
+            part("a", [0.0; 3], &[BLUE]),
+            part("b", [0.0; 3], &[RED, BLUE]),
+        ],
+    )];
+    assert_eq!(slot_colors(&colored), [[0, 0, 255], [255, 0, 0]]);
+    let mixed = [plate(
+        "",
+        vec![
+            part("a", [0.0; 3], &[RED]),
+            part("b", [0.0, 20.0, 0.0], &[None, BLUE]),
+        ],
+    )];
+    assert_eq!(
+        slot_colors(&mixed),
+        [[128, 128, 128], [255, 0, 0], [0, 0, 255]]
+    );
+    let bytes = write_project(&mixed, &target()).unwrap();
+    assert_eq!(
+        settings(&bytes)["filament_colour"],
+        json!(["#808080", "#FF0000", "#0000FF"])
+    );
+    let read = parse_slicer_project(&bytes).unwrap().unwrap();
+    assert_eq!(read.plates[0].parts[0].triangle_colors, [RED]);
+    assert_eq!(read.plates[0].parts[1].triangle_colors, [GRAY, BLUE]);
+}
+
+#[test]
+fn settings_hold_the_presets_with_the_filament_once_per_slot() {
+    let plates = [
+        plate("", vec![part("a", [0.0; 3], &[RED])]),
+        plate("", vec![part("b", [0.0; 3], &[BLUE])]),
+        plate("", vec![part("c", [0.0; 3], &[RED])]),
+    ];
+    let bytes = write_project(&plates, &target()).unwrap();
+    let text = entry(&bytes, "Metadata/project_settings.config");
+    assert!(text.lines().count() > 20, "one long line is not readable");
+    let settings = settings(&bytes);
+    for (key, value) in [
+        ("layer_height", json!("0.2")),
+        ("shared", json!("process")),
+        ("nozzle_temperature", json!(["220", "230", "220", "230"])),
+        ("filament_type", json!(["PLA", "PLA"])),
+        ("filament_contact_safe", json!(["1", "1"])),
+        ("filament_settings_id", json!(["PLA", "PLA"])),
+        ("filament_ids", json!(["GF1", "GF1"])),
+        ("filament_self_index", json!(["1", "1", "2", "2"])),
+        ("flush_volumes_matrix", json!(["0", "140", "140", "0"])),
+        ("flush_volumes_vector", json!(["140", "140", "140", "140"])),
+        ("inherits_group", json!(["", "", "", ""])),
+        ("printer_settings_id", json!("Printer 0.4 nozzle")),
+        ("print_settings_id", json!("Fine")),
+        ("curr_bed_type", json!("Textured PEI Plate")),
+        ("wipe_tower_x", json!(["25", "25", "25"])),
+        ("from", json!("project")),
+        ("version", json!("02.09.01.70")),
+    ] {
+        assert_eq!(settings[key], value, "{key}");
+    }
+}
+
+/// On a 200 x 100 bed the tower's corners are x 25 or 109, y 12 or 42.
+#[test]
+fn each_plates_prime_tower_takes_a_corner_its_parts_leave_free() {
+    // a part over the given rectangle, measured from the bed's middle
+    let over = |x: [f32; 2], y: [f32; 2]| Part {
+        name: "p".into(),
+        positions: vec![[x[0], y[0], 0.0], [x[1], y[0], 0.0], [x[1], y[1], 0.0]],
+        triangle_colors: vec![RED],
+    };
+    let front_left = over([-80.0, -70.0], [-40.0, -30.0]);
+    let back_left = over([-80.0, -70.0], [30.0, 40.0]);
+    let front_right = over([70.0, 80.0], [-40.0, -30.0]);
+    let everywhere = over([-90.0, 90.0], [-45.0, 45.0]);
+    let plates = [
+        plate("", vec![over([-5.0, 5.0], [-5.0, 5.0])]),
+        plate("", vec![front_left.clone()]),
+        plate("", vec![front_left.clone(), back_left.clone()]),
+        plate("", vec![front_left, back_left, front_right]),
+        plate("", vec![everywhere]),
+    ];
+    let settings = settings(&write_project(&plates, &target()).unwrap());
+    assert_eq!(
+        settings["wipe_tower_x"],
+        json!(["25", "25", "109", "109", "25"])
+    );
+    assert_eq!(
+        settings["wipe_tower_y"],
+        json!(["12", "42", "12", "42", "12"])
+    );
+}
+
+#[test]
+fn the_same_plates_give_the_same_bytes() {
+    let plates = [plate("one", vec![part("a", [0.0; 3], &[RED, None, BLUE])])];
+    let first = write_project(&plates, &target()).unwrap();
+    // zip times count in steps of two seconds
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    assert!(first == write_project(&plates, &target()).unwrap());
+}
+
+#[test]
+fn names_survive_whatever_they_hold() {
+    let name = r#"Lid & "pin" <2> 'x' Ünïcode 蓋"#;
+    let plates = [plate(name, vec![part(name, [0.0; 3], &[RED])])];
+    let bytes = write_project(&plates, &target()).unwrap();
+    let read = parse_slicer_project(&bytes).unwrap().unwrap();
+    assert_eq!(read.plates[0].name, name);
+    assert_eq!(read.plates[0].parts[0].name, name);
+
+    let plates = [plate("", vec![part("a\u{1}b", [0.0; 3], &[RED])])];
+    let bytes = write_project(&plates, &target()).unwrap();
+    let read = parse_slicer_project(&bytes).unwrap().unwrap();
+    assert_eq!(read.plates[0].parts[0].name, "a b");
+}
+
+#[test]
+fn what_cannot_be_printed_is_refused() {
+    let write = |plates: &[Plate]| write_project(plates, &target()).unwrap_err();
+    let ok = || part("ok", [0.0; 3], &[RED]);
+    assert!(matches!(write(&[]), WriteError::NoPlates));
+    assert!(matches!(
+        write(&[plate("", vec![ok()]), plate("", vec![])]),
+        WriteError::EmptyPlate(2)
+    ));
+    let line = Part {
+        name: "line".into(),
+        positions: vec![[0.0; 3]; 3],
+        triangle_colors: vec![None],
+    };
+    assert!(matches!(
+        write(&[plate("", vec![ok(), line])]),
+        WriteError::EmptyPart(name) if name == "line"
+    ));
+    let lost = part("lost", [f32::NAN, 0.0, 0.0], &[RED]);
+    assert!(matches!(
+        write(&[plate("", vec![lost])]),
+        WriteError::NotANumber(name) if name == "lost"
+    ));
+}

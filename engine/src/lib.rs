@@ -12,6 +12,8 @@
 //! - [`project`] — the project folder layout, manifest decoding, output
 //!   requirements, project metadata/chat/layouts, versions, recents
 //! - [`parsing`] — STL/3MF mesh parts and animation studies
+//! - [`slicing`] — installed slicer presets, the multi-plate project writer
+//!   and the plate checks
 //! - [`watch`] — output/ directory reload watching
 //! - [`host`] — where programs run: directly, or on the host through
 //!   `flatpak-spawn` when the app is sandboxed
@@ -49,5 +51,6 @@ pub mod processes;
 pub mod project;
 pub mod python;
 pub mod settings;
+pub mod slicing;
 pub mod storage;
 pub mod watch;

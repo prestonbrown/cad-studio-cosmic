@@ -266,8 +266,13 @@ fn project_settings(json: &str) -> Result<ProjectSettings, ThreemfError> {
             .flatten()
             .map(|v| v.as_str().unwrap_or_default())
     };
-    // corners as "330x320"
-    let corners: Vec<[f64; 2]> = strings("printable_area")
+    let bed = bed_size(strings("printable_area"));
+    Ok((bed, strings("filament_colour").map(hex_color).collect()))
+}
+
+/// The width and depth of a `printable_area` outline, corners as "330x320".
+pub(crate) fn bed_size<'a>(corners: impl Iterator<Item = &'a str>) -> Option<[f64; 2]> {
+    let corners: Vec<[f64; 2]> = corners
         .filter_map(|corner| {
             let (x, y) = corner.split_once('x')?;
             Some([x.parse().ok()?, y.parse().ok()?])
@@ -278,6 +283,5 @@ fn project_settings(json: &str) -> Result<ProjectSettings, ThreemfError> {
         let high = corners.iter().map(|c| c[axis]).reduce(f64::max)?;
         (high > low).then_some(high - low)
     };
-    let bed = span(0).zip(span(1)).map(|(x, y)| [x, y]);
-    Ok((bed, strings("filament_colour").map(hex_color).collect()))
+    span(0).zip(span(1)).map(|(x, y)| [x, y])
 }

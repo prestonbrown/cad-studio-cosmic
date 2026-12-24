@@ -1,0 +1,382 @@
+//! Plates written as one Bambu Studio project 3MF: the plates on the grid
+//! [`plate_center`] places them on, each part one object with a component per
+//! color, the filament slot of every component, and the printer, process and
+//! filament settings. The same input gives the same bytes.
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::io::Write as _;
+
+use quick_xml::escape::escape;
+use serde_json::{Map, Value};
+
+use super::presets::Target;
+use crate::parsing::slicer::{Plate, plate_center};
+use crate::parsing::{Part, TriangleColor};
+
+/// The slicer version the file says it was saved by. Bambu Studio drops the
+/// filaments of a project that names a much older one.
+const SLICER_VERSION: &str = "02.09.01.70";
+/// The color of the slot uncolored triangles print in.
+pub const UNCOLORED: [u8; 3] = [0x80, 0x80, 0x80];
+/// The room left for a prime tower, brim included, and its distance from the
+/// bed's side and front or back edges, in mm.
+const TOWER: [f64; 2] = [66.0, 46.0];
+const TOWER_INSET: [f64; 2] = [25.0, 12.0];
+
+#[derive(Debug, thiserror::Error)]
+pub enum WriteError {
+    #[error("no plates to write")]
+    NoPlates,
+    #[error("plate {0} holds no parts")]
+    EmptyPlate(usize),
+    #[error("part {0:?} has no triangle with an area")]
+    EmptyPart(String),
+    #[error("part {0:?} has a coordinate that is not a number")]
+    NotANumber(String),
+    #[error("zip: {0}")]
+    Zip(#[from] zip::result::ZipError),
+    #[error("zip entry: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("project settings: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+/// The color of each filament slot, slot 1 first: [`UNCOLORED`] when anything
+/// is uncolored, then the parts' colors in the order they first appear.
+pub fn slot_colors(plates: &[Plate]) -> Vec<[u8; 3]> {
+    let colors = || {
+        plates
+            .iter()
+            .flat_map(|plate| &plate.parts)
+            .flat_map(|part| &part.triangle_colors)
+    };
+    let mut slots: Vec<[u8; 3]> = Vec::new();
+    if colors().any(Option::is_none) {
+        slots.push(UNCOLORED);
+    }
+    for &color in colors().flatten() {
+        if !slots.contains(&color) {
+            slots.push(color);
+        }
+    }
+    slots
+}
+
+/// Where a plate's prime tower goes, from the bed's front left corner: the
+/// first corner of the bed (front left, back left, front right, back right)
+/// that no part's bounding box reaches into, else the front left one.
+fn tower_spot(plate: &Plate, bed: [f64; 2]) -> [f64; 2] {
+    let [left, front] = TOWER_INSET;
+    let [right, back] = [0, 1].map(|axis| bed[axis] - TOWER_INSET[axis] - TOWER[axis]);
+    let free = |spot: &[f64; 2]| {
+        plate.parts.iter().filter_map(Part::aabb).all(|part| {
+            [0, 1].into_iter().any(|axis| {
+                let low = f64::from(part.min[axis]) + bed[axis] / 2.0;
+                let high = f64::from(part.max[axis]) + bed[axis] / 2.0;
+                high <= spot[axis] || low >= spot[axis] + TOWER[axis]
+            })
+        })
+    };
+    [[left, front], [left, back], [right, front], [right, back]]
+        .into_iter()
+        .find(free)
+        .unwrap_or([left, front])
+}
+
+/// The triangles of one color of a part, corners shared.
+#[derive(Default)]
+struct Mesh {
+    /// 1-based filament slot.
+    slot: usize,
+    vertices: Vec<[f32; 3]>,
+    triangles: Vec<[usize; 3]>,
+    index: HashMap<[u32; 3], usize>,
+}
+
+impl Mesh {
+    fn vertex(&mut self, p: [f32; 3]) -> usize {
+        // adding zero turns -0.0 into 0.0, one corner with one key
+        let p = p.map(|v| v + 0.0);
+        *self.index.entry(p.map(f32::to_bits)).or_insert_with(|| {
+            self.vertices.push(p);
+            self.vertices.len() - 1
+        })
+    }
+}
+
+/// A part split by color, in the order its colors first appear.
+fn meshes(part: &Part, slots: &[[u8; 3]]) -> Result<Vec<Mesh>, WriteError> {
+    if part.positions.iter().flatten().any(|v| !v.is_finite()) {
+        return Err(WriteError::NotANumber(part.name.clone()));
+    }
+    let slot_of = |color: TriangleColor| {
+        // `slot_colors` holds every color of every part
+        slots
+            .iter()
+            .position(|&slot| slot == color.unwrap_or(UNCOLORED))
+            .map_or(1, |at| at + 1)
+    };
+    let mut meshes: Vec<Mesh> = Vec::new();
+    for (corners, &color) in part.positions.chunks_exact(3).zip(&part.triangle_colors) {
+        // two corners in one place make no surface, and 3MF forbids them
+        if corners[0] == corners[1] || corners[1] == corners[2] || corners[2] == corners[0] {
+            continue;
+        }
+        let slot = slot_of(color);
+        let at = meshes
+            .iter()
+            .position(|mesh| mesh.slot == slot)
+            .unwrap_or_else(|| {
+                meshes.push(Mesh {
+                    slot,
+                    ..Mesh::default()
+                });
+                meshes.len() - 1
+            });
+        let mesh = &mut meshes[at];
+        let triangle = [0, 1, 2].map(|i| mesh.vertex(corners[i]));
+        mesh.triangles.push(triangle);
+    }
+    if meshes.is_empty() {
+        return Err(WriteError::EmptyPart(part.name.clone()));
+    }
+    Ok(meshes)
+}
+
+/// Text as an XML attribute value. Control characters have no place in XML.
+fn xml(text: &str) -> String {
+    let plain: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    escape(plain.as_str()).into_owned()
+}
+
+fn metadata(key: &str, value: &str) -> String {
+    format!(r#"<metadata key="{key}" value="{}"/>"#, xml(value))
+}
+
+/// The bytes of the project holding `plates`, to print as `target` says.
+pub fn write_project(plates: &[Plate], target: &Target) -> Result<Vec<u8>, WriteError> {
+    if plates.is_empty() {
+        return Err(WriteError::NoPlates);
+    }
+    if let Some(empty) = plates.iter().position(|plate| plate.parts.is_empty()) {
+        return Err(WriteError::EmptyPlate(empty + 1));
+    }
+    let slots = slot_colors(plates);
+
+    let mut resources = String::new();
+    let mut build = String::new();
+    let mut objects = String::new();
+    let mut sheets = String::new();
+    let mut next_id = 1usize;
+    let mut instance = 0usize;
+    for (index, plate) in plates.iter().enumerate() {
+        let center = plate_center(index, plates.len(), target.bed);
+        sheets += "<plate>\n";
+        sheets += &metadata("plater_id", &(index + 1).to_string());
+        sheets += &metadata("plater_name", &plate.name);
+        sheets += &metadata("locked", "false");
+        for part in &plate.parts {
+            let meshes = meshes(part, &slots)?;
+            let object = next_id + meshes.len();
+            let name = xml(&part.name);
+            let mut components = String::new();
+            let mut volumes = String::new();
+            for mesh in &meshes {
+                let id = next_id;
+                next_id += 1;
+                write_mesh(&mut resources, id, &name, mesh);
+                let _ = write!(components, r#"<component objectid="{id}"/>"#);
+                let _ = writeln!(
+                    volumes,
+                    r#"<part id="{id}" subtype="normal_part">{}{}{}</part>"#,
+                    metadata("name", &part.name),
+                    metadata("matrix", "1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"),
+                    metadata("extruder", &mesh.slot.to_string()),
+                );
+            }
+            next_id += 1;
+            let _ = writeln!(
+                resources,
+                r#"<object id="{object}" name="{name}" type="model"><components>{components}</components></object>"#
+            );
+            let _ = writeln!(
+                build,
+                r#"<item objectid="{object}" transform="1 0 0 0 1 0 0 0 1 {} {} 0"/>"#,
+                center[0], center[1]
+            );
+            let _ = write!(
+                objects,
+                "<object id=\"{object}\">{}{}\n{volumes}</object>\n",
+                metadata("name", &part.name),
+                metadata("extruder", &meshes[0].slot.to_string()),
+            );
+            instance += 1;
+            let _ = writeln!(
+                sheets,
+                "<model_instance>{}{}{}</model_instance>",
+                metadata("object_id", &object.to_string()),
+                metadata("instance_id", "0"),
+                metadata("identify_id", &(100 + instance).to_string()),
+            );
+        }
+        sheets += "</plate>\n";
+    }
+
+    let model = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021">
+<metadata name="Application">BambuStudio-{SLICER_VERSION}</metadata>
+<metadata name="BambuStudio:3mfVersion">1</metadata>
+<resources>
+{resources}</resources>
+<build>
+{build}</build>
+</model>
+"#
+    );
+    let config = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config>\n{objects}{sheets}</config>\n"
+    );
+    // Bambu Studio does not read this JSON when it is one long line.
+    let towers: Vec<[f64; 2]> = plates
+        .iter()
+        .map(|plate| tower_spot(plate, target.bed))
+        .collect();
+    let settings = serde_json::to_string_pretty(&project_settings(target, &slots, &towers))?;
+
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options =
+        zip::write::SimpleFileOptions::default().last_modified_time(zip::DateTime::default());
+    for (name, text) in [
+        ("[Content_Types].xml", CONTENT_TYPES),
+        ("_rels/.rels", RELATIONSHIPS),
+        ("3D/3dmodel.model", &model),
+        ("Metadata/model_settings.config", &config),
+        ("Metadata/project_settings.config", &settings),
+    ] {
+        zip.start_file(name, options)?;
+        zip.write_all(text.as_bytes())?;
+    }
+    Ok(zip.finish()?.into_inner())
+}
+
+/// `name` is already escaped.
+fn write_mesh(out: &mut String, id: usize, name: &str, mesh: &Mesh) {
+    let _ = writeln!(
+        out,
+        "<object id=\"{id}\" name=\"{name}\" type=\"model\"><mesh><vertices>"
+    );
+    for [x, y, z] in &mesh.vertices {
+        let _ = writeln!(out, r#"<vertex x="{x}" y="{y}" z="{z}"/>"#);
+    }
+    *out += "</vertices><triangles>\n";
+    for [a, b, c] in &mesh.triangles {
+        let _ = writeln!(out, r#"<triangle v1="{a}" v2="{b}" v3="{c}"/>"#);
+    }
+    *out += "</triangles></mesh></object>\n";
+}
+
+/// The presets merged, the filament's settings repeated once per slot (a
+/// setting with a value per extruder variant contributes them all each time),
+/// and what only a project says.
+fn project_settings(target: &Target, slots: &[[u8; 3]], towers: &[[f64; 2]]) -> Value {
+    let count = slots.len();
+    let mut settings: Map<String, Value> = target.printer.settings.clone();
+    settings.extend(target.process.settings.clone());
+    for (key, value) in &target.filament.settings {
+        let items = match value {
+            Value::Array(items) => items.as_slice(),
+            one => std::slice::from_ref(one),
+        };
+        let repeated = std::iter::repeat_n(items, count)
+            .flatten()
+            .cloned()
+            .collect();
+        settings.insert(key.clone(), Value::Array(repeated));
+    }
+
+    let variants = target
+        .filament
+        .strings("filament_extruder_variant")
+        .len()
+        .max(1);
+    let nozzles = target.printer.strings("nozzle_diameter").len().max(1);
+    let colors: Vec<String> = slots
+        .iter()
+        .map(|[r, g, b]| format!("#{r:02X}{g:02X}{b:02X}"))
+        .collect();
+    let each = |value: &str, times: usize| Value::from(vec![value; times]);
+    let tower = |axis: usize| Value::from_iter(towers.iter().map(|spot| spot[axis].to_string()));
+    let printer = &target.printer.name;
+    let filament_id = target.filament.filament_id.as_deref().unwrap_or_default();
+    // one entry for the process, one per filament and one for the printer
+    let presets = count + 2;
+    // the purge between every two slots, for each nozzle
+    let flush: Vec<&str> = (0..nozzles * count * count)
+        .map(|at| {
+            let (from, to) = (at / count % count, at % count);
+            if from == to { "0" } else { "140" }
+        })
+        .collect();
+    let self_index: Vec<String> = (1..=count)
+        .flat_map(|slot| std::iter::repeat_n(slot.to_string(), variants))
+        .collect();
+
+    for (key, value) in [
+        ("name", Value::from("project_settings")),
+        ("from", Value::from("project")),
+        ("version", Value::from(SLICER_VERSION)),
+        ("printer_settings_id", Value::from(printer.as_str())),
+        (
+            "print_settings_id",
+            Value::from(target.process.name.as_str()),
+        ),
+        (
+            "print_compatible_printers",
+            Value::from(vec![printer.as_str()]),
+        ),
+        ("filament_settings_id", each(&target.filament.name, count)),
+        ("filament_ids", each(filament_id, count)),
+        ("filament_self_index", Value::from(self_index)),
+        ("filament_colour", Value::from(colors.clone())),
+        ("filament_multi_colour", Value::from(colors)),
+        ("filament_colour_type", each("1", count)),
+        ("filament_is_mixed", each("0", count)),
+        ("filament_mixed_components", each("", count)),
+        ("filament_mixed_sublayer_ratios", each("", count)),
+        ("filament_mixed_gradient", each("0", count)),
+        ("filament_mixed_gradient_range", each("", count)),
+        ("filament_mixed_gradient_per_part", each("0", count)),
+        ("filament_map", each("1", count)),
+        ("filament_map_mode", Value::from("Auto For Flush")),
+        ("flush_volumes_matrix", Value::from(flush)),
+        ("flush_volumes_vector", each("140", 2 * count)),
+        ("flush_multiplier", each("1", nozzles)),
+        ("inherits_group", each("", presets)),
+        ("different_settings_to_system", each("", presets)),
+        ("curr_bed_type", Value::from(target.bed_type.as_str())),
+        ("wipe_tower_x", tower(0)),
+        ("wipe_tower_y", tower(1)),
+    ] {
+        settings.insert(key.to_string(), value);
+    }
+    Value::Object(settings)
+}
+
+const CONTENT_TYPES: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+<Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>
+<Default Extension="config" ContentType="application/xml"/>
+</Types>
+"#;
+
+const RELATIONSHIPS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" Target="/3D/3dmodel.model" Id="rel0"/>
+</Relationships>
+"#;

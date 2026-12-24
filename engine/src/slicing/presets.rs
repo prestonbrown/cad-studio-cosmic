@@ -1,0 +1,365 @@
+//! The presets installed with Bambu Studio: `<profiles>/BBL/{machine,
+//! process,filament}/*.json`. A preset is named by its `name` field and is
+//! built from others: what it `inherits`, then each template it lists under
+//! `include`, then its own keys, the later winning.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Map, Value};
+
+use crate::parsing::slicer::bed_size;
+
+const VENDOR: &str = "BBL";
+const FLATPAK_ID: &str = "com.bambulab.BambuStudio";
+/// The nozzle a printer named without one has.
+const DEFAULT_NOZZLE: f64 = 0.4;
+const DEFAULT_BED_TYPE: &str = "Textured PEI Plate";
+/// Keys that describe a preset file, not a print.
+const FILE_KEYS: [&str; 14] = [
+    "upward_compatible_machine",
+    "name",
+    "type",
+    "from",
+    "inherits",
+    "include",
+    "instantiation",
+    "setting_id",
+    "filament_id",
+    "description",
+    "compatible_printers",
+    "compatible_printers_condition",
+    "compatible_prints",
+    "compatible_prints_condition",
+];
+
+#[derive(Debug, thiserror::Error)]
+pub enum PresetError {
+    #[error("preset file {path}: {reason}")]
+    File { path: PathBuf, reason: String },
+    #[error("no {kind} preset named {name:?}")]
+    Missing { kind: &'static str, name: String },
+    #[error("preset {0:?} is built from itself")]
+    Cycle(String),
+    #[error("preset {name:?} has no usable {key}")]
+    Incomplete { name: String, key: &'static str },
+}
+
+/// A preset with everything it is built from merged in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Preset {
+    pub name: String,
+    /// The print settings, without the keys that describe the preset file.
+    pub settings: Map<String, Value>,
+    /// The filament's id at Bambu; `None` for other kinds.
+    pub filament_id: Option<String>,
+}
+
+impl Preset {
+    /// The strings of a list setting; a lone string counts as a list of one.
+    pub(super) fn strings(&self, key: &str) -> Vec<&str> {
+        match self.settings.get(key) {
+            Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).collect(),
+            Some(Value::String(text)) => vec![text],
+            _ => Vec::new(),
+        }
+    }
+
+    fn first(&self, key: &'static str) -> Result<&str, PresetError> {
+        self.strings(key)
+            .first()
+            .copied()
+            .filter(|text| !text.is_empty())
+            .ok_or_else(|| PresetError::Incomplete {
+                name: self.name.clone(),
+                key,
+            })
+    }
+}
+
+/// Everything a project says about how to print it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Target {
+    pub printer: Preset,
+    pub process: Preset,
+    pub filament: Preset,
+    /// Width and depth of the bed, in mm.
+    pub bed: [f64; 2],
+    /// The build plate on the printer, as the slicer names it.
+    pub bed_type: String,
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Machine,
+    Process,
+    Filament,
+}
+
+impl Kind {
+    fn folder(self) -> &'static str {
+        match self {
+            Kind::Machine => "machine",
+            Kind::Process => "process",
+            Kind::Filament => "filament",
+        }
+    }
+}
+
+type Files = HashMap<String, Map<String, Value>>;
+
+pub struct PresetLibrary {
+    /// Indexed by [`Kind`].
+    files: [Files; 3],
+}
+
+impl PresetLibrary {
+    /// Read the presets under a slicer's `profiles` directory.
+    pub fn open(profiles_dir: &Path) -> Result<PresetLibrary, PresetError> {
+        let read = |kind: Kind| read_folder(&profiles_dir.join(VENDOR).join(kind.folder()));
+        Ok(PresetLibrary {
+            files: [
+                read(Kind::Machine)?,
+                read(Kind::Process)?,
+                read(Kind::Filament)?,
+            ],
+        })
+    }
+
+    /// The names of the printers there are to choose from, sorted.
+    pub fn printers(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = self.files[Kind::Machine as usize]
+            .iter()
+            .filter(|(_, file)| {
+                text(file, "type") == Some("machine") && text(file, "instantiation") == Some("true")
+            })
+            .map(|(name, _)| name.as_str())
+            .collect();
+        names.sort_unstable();
+        names
+    }
+
+    /// The printer `wanted` names: a preset name, or a model with or without
+    /// its brand and nozzle size ("H3C", "Bambu Lab P1S 0.6 nozzle"). `None`
+    /// when no printer or more than one fits.
+    pub fn find_printer(&self, wanted: &str) -> Option<&str> {
+        let printers = self.printers();
+        if let Some(exact) = printers
+            .iter()
+            .find(|name| name.eq_ignore_ascii_case(wanted.trim()))
+        {
+            return Some(exact);
+        }
+        let (words, nozzle) = model_and_nozzle(wanted);
+        let nozzle = nozzle.unwrap_or(DEFAULT_NOZZLE);
+        let mut found = printers.into_iter().filter(|name| {
+            let Ok(printer) = self.machine(name) else {
+                return false;
+            };
+            let Some(size) = printer
+                .strings("nozzle_diameter")
+                .first()
+                .and_then(|size| size.parse::<f64>().ok())
+            else {
+                return false;
+            };
+            (size - nozzle).abs() < 1e-6
+                && printer
+                    .strings("printer_model")
+                    .first()
+                    .is_some_and(|model| names_model(&words, model))
+        });
+        let only = found.next()?;
+        found.next().is_none().then_some(only)
+    }
+
+    pub fn machine(&self, name: &str) -> Result<Preset, PresetError> {
+        self.flatten(Kind::Machine, name)
+    }
+
+    pub fn process(&self, name: &str) -> Result<Preset, PresetError> {
+        self.flatten(Kind::Process, name)
+    }
+
+    pub fn filament(&self, name: &str) -> Result<Preset, PresetError> {
+        self.flatten(Kind::Filament, name)
+    }
+
+    /// A printer with its default process and filament.
+    pub fn target(&self, printer: &str) -> Result<Target, PresetError> {
+        let printer = self.machine(printer)?;
+        let process = self.process(printer.first("default_print_profile")?)?;
+        let bed = bed_size(printer.strings("printable_area").into_iter()).ok_or_else(|| {
+            PresetError::Incomplete {
+                name: printer.name.clone(),
+                key: "printable_area",
+            }
+        })?;
+        // the model file names the plate the printer ships with and the
+        // filaments it is set up with
+        let model = printer
+            .strings("printer_model")
+            .first()
+            .and_then(|model| self.files[Kind::Machine as usize].get(*model));
+        let filament = self.default_filament(&printer, model)?;
+        let bed_type = model
+            .and_then(|model| text(model, "default_bed_type"))
+            .unwrap_or(DEFAULT_BED_TYPE)
+            .to_string();
+        Ok(Target {
+            printer,
+            process,
+            filament,
+            bed,
+            bed_type,
+        })
+    }
+
+    /// The printer's default filament. Where that names a preset the slicer
+    /// does not install, the first PLA its model lists that there is.
+    fn default_filament(
+        &self,
+        printer: &Preset,
+        model: Option<&Map<String, Value>>,
+    ) -> Result<Preset, PresetError> {
+        let wanted = printer.first("default_filament_profile")?;
+        let missing = match self.filament(wanted) {
+            Err(missing @ PresetError::Missing { .. }) => missing,
+            found => return found,
+        };
+        model
+            .and_then(|model| text(model, "default_materials"))
+            .into_iter()
+            .flat_map(|list| list.split(';'))
+            .filter(|name| name.contains("PLA") && !name.contains("Support"))
+            .find_map(|name| self.filament(name).ok())
+            .ok_or(missing)
+    }
+
+    fn flatten(&self, kind: Kind, name: &str) -> Result<Preset, PresetError> {
+        let mut merged = self.merge(kind, name, &mut Vec::new())?;
+        let filament_id = text(&merged, "filament_id").map(str::to_string);
+        for key in FILE_KEYS {
+            merged.remove(key);
+        }
+        Ok(Preset {
+            name: name.to_string(),
+            settings: merged,
+            filament_id,
+        })
+    }
+
+    /// `chain` holds the presets that lead here.
+    fn merge<'a>(
+        &'a self,
+        kind: Kind,
+        name: &'a str,
+        chain: &mut Vec<&'a str>,
+    ) -> Result<Map<String, Value>, PresetError> {
+        if chain.contains(&name) {
+            return Err(PresetError::Cycle(name.to_string()));
+        }
+        let file = self.files[kind as usize]
+            .get(name)
+            .ok_or_else(|| PresetError::Missing {
+                kind: kind.folder(),
+                name: name.to_string(),
+            })?;
+        chain.push(name);
+        let parent = text(file, "inherits").filter(|parent| !parent.is_empty());
+        let included = file
+            .get("include")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str);
+        let mut merged = Map::new();
+        for source in parent.into_iter().chain(included) {
+            merged.extend(self.merge(kind, source, chain)?);
+        }
+        merged.extend(file.clone());
+        chain.pop();
+        Ok(merged)
+    }
+}
+
+fn text<'a>(file: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+    file.get(key).and_then(Value::as_str)
+}
+
+fn read_folder(folder: &Path) -> Result<Files, PresetError> {
+    let failed = |path: &Path, reason: String| PresetError::File {
+        path: path.to_path_buf(),
+        reason,
+    };
+    let mut files = Files::new();
+    for entry in std::fs::read_dir(folder).map_err(|e| failed(folder, e.to_string()))? {
+        let path = entry.map_err(|e| failed(folder, e.to_string()))?.path();
+        if path.extension().is_none_or(|extension| extension != "json") {
+            continue;
+        }
+        let json = std::fs::read(&path).map_err(|e| failed(&path, e.to_string()))?;
+        let file: Map<String, Value> =
+            serde_json::from_slice(&json).map_err(|e| failed(&path, e.to_string()))?;
+        // a file without a name is not a preset anything can refer to
+        if let Some(name) = text(&file, "name") {
+            files.insert(name.to_string(), file);
+        }
+    }
+    Ok(files)
+}
+
+/// The words of a printer's name, lowercase, and the nozzle size among them.
+fn model_and_nozzle(wanted: &str) -> (Vec<String>, Option<f64>) {
+    let mut words = Vec::new();
+    let mut nozzle = None;
+    for word in wanted
+        .to_lowercase()
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | '(' | ')' | '-' | '_'))
+    {
+        let number = word.strip_suffix("mm").unwrap_or(word);
+        match number.parse::<f64>() {
+            Ok(size) if number.contains('.') => nozzle = Some(size),
+            _ if matches!(word, "" | "mm" | "nozzle") => {}
+            _ => words.push(word.to_string()),
+        }
+    }
+    (words, nozzle)
+}
+
+/// Whether `words` are `model`'s name, the brand in front being optional.
+fn names_model(words: &[String], model: &str) -> bool {
+    let (model, _) = model_and_nozzle(model);
+    let asked = brandless(words);
+    !asked.is_empty() && asked == brandless(&model)
+}
+
+fn brandless(words: &[String]) -> &[String] {
+    match words {
+        [bambu, lab, rest @ ..] if bambu == "bambu" && lab == "lab" => rest,
+        [bambu, rest @ ..] if bambu == "bambu" => rest,
+        _ => words,
+    }
+}
+
+/// The `profiles` directories of the Bambu Studios installed for the user
+/// whose home is `home`, on the system rooted at `root`: the user's Flatpak,
+/// the system's, then native packages.
+pub fn profile_dirs(home: &Path, root: &Path) -> Vec<PathBuf> {
+    let flatpak = |installation: PathBuf| {
+        installation
+            .join("app")
+            .join(FLATPAK_ID)
+            .join("current/active/files/share/BambuStudio/profiles")
+    };
+    [
+        flatpak(home.join(".local/share/flatpak")),
+        flatpak(root.join("var/lib/flatpak")),
+        root.join("usr/share/BambuStudio/profiles"),
+        root.join("usr/local/share/BambuStudio/profiles"),
+        root.join("opt/bambu-studio/resources/profiles"),
+    ]
+    .into_iter()
+    .filter(|profiles| profiles.join(VENDOR).is_dir())
+    .collect()
+}

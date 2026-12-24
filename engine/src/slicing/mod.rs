@@ -1,0 +1,11 @@
+//! From plain plates to a slicer project: the installed slicer's presets
+//! ([`presets`]), the project writer ([`write`]) and the checks a plate has
+//! to pass to print ([`check`]).
+//!
+//! A plate here is the reader's [`Plate`](crate::parsing::slicer::Plate),
+//! its parts in mm with the bed's center at x = 0, y = 0 and the bed surface
+//! at z = 0.
+
+pub mod check;
+pub mod presets;
+pub mod write;
