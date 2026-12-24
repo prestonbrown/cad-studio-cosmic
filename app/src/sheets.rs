@@ -210,12 +210,7 @@ pub fn view_agent_missing(sheet: &AgentMissing) -> Element<'_, AgentMessage> {
             fl!("verifica"),
             (!sheet.checking).then_some(AgentMessage::Verify),
         ));
-    // The content scrolls above the cap; the action row stays pinned.
-    let card = Column::new()
-        .spacing(14)
-        .push(container(scrollable(stack)).max_height(420.0))
-        .push(actions);
-    ui::surface::sheet_card(card, SHEET_WIDTH)
+    scrolling_card(stack, actions)
 }
 
 // ─── first-run setup sheet ─────────────────────────────────────────────────
@@ -451,6 +446,36 @@ pub fn sheet_scrim(background: cosmic::iced::Color, shade_alpha: f32) -> cosmic:
         background.g * gain,
         background.b * gain,
         alpha,
+    )
+}
+
+/// Between a sheet's parts, and above its action row.
+const SHEET_SPACING: f32 = 14.0;
+
+/// How tall a sheet's content grows before it scrolls.
+const CONTENT_CAP: f32 = 420.0;
+
+/// A sheet card of `content` over one row of push buttons. The content
+/// scrolls past [`CONTENT_CAP`], or sooner in a short window. A column
+/// gives its last child only the height the others leave, so the content
+/// is padded by the row's height instead and the row is laid over that.
+fn scrolling_card<'a, M: Clone + 'a>(
+    content: impl Into<Element<'a, M>>,
+    actions: impl Into<Element<'a, M>>,
+) -> Element<'a, M> {
+    let reserved = SHEET_SPACING + ui::button::PUSH_HEIGHT;
+    let content = container(scrollable(content.into()))
+        .padding(cosmic::iced::Padding::ZERO.bottom(reserved))
+        .max_height(CONTENT_CAP + reserved);
+    let actions = container(actions.into())
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_y(cosmic::iced::Alignment::End);
+    ui::surface::sheet_card(
+        cosmic::iced::widget::Stack::new()
+            .push(content)
+            .push(actions),
+        SHEET_WIDTH,
     )
 }
 
@@ -693,7 +718,10 @@ pub fn view_python_setup(sheet: &PythonSetup) -> Element<'_, PythonMessage> {
                         .size(11)
                         .wrapping(Wrapping::Glyph),
                 )
-                .height(180.0),
+                .width(Length::Fill)
+                // short enough that the sheet itself need not scroll in the
+                // welcome window
+                .height(160.0),
             )
             .padding(8)
             .width(Length::Fill)
@@ -705,13 +733,7 @@ pub fn view_python_setup(sheet: &PythonSetup) -> Element<'_, PythonMessage> {
         .spacing(ui::button::ACTION_GAP)
         .push(Space::new().width(Length::Fill))
         .push(python_buttons(&state.state));
-    // Dialog card (opaque) with the log-bearing content scrollable above
-    // the cap and the state-driven buttons pinned below it.
-    let card = Column::new()
-        .spacing(14)
-        .push(container(scrollable(stack)).max_height(420.0))
-        .push(actions);
-    ui::surface::sheet_card(card, SHEET_WIDTH)
+    scrolling_card(stack, actions)
 }
 
 /// The button row for one state (PythonSetupSheet.swift:61-82): the busy
@@ -986,6 +1008,106 @@ mod tests {
             PrinterType::FdmMultiMaterial,
             &String::new(),
             MeasurementUnit::Inches,
+        );
+    }
+
+    /// Every button of `view`, top to bottom, laid out over a window
+    /// `height` px tall, and the height the sheet's card took.
+    fn buttons_in<M: Clone + 'static>(
+        view: Element<'_, M>,
+        height: f32,
+    ) -> (Vec<cosmic::iced::Rectangle>, f32) {
+        use cosmic::iced::advanced::renderer::Headless;
+        use cosmic::iced::advanced::widget::operation::Focusable;
+        use cosmic::iced::advanced::widget::{Operation, Tree};
+        use cosmic::iced::advanced::{Layout, layout};
+        use cosmic::iced::{Rectangle, Size};
+
+        struct Buttons(Vec<Rectangle>);
+        impl Operation for Buttons {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+            fn focusable(
+                &mut self,
+                _id: Option<&cosmic::widget::Id>,
+                bounds: Rectangle,
+                _state: &mut dyn Focusable,
+            ) {
+                self.0.push(bounds);
+            }
+        }
+
+        let renderer = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(<cosmic::Renderer as Headless>::new(
+                cosmic::font::default(),
+                14.0.into(),
+                Some("tiny-skia"),
+            ))
+            .expect("the software renderer");
+        let mut view = view;
+        let mut tree = Tree::new(view.as_widget());
+        view.as_widget_mut().diff(&mut tree);
+        let limits = layout::Limits::new(Size::ZERO, Size::new(780.0, height));
+        let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
+        let mut found = Buttons(Vec::new());
+        view.as_widget_mut()
+            .operate(&mut tree, Layout::new(&node), &renderer, &mut found);
+        (found.0, node.size().height)
+    }
+
+    /// However much a sheet has to say, its action buttons keep their full
+    /// height inside the card in the welcome window, the shortest window a
+    /// sheet opens over.
+    #[test]
+    fn a_long_sheet_never_squeezes_its_action_buttons() {
+        let window = crate::windows::welcome::WINDOW_HEIGHT;
+        let mut python = PythonSetup::default();
+        python.shows_log = true;
+        python.state.progress = 1.0;
+        python.state.step = "installed".into();
+        python.state.log = "package==1.0\n".repeat(80);
+        let agent = AgentMissing {
+            last_verified_missing: true,
+            ..Default::default()
+        };
+        for (name, (short, card), (tall, _)) in [
+            (
+                "python",
+                buttons_in(view_python_setup(&python), window),
+                buttons_in(view_python_setup(&python), 2000.0),
+            ),
+            (
+                "agent",
+                buttons_in(view_agent_missing(&agent), 300.0),
+                buttons_in(view_agent_missing(&agent), 2000.0),
+            ),
+        ] {
+            let (short, tall) = (short.last().unwrap(), tall.last().unwrap());
+            assert!(tall.height > 18.0, "{name}: a natural button, {tall:?}");
+            assert_eq!(short.height, tall.height, "{name}");
+            assert!(
+                short.y + short.height <= card - 20.0,
+                "{name}: {short:?} runs past the card's padding, {card}"
+            );
+        }
+    }
+
+    /// A sheet with little to say is no taller than what it holds, and the
+    /// button row ends at the card's padding.
+    #[test]
+    fn a_short_sheet_wraps_its_content() {
+        let (buttons, card) = buttons_in(view_python_setup(&PythonSetup::default()), 2000.0);
+        let last = buttons.last().unwrap();
+        assert!(card < 250.0, "{card}");
+        assert!(
+            (card - 20.0 - last.y - last.height).abs() < 0.5,
+            "{last:?} in {card}"
+        );
+        assert!(
+            (last.height - ui::button::PUSH_HEIGHT).abs() < 0.5,
+            "the height reserved for the row is the button's own, {last:?}"
         );
     }
 }

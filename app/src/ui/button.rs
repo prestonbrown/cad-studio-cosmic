@@ -138,6 +138,10 @@ pub fn text<M: Clone + 'static>(
 /// The push button's padding: 20 px tall around body text, like
 /// upstream's form buttons (shots/upstream/settings-general.png, 1x).
 const PUSH_PADDING: [f32; 2] = [1.0, 9.0];
+
+/// How tall a regular push button lays out: its padding around one line
+/// of body text at cosmic's 1.4 line height.
+pub const PUSH_HEIGHT: f32 = typography::BODY * 1.4 + 2.0 * PUSH_PADDING[0];
 /// The push button's face in a dark theme: the `on` color at this alpha.
 /// macOS dark controls are a translucent white lift, so the face carries
 /// the surface under it (95 gray on a settings box, the orange wash on a

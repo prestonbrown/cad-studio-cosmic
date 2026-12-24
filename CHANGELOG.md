@@ -3,6 +3,7 @@
 ## 1.1.0 (2026-12-23)
 
 - Running out of graphics memory no longer closes the app in most cases. The model is drawn without smoothed edges, or a notice says that parts are missing until there is room again.
+- The Done button in the component setup window is no longer cut off when Details is open.
 - The package now includes the licenses of the libraries and fonts built into it.
 
 ## 1.0.4 (2026-12-22)
