@@ -1,8 +1,9 @@
-//! Plates written as one Bambu Studio or OrcaSlicer project 3MF: the plates on the grid
-//! [`plate_center`] places them on, each printed piece ([`pieces`]) one object
-//! with a component per color of each of its parts (one painted component for a
-//! part whose colors are not solids of their own), the filament slot of every
-//! component, and the printer, process and filament settings. The same input gives the same bytes.
+//! Plates written as one Bambu Studio or OrcaSlicer project 3MF: the plates on
+//! the grid [`plate_center`] places them on, each printed piece ([`pieces`]) one
+//! object with a component per color of each of its parts (one painted
+//! component for a part whose colors are not solids of their own), the filament
+//! slot of every component, and the printer, process and filament settings. The
+//! same input gives the same bytes.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
