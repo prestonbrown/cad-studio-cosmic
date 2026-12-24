@@ -225,10 +225,37 @@ fn printer(library: &PresetLibrary, slicer: Slicer, name: &str) -> Option<Printe
 /// and from OrcaSlicer for any other. Reads the disk, so call it off the UI
 /// thread.
 pub fn installed(places: &Places) -> Vec<Printer> {
+    find(places).printers
+}
+
+/// A vendor's presets a slicer has that could not be read, as after an update
+/// to a newer format.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Unreadable {
+    pub slicer: Slicer,
+    pub vendor: String,
+}
+
+/// What a look for printers came to. No printers and nothing unreadable means
+/// no slicer with a printer set up.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Found {
+    pub printers: Vec<Printer>,
+    pub unreadable: Vec<Unreadable>,
+}
+
+/// [`installed`], saying too what could not be read.
+pub fn find(places: &Places) -> Found {
+    let mut unreadable = Vec::new();
     // (a vendor's preset, not the slicer to prefer, the printer)
     let mut found: Vec<(bool, bool, Printer)> = Vec::new();
     for slicer in [Slicer::OrcaSlicer, Slicer::BambuStudio] {
         let (library, set_up) = library(slicer, places);
+        unreadable.extend(library.unreadable().map(|vendor| Unreadable {
+            slicer,
+            vendor: vendor.to_string(),
+        }));
         let mut names: Vec<(bool, &str)> =
             library.user_printers().map(|name| (false, name)).collect();
         for model in &set_up.models {
@@ -262,11 +289,15 @@ pub fn installed(places: &Places) -> Vec<Printer> {
         )
     });
     let mut listed = HashSet::new();
-    found
+    let printers = found
         .into_iter()
         .filter(|(_, _, printer)| listed.insert(printer.name.clone()))
         .map(|(_, _, printer)| printer)
-        .collect()
+        .collect();
+    Found {
+        printers,
+        unreadable,
+    }
 }
 
 /// Everything a project for the printer of `source` says about how to print

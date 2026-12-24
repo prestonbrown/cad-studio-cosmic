@@ -84,8 +84,10 @@ const CONNECTION_KINDS: [&str; 5] = [
     "printhost_ssl_ignore_revoke",
 ];
 
-/// Whether a setting says where a printer is, or how to be let in. OrcaSlicer
-/// keeps the user's own values of these when it opens a project.
+/// Whether a setting says where a printer is or how to be let in, or could:
+/// the settings of its plugins are free text. OrcaSlicer keeps the user's own
+/// values of most of these when it opens a project; the rest are left blank
+/// while the project is open.
 pub fn is_connection_key(key: &str) -> bool {
     !CONNECTION_KINDS.contains(&key)
         && [
@@ -97,6 +99,7 @@ pub fn is_connection_key(key: &str) -> bool {
             "token",
             "access_code",
             "serial_number",
+            "plugin_config",
         ]
         .iter()
         .any(|part| key.contains(part))
@@ -114,6 +117,8 @@ pub enum PresetError {
     Incomplete { name: String, key: &'static str },
     #[error("a printer described by hand has no slicer presets")]
     Manual,
+    #[error("the presets of {} could not be read", vendors.join(", "))]
+    Unreadable { vendors: Vec<String> },
 }
 
 /// A preset with everything it is built from merged in.
@@ -249,6 +254,8 @@ pub struct PresetLibrary {
     slicer: Slicer,
     /// By name.
     vendors: Vec<Vendor>,
+    /// The vendors there are files of that could not be read.
+    unreadable: BTreeSet<String>,
     /// The user's own, indexed by [`Kind`].
     user: [Files; 3],
 }
@@ -268,6 +275,7 @@ impl PresetLibrary {
                 ],
             }],
             user: Default::default(),
+            unreadable: BTreeSet::new(),
         })
     }
 
@@ -276,17 +284,23 @@ impl PresetLibrary {
     /// preset file that cannot be read is left out.
     pub fn load(slicer: Slicer, dirs: &[VendorDir], user: Option<&Path>) -> PresetLibrary {
         let mut vendors: Vec<Vendor> = Vec::new();
+        let mut unreadable = BTreeSet::new();
         for VendorDir { dir, only } in dirs {
             for name in vendor_names(dir) {
                 let wanted = only.is_none_or(|only| name == LIBRARY || only.contains(&name));
-                if wanted
-                    && vendors.iter().all(|vendor| vendor.name != name)
-                    && let Some(vendor) = read_vendor(dir, &name)
-                {
-                    vendors.push(vendor);
+                if wanted && vendors.iter().all(|vendor| vendor.name != name) {
+                    match read_vendor(dir, &name) {
+                        Some(vendor) => vendors.push(vendor),
+                        None if is_broken(dir, &name) => {
+                            unreadable.insert(name);
+                        }
+                        None => {}
+                    }
                 }
             }
         }
+        // another folder may hold the vendor too
+        unreadable.retain(|name| vendors.iter().all(|vendor| vendor.name != *name));
         vendors.sort_by(|a, b| a.name.cmp(&b.name));
         let user = user.map_or_else(Default::default, |dir| {
             Kind::ALL.map(|kind| read_user(&dir.join(kind.folder())))
@@ -294,6 +308,7 @@ impl PresetLibrary {
         let mut library = PresetLibrary {
             slicer,
             vendors,
+            unreadable,
             user,
         };
         // the slicer does not load a user's preset under a vendor's name
@@ -303,6 +318,11 @@ impl PresetLibrary {
             library.user[kind as usize] = user;
         }
         library
+    }
+
+    /// The vendors whose presets are there and could not be read, by name.
+    pub fn unreadable(&self) -> impl Iterator<Item = &str> {
+        self.unreadable.iter().map(String::as_str)
     }
 
     /// The names of the printers there are to choose from, sorted.
@@ -415,6 +435,16 @@ impl PresetLibrary {
     /// not there, the first compatible by `compatible_printers`: the user's
     /// own that list the printer, then its vendor's, by name.
     pub fn target(&self, printer: &str) -> Result<Target, PresetError> {
+        self.target_of_read(printer).map_err(|error| match error {
+            // what is not there may be in what could not be read
+            PresetError::Missing { .. } if !self.unreadable.is_empty() => PresetError::Unreadable {
+                vendors: self.unreadable.iter().cloned().collect(),
+            },
+            other => other,
+        })
+    }
+
+    fn target_of_read(&self, printer: &str) -> Result<Target, PresetError> {
         let vendor = self.merged(Kind::Machine, printer)?.vendor;
         let mut printer = self.machine(printer)?;
         let process = self.default_process(&printer, vendor)?;
@@ -751,6 +781,10 @@ impl PresetLibrary {
             .into_iter()
             .chain(included.map(|source| (source, false)))
         {
+            // the slicer keeps a preset whose template is not there
+            if !inherited && self.locate(kind, source, None).is_none() {
+                continue;
+            }
             let (from, source) = match at {
                 At::Vendor(vendor) => {
                     let has =
@@ -961,6 +995,13 @@ fn vendor_names(dir: &Path) -> BTreeSet<String> {
 fn version(text: &str) -> Option<Vec<u64>> {
     let numbers = text.split(['-', '+']).next()?;
     numbers.split('.').map(|part| part.parse().ok()).collect()
+}
+
+/// Whether a vendor that gave no presets has something that should have: a
+/// packed file, or an index that is not JSON.
+fn is_broken(dir: &Path, name: &str) -> bool {
+    let index = dir.join(format!("{name}.json"));
+    dir.join(format!("{name}.opc")).exists() || index.exists() && read_file(&index).is_err()
 }
 
 /// A vendor's presets: the packed file when it is at least as new as the
@@ -1207,7 +1248,7 @@ fn swap_in(fresh: &Path, into: &Path, old: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::slicing::opc::tests::{options, packed};
+    use crate::slicing::opc::tests::{one_string, options, packed};
 
     /// The printers of the packed vendor "Acme" (version 1.2.0.3), beside
     /// the JSON of the version given, and of a second vendor.
@@ -1265,6 +1306,41 @@ mod tests {
         assert_eq!(printers(&good, Some("01.02.00.02")), from_packed);
         assert_eq!(printers(&good, Some("01.02.00.03")), from_packed);
         assert_eq!(printers(&good, Some("01.02.00.04")), from_json);
+    }
+
+    #[test]
+    fn a_packed_preset_keeps_no_way_to_reach_a_printer() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = packed(one_string("print_host", "10.9.8.7")).file();
+        std::fs::write(dir.path().join("Acme.opc"), file).unwrap();
+        let dirs = [VendorDir {
+            dir: dir.path(),
+            only: None,
+        }];
+        let library = PresetLibrary::load(Slicer::OrcaSlicer, &dirs, None);
+        let machine = &library.vendors[0].files[Kind::Machine as usize]["Acme One 0.4"];
+        assert_eq!(machine.get("print_host"), None);
+    }
+
+    #[test]
+    fn only_settings_that_name_no_printer_and_no_secret_are_kept() {
+        for kept in CONNECTION_KINDS.into_iter().chain(["printable_area"]) {
+            assert!(!is_connection_key(kept), "{kept}");
+        }
+        for dropped in [
+            "print_host",
+            "print_host_webui",
+            "printhost_apikey",
+            "printhost_cafile",
+            "printhost_password",
+            "printhost_port",
+            "printhost_user",
+            "flashforge_serial_number",
+            "bambu_access_code",
+            "printer_plugin_config_overrides",
+        ] {
+            assert!(is_connection_key(dropped), "{dropped}");
+        }
     }
 
     #[test]

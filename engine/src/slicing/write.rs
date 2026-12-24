@@ -696,6 +696,13 @@ fn project_settings(target: &Target, slots: &[[u8; 3]], towers: &[[f64; 2]]) -> 
     ] {
         settings.insert(key.to_string(), value);
     }
+    // without it OrcaSlicer deals a list with a value per extruder variant
+    // out to the slots one value each, not one filament's variants each
+    if target.slicer == Slicer::OrcaSlicer {
+        settings
+            .entry("extruder_variant_list")
+            .or_insert_with(|| Value::from(vec!["Direct Drive Standard"; nozzles]));
+    }
     // OrcaSlicer's command line takes a printer that names no excluded area
     // for a changed one, and moves everything on the plate
     if target.slicer == Slicer::OrcaSlicer {

@@ -789,3 +789,16 @@ fn a_wide_brim_stays_on_the_bed() {
     );
     assert!(x >= 20.0 && y >= 20.0, "{x} {y}");
 }
+
+/// The bed's front left corner is cut off so that the tower would fit there
+/// with nothing to spare.
+#[test]
+fn the_tower_keeps_a_margin_from_the_beds_edge() {
+    let at = tower_at(
+        three_colors(),
+        json!({"printable_area":
+               ["32x0", "200x0", "200x100", "0x100", "0x32"]}),
+        json!({}),
+    );
+    assert_eq!(at, [25.0, 42.0]);
+}
