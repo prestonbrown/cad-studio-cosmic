@@ -1,5 +1,5 @@
 //! From plain plates to a slicer project: the installed slicer's presets
-//! ([`presets`]), the project writer ([`write`]), where the project is saved
+//! ([`presets`], OrcaSlicer's packed ones read by [`opc`]), the project writer ([`write`]), where the project is saved
 //! ([`save`]) and the checks a plate has to pass to print ([`check`]). Writer
 //! and checks agree on which parts are one print (`pieces`).
 //!
@@ -8,6 +8,7 @@
 //! at z = 0.
 
 pub mod check;
+pub mod opc;
 mod pieces;
 pub mod presets;
 pub mod save;

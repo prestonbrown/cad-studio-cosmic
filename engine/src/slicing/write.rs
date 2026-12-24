@@ -1,4 +1,4 @@
-//! Plates written as one Bambu Studio project 3MF: the plates on the grid
+//! Plates written as one Bambu Studio or OrcaSlicer project 3MF: the plates on the grid
 //! [`plate_center`] places them on, each printed piece ([`pieces`]) one object
 //! with a component per color of each of its parts (one painted component for a
 //! part whose colors are not solids of their own), the filament slot of every
@@ -12,13 +12,18 @@ use quick_xml::escape::escape;
 use serde_json::{Map, Value};
 
 use super::pieces::pieces;
-use super::presets::Target;
+use super::presets::{Preset, Target};
 use crate::parsing::slicer::{Plate, plate_center};
 use crate::parsing::{Part, TriangleColor};
+use crate::printers::Slicer;
 
 /// The slicer version the file says it was saved by. Bambu Studio drops the
 /// filaments of a project that names a much older one.
-const SLICER_VERSION: &str = "02.09.01.70";
+const BAMBU_VERSION: &str = "02.09.01.70";
+/// What OrcaSlicer 2.5.4 writes: the Bambu Studio version it is compatible
+/// with, under that name, and its own beside it.
+const ORCA_COMPATIBLE_VERSION: &str = "02.08.01.55";
+const ORCA_VERSION: &str = "2.5.4";
 /// The highest filament slot a painted triangle can name.
 const PAINT_SLOTS: usize = 17;
 /// The color of the slot uncolored triangles print in.
@@ -27,6 +32,8 @@ pub const UNCOLORED: [u8; 3] = [0x80, 0x80, 0x80];
 /// side and front or back edges of what every nozzle reaches, in mm.
 const TOWER: [f64; 2] = [66.0, 46.0];
 const TOWER_INSET: [f64; 2] = [25.0, 12.0];
+/// The least room between the tower and the edge of the bed, in mm.
+const TOWER_MARGIN: f64 = 5.0;
 
 #[derive(Debug, thiserror::Error)]
 pub enum WriteError {
@@ -72,7 +79,8 @@ pub fn slot_colors(plates: &[Plate]) -> Vec<[u8; 3]> {
 /// Where a plate's prime tower goes, in the bed outline's coordinates: the
 /// first corner of what every nozzle reaches (front left, back left, front
 /// right, back right) that no part's bounding box reaches into, else the front
-/// left one.
+/// left one. A corner outside the outline of a bed that is not a rectangle is
+/// moved toward the middle until the tower is on the bed.
 fn tower_spot(plate: &Plate, target: &Target) -> [f64; 2] {
     let [low, high] = target.reach;
     let [left, front] = [0, 1].map(|axis| low[axis] + TOWER_INSET[axis]);
@@ -88,10 +96,72 @@ fn tower_spot(plate: &Plate, target: &Target) -> [f64; 2] {
             })
         })
     };
-    [[left, front], [left, back], [right, front], [right, back]]
-        .into_iter()
-        .find(free)
+    let outline = outline(target);
+    let on_bed = |spot: &[f64; 2]| {
+        [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+            .iter()
+            .all(|corner| {
+                // the printed brim reaches a little past the room itself
+                let point = [0, 1].map(|axis| {
+                    spot[axis] - TOWER_MARGIN + corner[axis] * (TOWER[axis] + 2.0 * TOWER_MARGIN)
+                });
+                inside(&outline, point)
+            })
+    };
+    let corners = [[left, front], [left, back], [right, front], [right, back]];
+    let inward = (0..=20).flat_map(|step| {
+        corners.map(|corner| {
+            [0, 1].map(|axis| {
+                let centered = middle[axis] - TOWER[axis] / 2.0;
+                corner[axis] + (centered - corner[axis]) * f64::from(step) / 20.0
+            })
+        })
+    });
+    inward
+        .clone()
+        .find(|spot| on_bed(spot) && free(spot))
+        .or_else(|| inward.clone().find(on_bed))
         .unwrap_or([left, front])
+}
+
+/// The corners of the printer's bed, in order.
+fn outline(target: &Target) -> Vec<[f64; 2]> {
+    target
+        .printer
+        .strings("printable_area")
+        .iter()
+        .filter_map(|corner| {
+            // some presets pad a corner with spaces
+            let (x, y) = corner.trim().split_once('x')?;
+            Some([x.parse().ok()?, y.parse().ok()?])
+        })
+        .collect()
+}
+
+/// Whether a point is in the polygon or on its edge. Every point is, where
+/// there is no polygon to speak of.
+fn inside(polygon: &[[f64; 2]], [x, y]: [f64; 2]) -> bool {
+    if polygon.len() < 3 {
+        return true;
+    }
+    let mut within = false;
+    let mut from = polygon[polygon.len() - 1];
+    for &to in polygon {
+        let along = (to[0] - from[0]) * (y - from[1]) - (to[1] - from[1]) * (x - from[0]);
+        let between = |axis: usize, v: f64| {
+            v >= from[axis].min(to[axis]) - 1e-6 && v <= from[axis].max(to[axis]) + 1e-6
+        };
+        if along.abs() < 1e-6 && between(0, x) && between(1, y) {
+            return true;
+        }
+        if (from[1] > y) != (to[1] > y)
+            && x < from[0] + (y - from[1]) / (to[1] - from[1]) * (to[0] - from[0])
+        {
+            within = !within;
+        }
+        from = to;
+    }
+    within
 }
 
 /// The triangles of one color of a part, corners shared.
@@ -353,11 +423,18 @@ pub fn write_project(plates: &[Plate], target: &Target) -> Result<Vec<u8>, Write
         sheets += "</plate>\n";
     }
 
+    let version = version(target.slicer);
+    let orca = match target.slicer {
+        Slicer::OrcaSlicer => {
+            format!("<metadata name=\"OrcaSlicer\">{ORCA_VERSION}</metadata>\n")
+        }
+        Slicer::BambuStudio => String::new(),
+    };
     let model = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021">
-<metadata name="Application">BambuStudio-{SLICER_VERSION}</metadata>
-<metadata name="BambuStudio:3mfVersion">1</metadata>
+<metadata name="Application">BambuStudio-{version}</metadata>
+{orca}<metadata name="BambuStudio:3mfVersion">1</metadata>
 <resources>
 {resources}</resources>
 <build>
@@ -389,6 +466,13 @@ pub fn write_project(plates: &[Plate], target: &Target) -> Result<Vec<u8>, Write
         zip.write_all(text.as_bytes())?;
     }
     Ok(zip.finish()?.into_inner())
+}
+
+fn version(slicer: Slicer) -> &'static str {
+    match slicer {
+        Slicer::BambuStudio => BAMBU_VERSION,
+        Slicer::OrcaSlicer => ORCA_COMPATIBLE_VERSION,
+    }
 }
 
 /// `name` is already escaped.
@@ -444,8 +528,21 @@ fn project_settings(target: &Target, slots: &[[u8; 3]], towers: &[[f64; 2]]) -> 
     let tower = |axis: usize| Value::from_iter(towers.iter().map(|spot| spot[axis].to_string()));
     let printer = &target.printer.name;
     let filament_id = target.filament.filament_id.as_deref().unwrap_or_default();
-    // one entry for the process, one per filament and one for the printer
-    let presets = count + 2;
+    // For the slicer to choose a user's own preset again: the preset it is
+    // built on and what it changes there. One entry for the process, one per
+    // filament and one for the printer, empty for a vendor's preset.
+    let chosen: Vec<&Preset> = std::iter::once(&target.process)
+        .chain(std::iter::repeat_n(&target.filament, count))
+        .chain([&target.printer])
+        .collect();
+    let parents: Vec<&str> = chosen
+        .iter()
+        .map(|preset| preset.inherits.as_deref().unwrap_or_default())
+        .collect();
+    let changed: Vec<String> = chosen
+        .iter()
+        .map(|preset| preset.overrides.join(";"))
+        .collect();
     // the purge between every two slots, for each nozzle
     let flush: Vec<&str> = (0..nozzles * count * count)
         .map(|at| {
@@ -460,7 +557,7 @@ fn project_settings(target: &Target, slots: &[[u8; 3]], towers: &[[f64; 2]]) -> 
     for (key, value) in [
         ("name", Value::from("project_settings")),
         ("from", Value::from("project")),
-        ("version", Value::from(SLICER_VERSION)),
+        ("version", Value::from(version(target.slicer))),
         ("printer_settings_id", Value::from(printer.as_str())),
         (
             "print_settings_id",
@@ -468,7 +565,11 @@ fn project_settings(target: &Target, slots: &[[u8; 3]], towers: &[[f64; 2]]) -> 
         ),
         (
             "print_compatible_printers",
-            Value::from(vec![printer.as_str()]),
+            // OrcaSlicer checks a user's own printer by the preset it is
+            // built on
+            Value::from_iter(
+                std::iter::once(printer.as_str()).chain(target.printer.inherits.as_deref()),
+            ),
         ),
         ("filament_settings_id", each(&target.filament.name, count)),
         ("filament_ids", each(filament_id, count)),
@@ -487,8 +588,8 @@ fn project_settings(target: &Target, slots: &[[u8; 3]], towers: &[[f64; 2]]) -> 
         ("flush_volumes_matrix", Value::from(flush)),
         ("flush_volumes_vector", each("140", 2 * count)),
         ("flush_multiplier", each("1", nozzles)),
-        ("inherits_group", each("", presets)),
-        ("different_settings_to_system", each("", presets)),
+        ("inherits_group", Value::from(parents)),
+        ("different_settings_to_system", Value::from(changed)),
         ("curr_bed_type", Value::from(target.bed_type.as_str())),
         ("wipe_tower_x", tower(0)),
         ("wipe_tower_y", tower(1)),

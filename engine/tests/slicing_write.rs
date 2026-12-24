@@ -3,6 +3,7 @@
 
 use engine::parsing::slicer::{Plate, parse_slicer_project};
 use engine::parsing::{Part, TriangleColor};
+use engine::printers::Slicer;
 use engine::slicing::presets::{Preset, Target};
 use engine::slicing::write::{WriteError, slot_colors, write_project};
 use serde_json::{Value, json};
@@ -17,11 +18,14 @@ fn preset(name: &str, settings: Value) -> Preset {
         name: name.into(),
         settings: settings.as_object().unwrap().clone(),
         filament_id: None,
+        inherits: None,
+        overrides: Vec::new(),
     }
 }
 
 fn target() -> Target {
     Target {
+        slicer: Slicer::BambuStudio,
         printer: preset(
             "Printer 0.4 nozzle",
             json!({"printable_area": ["0x0", "200x0", "200x100", "0x100"],

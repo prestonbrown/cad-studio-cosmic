@@ -22,6 +22,7 @@ regex.workspace = true
 glam.workspace = true
 quick-xml.workspace = true
 zip.workspace = true
+crc32fast.workspace = true
 # spawned children get default signal dispositions (processes::spawn_streaming)
 libc.workspace = true
 
