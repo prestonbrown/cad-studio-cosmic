@@ -82,7 +82,8 @@ pub fn disabled<'a, M: 'a>(value: String) -> Element<'a, M> {
         .into()
 }
 
-/// The value and the chevron box.
+/// The value and the chevron box, at the trailing edge; a value too long for
+/// the room loses its middle.
 fn face<'a, M: 'a>(value: String, tone: Tone) -> Row<'a, M, cosmic::Theme> {
     Row::new()
         .spacing(GAP)
@@ -90,7 +91,12 @@ fn face<'a, M: 'a>(value: String, tone: Tone) -> Row<'a, M, cosmic::Theme> {
         .push(
             text(value)
                 .size(typography::BODY)
+                .width(Length::Fill)
+                .align_x(Alignment::End)
                 .wrapping(Wrapping::None)
+                .ellipsize(cosmic::iced::core::text::Ellipsize::Middle(
+                    cosmic::iced::core::text::EllipsizeHeightLimit::Lines(1),
+                ))
                 .class(tone.text(Backdrop::Plain)),
         )
         .push(chevron_box())

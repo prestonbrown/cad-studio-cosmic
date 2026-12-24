@@ -427,6 +427,6 @@ memoria-grafica-insufficiente = Memoria grafica insufficiente per mostrare tutto
 # Port addition (no upstream key).
 plate-number = Piatto {$number}
 # Port addition (no upstream key).
-slicer-setting = Slicer
+slicer-setting = Slicer:
 # Port addition (no upstream key).
 slicer-system-default = Predefinito di sistema

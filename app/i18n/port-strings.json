@@ -81,10 +81,10 @@
   },
   "slicer-setting": {
     "localizations": {
-      "en": "Slicer",
-      "it": "Slicer",
-      "de": "Slicer",
-      "fr": "Slicer"
+      "en": "Slicer:",
+      "it": "Slicer:",
+      "de": "Slicer:",
+      "fr": "Slicer :"
     }
   },
   "slicer-system-default": {

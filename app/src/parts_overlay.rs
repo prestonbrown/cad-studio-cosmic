@@ -183,8 +183,11 @@ fn plate_picker(
             Message::ChoosePlate(choices[index].clone())
         })
     };
+    // the picker is as wide as its widest row; it hugs the card's trailing
+    // edge as a form row's does
     container(control)
         .width(Length::Fill)
+        .align_x(Alignment::End)
         .height(Length::Fixed(ROW_HEIGHT))
         .into()
 }

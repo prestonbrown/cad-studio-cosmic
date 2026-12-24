@@ -427,6 +427,6 @@ memoria-grafica-insufficiente = Not enough graphics memory to show everything. C
 # Port addition (no upstream key).
 plate-number = Plate {$number}
 # Port addition (no upstream key).
-slicer-setting = Slicer
+slicer-setting = Slicer:
 # Port addition (no upstream key).
 slicer-system-default = System default
