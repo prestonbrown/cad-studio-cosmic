@@ -8,9 +8,6 @@
 - Open in Slicer asks which printer to use when the project has none, and keeps the answer.
 - The default printer in Settings is chosen from the printers set up in OrcaSlicer and Bambu Studio, or entered by hand.
 - The Python helper ends when the app does, even after a crash.
-
-## 1.3.0 (not released)
-
 - CAD Studio runs once, with a window for each project. Start it again for the welcome window and open the next project there. Two projects use about a third less memory than before.
 - A project that is already open comes to the front when you choose it again.
 - Quit asks first while the agent or a build is working.

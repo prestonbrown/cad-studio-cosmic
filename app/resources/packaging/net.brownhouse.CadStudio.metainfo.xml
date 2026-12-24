@@ -61,12 +61,6 @@
           <li>Open in Slicer opens one slicer project for each printer the plates use, with the filaments chosen.</li>
           <li>Open in Slicer asks which printer to use when the project has none.</li>
           <li>The default printer is chosen from the ones set up in OrcaSlicer and Bambu Studio.</li>
-        </ul>
-      </description>
-    </release>
-    <release version="1.3.0" date="2026-12-24">
-      <description>
-        <ul>
           <li>CAD Studio runs once, with a window for each project, and uses less memory with several open.</li>
           <li>A project that is already open comes to the front when you choose it again.</li>
           <li>Quit asks first while the agent or a build is working.</li>
