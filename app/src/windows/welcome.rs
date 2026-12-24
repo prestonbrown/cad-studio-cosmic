@@ -39,9 +39,13 @@ const RECENTS_FILL: f32 = 1.4;
 const ACTION_FILL: f32 = 0.7;
 
 /// The new-project sheet (NewProjectSheet.swift).
+use crate::printer_choice::Outcome;
+use crate::settings_store::SettingsStore;
+
 pub mod new_project {
     use super::*;
-    use crate::printer_choice::{self, PrinterChoice};
+    use crate::printer_choice::{self, Outcome, PrinterChoice};
+    use crate::settings_store::SettingsStore;
 
     /// The name field's widget id: the app focuses it as the sheet comes
     /// up, as a SwiftUI sheet focuses its first field.
@@ -93,7 +97,7 @@ pub mod new_project {
     }
 
     /// Fold one message into the sheet state.
-    pub fn update(sheet: &mut NewProject, message: &Message) {
+    pub fn update(sheet: &mut NewProject, message: &Message, settings: &SettingsStore) -> Outcome {
         match message {
             Message::Name(name) => sheet.name = name.clone(),
             Message::Cancel => {}
@@ -105,15 +109,16 @@ pub mod new_project {
                     sheet.awaiting_parent = true;
                 }
             }
-            // the app owns this one: it reads the settings and lists the
-            // printers
-            Message::Printer(_) => {}
+            Message::Printer(message) => {
+                return sheet.printer.update(message.clone(), || settings.load());
+            }
             Message::Created(Ok(_)) => {}
             Message::Created(Err(why)) => {
                 sheet.awaiting_parent = false;
                 sheet.error = Some(why.clone());
             }
         }
+        Outcome::Nothing
     }
 
     /// The sheet body (NewProjectSheet.swift:20-54): the headline, the
@@ -250,10 +255,14 @@ impl Welcome {
 
     /// Fold one new-project sheet message into the presented sheet (the
     /// app layer routes every other welcome message itself).
-    pub fn update_sheet(&mut self, message: &new_project::Message) {
-        if let Some(sheet) = self.creating.as_mut() {
-            new_project::update(sheet, message);
-        }
+    pub fn update_sheet(
+        &mut self,
+        message: &new_project::Message,
+        settings: &SettingsStore,
+    ) -> Outcome {
+        self.creating.as_mut().map_or(Outcome::Nothing, |sheet| {
+            new_project::update(sheet, message, settings)
+        })
     }
 
     /// The window body (WelcomeWindow.swift:13-88): actions pane, divider,
@@ -572,12 +581,17 @@ mod tests {
     fn create_failure_lands_in_the_alert() {
         let mut sheet = new_project::NewProject::default();
         sheet.name = "bracket".into();
-        new_project::update(&mut sheet, &new_project::Message::Advance);
+        new_project::update(
+            &mut sheet,
+            &new_project::Message::Advance,
+            &SettingsStore::in_temp_dir(),
+        );
         assert!(sheet.awaiting_parent);
 
         new_project::update(
             &mut sheet,
             &new_project::Message::Created(Err("already exists".into())),
+            &SettingsStore::in_temp_dir(),
         );
         assert_eq!(sheet.error.as_deref(), Some("already exists"));
         assert!(!sheet.awaiting_parent);
@@ -643,15 +657,15 @@ mod tests {
     fn an_invalid_name_does_not_advance_the_new_project_sheet() {
         use new_project::{Message, NewProject, update};
         let mut sheet = NewProject::default();
-        update(&mut sheet, &Message::Advance);
+        update(&mut sheet, &Message::Advance, &SettingsStore::in_temp_dir());
         assert!(!sheet.awaiting_parent, "an empty name advances nothing");
 
         sheet.name = ".hidden".into();
-        update(&mut sheet, &Message::Advance);
+        update(&mut sheet, &Message::Advance, &SettingsStore::in_temp_dir());
         assert!(!sheet.awaiting_parent, "an invalid name advances nothing");
 
         sheet.name = "Staffa".into();
-        update(&mut sheet, &Message::Advance);
+        update(&mut sheet, &Message::Advance, &SettingsStore::in_temp_dir());
         assert!(sheet.awaiting_parent, "a valid name advances");
     }
 }

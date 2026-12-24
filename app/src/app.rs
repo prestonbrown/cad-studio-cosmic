@@ -456,8 +456,10 @@ impl Application for CadStudio {
                     self.open_project(root)
                 }
                 Err(why) => {
-                    self.welcome
-                        .update_sheet(&welcome::new_project::Message::Created(Err(why)));
+                    self.welcome.update_sheet(
+                        &welcome::new_project::Message::Created(Err(why)),
+                        &self.settings,
+                    );
                     Task::none()
                 }
             },
@@ -754,12 +756,8 @@ impl CadStudio {
     ) -> Task<Action<Message>> {
         let choosing = (self.welcome.creating.as_ref()).is_some_and(|s| s.printer.is_open());
         match msg {
-            welcome::new_project::Message::Printer(msg) => {
-                let settings = self.settings.clone();
-                let Some(sheet) = self.welcome.creating.as_mut() else {
-                    return Task::none();
-                };
-                let Outcome::List(number) = sheet.printer.update(msg, || settings.load()) else {
+            welcome::new_project::Message::Printer(_) => {
+                let Outcome::List(number) = self.welcome.update_sheet(&msg, &self.settings) else {
                     return Task::none();
                 };
                 Task::future(async move {
@@ -799,7 +797,7 @@ impl CadStudio {
                 {
                     return Task::none();
                 }
-                self.welcome.update_sheet(&msg);
+                self.welcome.update_sheet(&msg, &self.settings);
                 let Some(sheet) = self
                     .welcome
                     .creating
@@ -816,7 +814,7 @@ impl CadStudio {
                 .map(Action::App)
             }
             welcome::new_project::Message::Created(_) | welcome::new_project::Message::Name(_) => {
-                self.welcome.update_sheet(&msg);
+                self.welcome.update_sheet(&msg, &self.settings);
                 Task::none()
             }
         }
@@ -2626,6 +2624,44 @@ mod shell_behavior {
             "titled for the name: {}",
             pick.title
         );
+    }
+
+    /// A new project starts with the printer chosen last, Escape leaves the
+    /// printer card before the sheet, and creating gives the project the
+    /// sheet's printer.
+    #[tokio::test]
+    async fn a_new_project_is_made_for_the_printer_in_its_sheet() {
+        let mut f = fixture();
+        let printer = engine::printers::Printer {
+            source: engine::printers::PrinterSource::Manual,
+            name: "Mine".into(),
+            bed: [200.0, 200.0],
+            height: None,
+            nozzles: vec![0.4],
+            filaments: Vec::new(),
+        };
+        let settings = f.app.settings.clone();
+        settings
+            .update(|s| s.remember_printer(&printer, 3))
+            .unwrap();
+        new_project_sheet(&mut f.app, "Staffa");
+        let _ = f.app.update(Message::Welcome(welcome::Message::NewSheet(
+            welcome::new_project::Message::Printer(printer_choice::Message::Open),
+        )));
+        key(&mut f.app, f.welcome, Named::Enter);
+        assert!(
+            !awaiting_parent(&f.app),
+            "Return made a project from the card"
+        );
+        key(&mut f.app, f.welcome, Named::Escape);
+        let sheet = f.app.welcome.creating.as_ref().expect("the sheet stays");
+        assert!(!sheet.printer.is_open());
+
+        let root = engine::project::store::create_project(&f.dir, "Staffa").unwrap();
+        let _ = f.app.update(Message::ProjectCreated(Ok(root.clone())));
+        let metadata = engine::project::store::load_metadata(&root).unwrap();
+        assert_eq!(metadata.printer, Some(printer));
+        assert_eq!(metadata.filament_slots, Some(3));
     }
 
     /// 2.15: Return (the field's on_submit and the window-level key) on
