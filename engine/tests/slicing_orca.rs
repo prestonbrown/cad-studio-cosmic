@@ -394,6 +394,7 @@ fn stock_printers_slice_every_plate_in_every_color() {
         "Snapmaker Artisan (0.4 nozzle)",
         // a prime tower 180 mm wide
         "Creality K1 Max_CFS-C 0.4 nozzle",
+        "Creality K1C_CFS-C 0.4 nozzle",
     ] {
         if only.as_ref().is_some_and(|only| !name.contains(only)) {
             continue;
