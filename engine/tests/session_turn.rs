@@ -788,8 +788,10 @@ fn printer(name: &str, side: f64) -> Printer {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_agent_is_told_the_projects_printer_and_of_a_change_once() {
     let root = mk_project();
-    let mut settings = Settings::default();
-    settings.printer_model = Some("Old App Printer".into());
+    let mut settings = Settings {
+        printer_model: Some("Old App Printer".into()),
+        ..Settings::default()
+    };
     let news = "the project's printer changed";
 
     // without one, the app-wide setting reads as it did
