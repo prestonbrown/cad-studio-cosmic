@@ -48,6 +48,7 @@ macro_rules! enum_with_all {
 pub mod agent;
 pub mod host;
 pub mod parsing;
+pub mod printers;
 pub mod processes;
 pub mod project;
 pub mod python;
