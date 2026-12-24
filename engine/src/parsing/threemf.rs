@@ -6,8 +6,12 @@
 //! row-vector application, translation at tokens 9/10/11) composed
 //! child-first-then-parent; the model `unit` scales the resolved geometry to
 //! millimeters.
+//!
+//! A component may name an object in another model file of the archive (the
+//! production extension's `p:path`, which is how Bambu Studio and OrcaSlicer
+//! save every mesh); object ids and color tables are scoped to their file.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read as _;
 
 use quick_xml::Reader;
@@ -30,24 +34,85 @@ pub enum ThreemfError {
     MissingModel,
     #[error("3MF model XML: {0}")]
     Xml(String),
+    #[error("3MF slicer settings: {0}")]
+    Settings(String),
     #[error("3MF component nesting deeper than {MAX_DEPTH} levels")]
     TooDeep,
 }
 
+/// The archive's root model file.
+const ROOT_MODEL: &str = "3D/3dmodel.model";
+
+pub(super) type Archive<'a> = zip::ZipArchive<std::io::Cursor<&'a [u8]>>;
+
 pub fn parse_3mf(bytes: &[u8]) -> Result<Vec<Part>, ThreemfError> {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
-    let mut xml = String::new();
-    match zip.by_name("3D/3dmodel.model") {
-        Ok(mut entry) => {
-            entry
-                .read_to_string(&mut xml)
-                .map_err(|e| ThreemfError::Xml(e.to_string()))?;
+    let items = parse_items(&mut zip, &Overrides::default())?;
+    Ok(items.into_iter().map(|item| item.part).collect())
+}
+
+/// One resolved build item: the part, and which object it is an instance of.
+pub(super) struct Item {
+    pub object: u32,
+    pub part: Part,
+}
+
+/// What a slicer project's settings say about the components of its root
+/// objects, keyed by (object id, component object id).
+#[derive(Default)]
+pub(super) struct Overrides {
+    /// The filament color a component prints in, over the 3MF's own colors.
+    pub colors: HashMap<(u32, u32), [u8; 3]>,
+    /// Components that are not printed: modifiers, supports, negative volumes.
+    pub skipped: HashSet<(u32, u32)>,
+}
+
+/// The build items of an opened archive, every referenced model file read.
+pub(super) fn parse_items(
+    zip: &mut Archive<'_>,
+    overrides: &Overrides,
+) -> Result<Vec<Item>, ThreemfError> {
+    let root = read_entry(zip, ROOT_MODEL)?.ok_or(ThreemfError::MissingModel)?;
+    let mut files = HashMap::from([(ROOT_MODEL.to_string(), collect(&root)?)]);
+    let mut wanted = referenced(&files[ROOT_MODEL]);
+    while let Some(path) = wanted.pop() {
+        if files.contains_key(&path) {
+            continue;
         }
-        Err(zip::result::ZipError::FileNotFound) => return Err(ThreemfError::MissingModel),
-        Err(e) => return Err(e.into()),
+        // a dangling path is skipped like a dangling object id
+        let Some(xml) = read_entry(zip, &path)? else {
+            continue;
+        };
+        let file = collect(&xml)?;
+        wanted.extend(referenced(&file));
+        files.insert(path, file);
     }
-    let c = collect(&xml)?;
-    resolve(&c)
+    resolve(&files, overrides)
+}
+
+/// The model files `file`'s components name.
+fn referenced(file: &Collected) -> Vec<String> {
+    file.objects
+        .iter()
+        .flat_map(|o| &o.components)
+        .filter_map(|c| c.path.clone())
+        .collect()
+}
+
+/// One archive entry as text; `None` when there is no such entry.
+pub(super) fn read_entry(
+    zip: &mut Archive<'_>,
+    name: &str,
+) -> Result<Option<String>, ThreemfError> {
+    let mut text = String::new();
+    match zip.by_name(name) {
+        Ok(mut entry) => entry
+            .read_to_string(&mut text)
+            .map_err(|e| ThreemfError::Xml(e.to_string()))?,
+        Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    Ok(Some(text))
 }
 
 /// A triangle's vertex indices and raw color reference, kept until the color
@@ -69,9 +134,15 @@ struct RawObject {
     pid: Option<u32>,
     pindex: Option<usize>,
     mesh: Option<RawMesh>,
-    /// (target object id, transform) — accepted with or without a
-    /// `<components>` wrapper.
-    components: Vec<(u32, [f32; 12])>,
+    /// Accepted with or without a `<components>` wrapper.
+    components: Vec<Component>,
+}
+
+struct Component {
+    /// The model file holding the object; `None` is the file at hand.
+    path: Option<String>,
+    object: u32,
+    transform: [f32; 12],
 }
 
 struct Collected {
@@ -156,12 +227,14 @@ fn collect(xml: &str) -> Result<Collected, ThreemfError> {
                     }
                     b"component" => {
                         if let Some(o) = cur.as_mut() {
-                            o.components.push((
-                                attr(&e, b"objectid")
+                            o.components.push(Component {
+                                path: attr(&e, b"path")
+                                    .map(|p| p.trim_start_matches('/').to_string()),
+                                object: attr(&e, b"objectid")
                                     .and_then(|v| v.parse().ok())
                                     .unwrap_or(0),
-                                parse_xf(attr(&e, b"transform")),
-                            ));
+                                transform: parse_xf(attr(&e, b"transform")),
+                            });
                         }
                     }
                     b"item" => {
@@ -226,11 +299,16 @@ fn collect(xml: &str) -> Result<Collected, ThreemfError> {
     Ok(c)
 }
 
-fn attr(e: &quick_xml::events::BytesStart<'_>, key: &[u8]) -> Option<String> {
+pub(super) fn attr(e: &quick_xml::events::BytesStart<'_>, key: &[u8]) -> Option<String> {
     e.attributes()
         .flatten()
         .find(|a| a.key.local_name().as_ref() == key)
-        .map(|a| String::from_utf8_lossy(&a.value).into_owned())
+        .map(
+            |a| match a.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
+                Ok(value) => value.into_owned(),
+                Err(_) => String::from_utf8_lossy(&a.value).into_owned(),
+            },
+        )
 }
 
 /// Model units to millimeters. Millimeter (and anything unrecognized) is 1:
@@ -248,7 +326,7 @@ fn unit_scale(unit: &str) -> f32 {
 
 /// `#RRGGBB` or `#RRGGBBAA`; alpha is dropped — the renderer has no
 /// per-triangle alpha. Anything else yields no color.
-fn hex_color(s: &str) -> Option<[u8; 3]> {
+pub(super) fn hex_color(s: &str) -> Option<[u8; 3]> {
     let h = s.strip_prefix('#')?;
     let v = u32::from_str_radix(h, 16).ok()?;
     match h.len() {
@@ -312,8 +390,21 @@ struct Flat {
     has_mesh: bool,
 }
 
-fn resolve(c: &Collected) -> Result<Vec<Part>, ThreemfError> {
-    let objects: HashMap<u32, &RawObject> = c.objects.iter().map(|o| (o.id, o)).collect();
+fn resolve(
+    files: &HashMap<String, Collected>,
+    overrides: &Overrides,
+) -> Result<Vec<Item>, ThreemfError> {
+    let c = &files[ROOT_MODEL];
+    let walk = Walk {
+        files: files
+            .iter()
+            .map(|(path, file)| {
+                let objects = file.objects.iter().map(|o| (o.id, o)).collect();
+                (path.as_str(), (file, objects))
+            })
+            .collect(),
+        overrides,
+    };
 
     // No build items: one part per object id, sorted as strings ("10" < "2").
     let roots: Vec<(u32, [f32; 12])> = if c.build.is_empty() {
@@ -324,7 +415,7 @@ fn resolve(c: &Collected) -> Result<Vec<Part>, ThreemfError> {
         c.build.to_vec()
     };
 
-    let mut parts = Vec::new();
+    let mut items = Vec::new();
     for (oid, xf) in roots {
         let mut flat = Flat {
             positions: Vec::new(),
@@ -332,90 +423,105 @@ fn resolve(c: &Collected) -> Result<Vec<Part>, ThreemfError> {
             mesh_name: None,
             has_mesh: false,
         };
-        flatten(&objects, &c.tables, c.unit_scale, oid, xf, 0, &mut flat)?;
+        walk.flatten(ROOT_MODEL, oid, xf, 0, None, &mut flat)?;
         if !flat.has_mesh {
             continue; // dangling reference or component-only object: nothing to show
         }
-        let own = objects
-            .get(&oid)
-            .map(|o| o.name.clone())
-            .unwrap_or_default();
-        parts.push(Part {
-            name: if !own.is_empty() {
-                own
-            } else {
-                flat.mesh_name.unwrap_or_default()
+        for p in &mut flat.positions {
+            *p = p.map(|v| v * c.unit_scale);
+        }
+        let own = c.objects.iter().rfind(|o| o.id == oid);
+        items.push(Item {
+            object: oid,
+            part: Part {
+                name: match own {
+                    Some(o) if !o.name.is_empty() => o.name.clone(),
+                    _ => flat.mesh_name.unwrap_or_default(),
+                },
+                positions: flat.positions,
+                triangle_colors: flat.colors,
             },
-            positions: flat.positions,
-            triangle_colors: flat.colors,
         });
     }
     // Objects with no name anywhere in their chain get a positional one.
-    for (i, p) in parts.iter_mut().enumerate() {
-        if p.name.is_empty() {
-            p.name = format!("part {}", i + 1);
+    for (i, item) in items.iter_mut().enumerate() {
+        if item.part.name.is_empty() {
+            item.part.name = format!("part {}", i + 1);
         }
     }
-    Ok(parts)
+    Ok(items)
 }
 
-/// Depth-first walk of one object: mesh triangles append per-corner,
-/// transformed, unit-scaled geometry; components recurse with the child
-/// transform composed onto the accumulated one.
-fn flatten(
-    objects: &HashMap<u32, &RawObject>,
-    tables: &HashMap<u32, Vec<Option<[u8; 3]>>>,
-    unit_scale: f32,
-    oid: u32,
-    m: [f32; 12],
-    depth: usize,
-    flat: &mut Flat,
-) -> Result<(), ThreemfError> {
-    if depth > MAX_DEPTH {
-        return Err(ThreemfError::TooDeep);
-    }
-    let Some(o) = objects.get(&oid).copied() else {
-        return Ok(()); // dangling objectid reference: skip the subtree
-    };
-    if let Some(mesh) = &o.mesh {
-        flat.has_mesh = true;
-        if flat.mesh_name.is_none() && !o.name.is_empty() {
-            flat.mesh_name = Some(o.name.clone());
+/// One archive's model files, each with its objects by id.
+struct Walk<'a> {
+    files: HashMap<&'a str, (&'a Collected, HashMap<u32, &'a RawObject>)>,
+    overrides: &'a Overrides,
+}
+
+impl Walk<'_> {
+    /// Depth-first walk of one object: mesh triangles append per-corner,
+    /// transformed geometry in model units; components recurse with the
+    /// child transform composed onto the accumulated one. `paint` is the
+    /// filament color an enclosing component already settled.
+    fn flatten(
+        &self,
+        path: &str,
+        oid: u32,
+        m: [f32; 12],
+        depth: usize,
+        paint: Option<[u8; 3]>,
+        flat: &mut Flat,
+    ) -> Result<(), ThreemfError> {
+        if depth > MAX_DEPTH {
+            return Err(ThreemfError::TooDeep);
         }
-        for t in &mesh.triangles {
-            let corners = match (
-                mesh.vertices.get(t.v[0]),
-                mesh.vertices.get(t.v[1]),
-                mesh.vertices.get(t.v[2]),
-            ) {
-                (Some(a), Some(b), Some(d)) => [*a, *b, *d],
-                _ => continue, // dangling vertex index: drop the triangle
-            };
-            // Triangle pid/p1, else the object's pid/pindex, else uncolored.
-            let pid = t.pid.or(o.pid);
-            let idx = t.p1.or(o.pindex);
-            flat.colors
-                .push(match (pid.and_then(|p| tables.get(&p)), idx) {
-                    (Some(table), Some(i)) => table.get(i).copied().flatten(),
-                    _ => None,
-                });
-            for v in corners {
-                let q = apply(v, &m);
-                flat.positions
-                    .push([q[0] * unit_scale, q[1] * unit_scale, q[2] * unit_scale]);
+        let Some((file, objects)) = self.files.get(path) else {
+            return Ok(()); // dangling path: skip the subtree
+        };
+        let Some(o) = objects.get(&oid).copied() else {
+            return Ok(()); // dangling objectid reference: skip the subtree
+        };
+        if let Some(mesh) = &o.mesh {
+            flat.has_mesh = true;
+            if flat.mesh_name.is_none() && !o.name.is_empty() {
+                flat.mesh_name = Some(o.name.clone());
+            }
+            for t in &mesh.triangles {
+                let corners = match (
+                    mesh.vertices.get(t.v[0]),
+                    mesh.vertices.get(t.v[1]),
+                    mesh.vertices.get(t.v[2]),
+                ) {
+                    (Some(a), Some(b), Some(d)) => [*a, *b, *d],
+                    _ => continue, // dangling vertex index: drop the triangle
+                };
+                // Triangle pid/p1, else the object's pid/pindex, else uncolored.
+                let pid = t.pid.or(o.pid);
+                let idx = t.p1.or(o.pindex);
+                flat.colors.push(paint.or_else(|| {
+                    let table = file.tables.get(&pid?)?;
+                    table.get(idx?).copied().flatten()
+                }));
+                flat.positions.extend(corners.map(|v| apply(v, &m)));
             }
         }
+        for c in &o.components {
+            let key = (oid, c.object);
+            if depth == 0 && self.overrides.skipped.contains(&key) {
+                continue;
+            }
+            let color = (depth == 0)
+                .then(|| self.overrides.colors.get(&key).copied())
+                .flatten();
+            self.flatten(
+                c.path.as_deref().unwrap_or(path),
+                c.object,
+                compose(&c.transform, &m),
+                depth + 1,
+                paint.or(color),
+                flat,
+            )?;
+        }
+        Ok(())
     }
-    for (target, cxf) in &o.components {
-        flatten(
-            objects,
-            tables,
-            unit_scale,
-            *target,
-            compose(cxf, &m),
-            depth + 1,
-            flat,
-        )?;
-    }
-    Ok(())
 }
