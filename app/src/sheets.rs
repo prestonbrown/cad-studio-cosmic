@@ -485,15 +485,24 @@ fn scrolling_card<'a, M: Clone + 'a>(
     )
 }
 
-/// `card` presented as a sheet over `body`: the body washed under
+/// `card`, when there is one, presented as a sheet over `body`, which keeps
+/// its place in the window either way, and with it its scroll positions and
+/// other widget state. The body is washed under
 /// [`sheet_scrim`], the card centered on it. Presses and wheel
 /// scrolls that miss the card land on the shade (`swallow`), never on the
-/// body below, which gets no keys either ([`crate::ui::covered`]).
+/// body below, which gets no keys either ([`crate::ui::keys::covered`]).
 pub fn present<'a, M: Clone + 'a>(
     body: Element<'a, M>,
-    card: Element<'a, M>,
+    card: Option<Element<'a, M>>,
     swallow: M,
 ) -> Element<'a, M> {
+    let layers = cosmic::iced::widget::Stack::new()
+        .push(crate::ui::keys::covered(body, card.is_some()))
+        .width(Length::Fill)
+        .height(Length::Fill);
+    let Some(card) = card else {
+        return layers.into();
+    };
     let shade = cosmic::widget::mouse_area(
         container(card)
             .width(Length::Fill)
@@ -512,12 +521,7 @@ pub fn present<'a, M: Clone + 'a>(
     )
     .on_press(swallow.clone())
     .on_scroll(move |_| swallow.clone());
-    cosmic::iced::widget::Stack::new()
-        .push(crate::ui::covered::covered(body))
-        .push(shade)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    layers.push(shade).into()
 }
 
 // ─── python setup sheet ─────────────────────────────────────────────────────
@@ -810,7 +814,57 @@ fn callout<'a>(label: impl Into<String>) -> Text<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::drawn::Drawn;
+    use cosmic::iced::advanced::widget::Operation;
+    use cosmic::iced::advanced::widget::operation::{Scrollable, scrollable as scrolling};
+    use cosmic::iced::{Rectangle, Size, Vector};
     use std::os::unix::fs::PermissionsExt;
+
+    /// How far the first scrollable is scrolled down.
+    struct ScrolledBy(f32);
+
+    impl Operation for ScrolledBy {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+
+        fn scrollable(
+            &mut self,
+            _id: Option<&cosmic::widget::Id>,
+            _bounds: Rectangle,
+            _content_bounds: Rectangle,
+            translation: Vector,
+            _state: &mut dyn Scrollable,
+        ) {
+            self.0 = translation.y;
+        }
+    }
+
+    #[test]
+    fn what_a_sheet_covers_stays_scrolled_where_it_was() {
+        let id = cosmic::widget::Id::new("list");
+        let view = |sheet: bool| {
+            let list = scrollable(Space::new().width(10.0).height(900.0))
+                .id(id.clone())
+                .height(Length::Fill);
+            let card = sheet.then(|| Element::from(Space::new().width(20.0).height(20.0)));
+            present(Element::from(list), card, ())
+        };
+        let mut drawn = Drawn::new(Size::new(100.0, 100.0));
+        let offset = scrolling::AbsoluteOffset {
+            x: None,
+            y: Some(300.0),
+        };
+        drawn.operate(
+            view(false),
+            &mut scrolling::scroll_to::<()>(id.clone(), offset),
+        );
+        for sheet in [false, true, false] {
+            let mut scrolled = ScrolledBy(0.0);
+            drawn.operate(view(sheet), &mut scrolled);
+            assert_eq!(scrolled.0, 300.0, "with a sheet up: {sheet}");
+        }
+    }
 
     /// `scrim` source-over `under`, one channel.
     fn over(

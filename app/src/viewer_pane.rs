@@ -154,11 +154,10 @@ use crate::motion_controls::view_motion_controls;
 use crate::parameters::ParametersPanel;
 use crate::parameters_view::{self, OverlayContext};
 use crate::parts_overlay;
-use crate::plate_choice::{self, PlateChoice, PlateMenu, Plates, Step};
+use crate::plate_choice::{self, PlateChoice, Plates, Step};
 use crate::printer_choice::{self, Outcome, PrinterChoice};
 use crate::settings_store::SettingsStore;
 use crate::slicer_printers::{self, Found};
-use crate::ui::picker;
 use crate::ui::{
     self, Backdrop, Symbol, Tone,
     icon::icon,
@@ -249,8 +248,6 @@ pub enum Message {
     Printer(printer_choice::Message),
     /// The notice with this number has been up long enough.
     NoticeExpired(u64),
-    /// A plate menu opened or closed.
-    PlateMenu(bool),
     /// A measure pick settled (the viewer-pick thread → relay): the
     /// MODEL-space hit, or `None` when the ray missed everything.
     Picked(Option<[f32; 3]>),
@@ -456,7 +453,6 @@ pub struct ViewerPane {
     plate_too_tall: Vec<TooTall>,
     /// The colors the plate in view prints.
     plate_colors: usize,
-    plate_menu: picker::Menu,
     /// What keeps the plate in view from printing as drawn.
     plate_problems: Vec<Problem>,
     /// The staged plate scene while it is (or was last) the drawn one —
@@ -601,7 +597,6 @@ impl ViewerPane {
             },
             plate_too_tall: Vec::new(),
             plate_colors: 0,
-            plate_menu: picker::Menu::default(),
             plate_problems: Vec::new(),
             plate_scene_cache: None,
             settings,
@@ -666,23 +661,6 @@ impl ViewerPane {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
-        let task = self.fold(message);
-        self.forget_dropped_menu();
-        task
-    }
-
-    /// A plate menu that is no longer drawn closed with its picker.
-    fn forget_dropped_menu(&mut self) {
-        let menu = self.plates.menu();
-        let drawn = self.shows_parts_panel()
-            && !self.tools.collapsed
-            && self.tools.layout == PartsLayout::Plate
-            && !(self.comparing || self.tools.animating)
-            && !(menu.plates.is_empty() && menu.files.is_empty());
-        self.plate_menu.keep(drawn);
-    }
-
-    fn fold(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Pressed => {
                 self.last_press_primary = true;
@@ -742,7 +720,6 @@ impl ViewerPane {
             }
             Message::Picked(hit) => self.picked(hit),
             Message::ChoosePlate(choice) => {
-                self.plate_menu.toggled(false);
                 self.plates.pick(choice);
                 self.show_plate();
             }
@@ -827,7 +804,6 @@ impl ViewerPane {
             Message::Tick(now) => self.tick(now),
             Message::MemoryShortage(short) => self.memory_short = short,
             Message::Printer(message) => return self.update_printer(message),
-            Message::PlateMenu(open) => self.plate_menu.toggled(open),
             Message::NoticeExpired(number) => {
                 if number == self.notices {
                     self.notice = None;
@@ -843,10 +819,10 @@ impl ViewerPane {
         Task::none()
     }
 
-    /// Close whatever is open over the model; `false` when nothing is.
+    /// Step back out of the open printer card; `false` when it is closed.
     pub fn take_escape(&mut self) -> bool {
-        if !self.printer.takes_escape() {
-            return self.plate_menu.close();
+        if !self.printer.is_open() {
+            return false;
         }
         let settings = self.settings.clone();
         self.printer
@@ -1271,10 +1247,7 @@ impl ViewerPane {
                 // the fallback note waits for a plate still being read
                 !self.plate_parts.is_empty() || self.plates.is_loading(),
                 self.comparing || self.tools.animating,
-                PlateMenu {
-                    menu: self.plate_menu,
-                    ..self.plates.menu()
-                },
+                self.plates.menu(),
                 &self.plate_problems,
                 &self.plate_too_tall,
                 self.filament_excess(),
@@ -1787,7 +1760,6 @@ impl ViewerPane {
         if self.comparing != comparing {
             self.comparing = comparing;
             self.apply_arrangement();
-            self.forget_dropped_menu();
         }
     }
 
@@ -3467,49 +3439,6 @@ mod tests {
         assert_eq!(pane.settings.load().last_printer, None);
     }
 
-    /// A pane in the Plate view with a list of two plates to draw.
-    fn pane_with_a_plate_menu(tag: &str) -> (PathBuf, ViewerPane) {
-        let (root, mut pane) = pane(tag, &[], &["golden/model.3mf"]);
-        let project = slicer_project(&[20.0, 30.0], true);
-        std::fs::write(root.join("output/a.3mf"), project).unwrap();
-        reload_plates(&mut pane);
-        let _ = pane.update(Message::SetLayout(PartsLayout::Plate));
-        (root, pane)
-    }
-
-    #[test]
-    fn a_plate_menu_dropped_with_its_picker_leaves_escape_alone() {
-        let (_root, mut pane) = pane_with_a_plate_menu("menu-dropped");
-        let open = |pane: &mut ViewerPane| {
-            let _ = pane.update(Message::PlateMenu(true));
-            assert!(pane.plate_menu.is_open());
-        };
-        open(&mut pane);
-        let _ = pane.update(Message::SetLayout(PartsLayout::Assembled));
-        assert!(!pane.take_escape(), "another layout");
-        let _ = pane.update(Message::SetLayout(PartsLayout::Plate));
-        open(&mut pane);
-        let _ = pane.update(Message::TogglePartsCollapsed);
-        assert!(!pane.take_escape(), "the card folded");
-        let _ = pane.update(Message::TogglePartsCollapsed);
-        open(&mut pane);
-        pane.set_comparing(true);
-        assert!(!pane.take_escape(), "comparing");
-    }
-
-    #[test]
-    fn escape_closes_the_filaments_menu_before_anything_else() {
-        let (_root, mut pane) = pane_with_a_plate_menu("filaments-escape");
-        enter_printer(&mut pane, "300", "300");
-        let _ = pane.update(Message::PlateMenu(true));
-        let _ = pane.update(Message::Printer(printer_choice::Message::SlotsMenu(true)));
-        assert!(pane.take_escape());
-        assert!(!pane.printer.takes_escape());
-        assert!(pane.plate_menu.is_open(), "one Escape, one menu");
-        assert!(pane.take_escape());
-        assert!(!pane.take_escape());
-    }
-
     #[test]
     fn a_slicer_project_in_view_is_not_warned_about() {
         let (root, mut pane) = pane("colors-project", &[], &["golden/model.3mf"]);
@@ -3518,19 +3447,6 @@ mod tests {
         reload_plates(&mut pane);
         pane.plate_colors = 3;
         assert_eq!(pane.filament_excess(), None);
-    }
-
-    #[test]
-    fn escape_closes_an_open_plate_menu_and_is_then_the_windows() {
-        let (_root, mut pane) = pane_with_a_plate_menu("plate-menu");
-        assert!(!pane.take_escape());
-        let _ = pane.update(Message::PlateMenu(true));
-        assert!(pane.take_escape());
-        assert!(!pane.take_escape());
-        // a menu closed by a click leaves Escape alone
-        let _ = pane.update(Message::PlateMenu(true));
-        let _ = pane.update(Message::PlateMenu(false));
-        assert!(!pane.take_escape());
     }
 
     #[test]

@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use crate::ui::picker;
 use engine::parsing::Part;
 use engine::parsing::slicer::{Plate, parse_slicer_project};
 use engine::parsing::threemf::parse_3mf;
@@ -88,8 +87,6 @@ pub enum Step {
 /// when there is nothing to choose with it.
 #[derive(Debug, Default, PartialEq)]
 pub struct PlateMenu {
-    /// The state of the pickers' menu.
-    pub menu: picker::Menu,
     pub plates: Vec<(String, PlateChoice)>,
     pub plate: Option<usize>,
     pub files: Vec<(String, PlateChoice)>,

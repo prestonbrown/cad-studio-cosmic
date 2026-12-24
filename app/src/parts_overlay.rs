@@ -93,11 +93,11 @@ pub fn view_parts_panel<'a>(
         // layout picker rather than vanish
         if tools.layout == PartsLayout::Plate {
             if !plates.plates.is_empty() {
-                let picker = plate_picker(plates.plates, plates.plate, comparing, plates.menu);
+                let picker = plate_picker(plates.plates, plates.plate, comparing);
                 panel = panel.push(picker);
             }
             if !plates.files.is_empty() {
-                let picker = plate_picker(plates.files, plates.file, comparing, plates.menu);
+                let picker = plate_picker(plates.files, plates.file, comparing);
                 panel = panel.push(picker);
             }
         }
@@ -209,21 +209,15 @@ fn plate_picker(
     rows: Vec<(String, PlateChoice)>,
     selected: Option<usize>,
     disabled: bool,
-    menu: picker::Menu,
 ) -> Element<'static, Message> {
     let (labels, choices): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
     let control = if disabled {
         let value = selected.and_then(|index| labels.get(index).cloned());
         picker::disabled(value.unwrap_or_default())
     } else {
-        picker::tracked(
-            labels,
-            selected,
-            move |index| Message::ChoosePlate(choices[index].clone()),
-            menu,
-            Message::PlateMenu,
-            None,
-        )
+        picker::picker(labels, selected, move |index| {
+            Message::ChoosePlate(choices[index].clone())
+        })
     };
     // the picker is as wide as its widest row; it hugs the card's trailing
     // edge as a form row's does
@@ -656,73 +650,6 @@ mod tests {
             lines[0].contains('6') && lines[0].contains('4'),
             "{lines:?}"
         );
-    }
-
-    /// A press on a plate picker opens its menu; after a close from outside
-    /// the same place holds a closed one.
-    #[test]
-    fn a_plate_menu_closed_from_outside_is_drawn_closed() {
-        use cosmic::iced::advanced::renderer::Headless;
-        use cosmic::iced::advanced::widget::Tree;
-        use cosmic::iced::advanced::{Layout, Shell, clipboard, layout, mouse};
-        use cosmic::iced::{Event, Point, Rectangle, Size, Vector};
-
-        let renderer = tokio::runtime::Runtime::new()
-            .unwrap()
-            .block_on(<cosmic::Renderer as Headless>::new(
-                cosmic::font::default(),
-                14.0.into(),
-                Some("tiny-skia"),
-            ))
-            .expect("the software renderer");
-        let rows = || {
-            vec![(
-                "Plate 1".to_string(),
-                PlateChoice {
-                    path: "a.3mf".into(),
-                    plate: 0,
-                },
-            )]
-        };
-        let limits = layout::Limits::new(Size::ZERO, Size::new(200.0, 100.0));
-        let bounds = Rectangle::with_size(Size::new(200.0, 100.0));
-        let mut tree = Tree::empty();
-        // draw the picker after `closes` closes, press it or not, and say
-        // whether its menu is up
-        let mut drawn = |menu: picker::Menu, press: bool| {
-            let mut view = plate_picker(rows(), Some(0), false, menu);
-            view.as_widget_mut().diff(&mut tree);
-            let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
-            let layout = Layout::new(&node);
-            if press {
-                let mut messages = Vec::new();
-                let mut shell = Shell::new(&mut messages);
-                view.as_widget_mut().update(
-                    &mut tree,
-                    &Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-                    layout,
-                    mouse::Cursor::Available(Point::new(190.0, 10.0)),
-                    &renderer,
-                    &mut clipboard::Null,
-                    &mut shell,
-                    &bounds,
-                );
-            }
-            view.as_widget_mut()
-                .overlay(&mut tree, layout, &renderer, &bounds, Vector::ZERO)
-                .is_some()
-        };
-        let mut menu = picker::Menu::default();
-        assert!(drawn(menu, true), "the press opens the menu");
-        menu.toggled(true);
-        assert!(drawn(menu, false), "and it stays open");
-        assert!(menu.close());
-        assert!(!drawn(menu, false));
-        assert!(drawn(menu, true));
-        menu.toggled(true);
-        assert!(menu.close());
-        assert!(!drawn(menu, false));
-        assert!(!menu.close(), "nothing left to close");
     }
 
     #[test]

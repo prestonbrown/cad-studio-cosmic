@@ -396,14 +396,14 @@ fn compare_footer(ctx: &OverlayContext<'_>) -> Element<'static, Message> {
             Some(number) => Some(CompareOption::Version(number)),
             None => Some(CompareOption::NoVersion),
         };
-        pick_list::PickList::new(options, selected, |option| {
+        let list = pick_list::PickList::new(options, selected, |option| {
             Message::Compare(option.number())
         })
         .text_size(POPUP_TEXT)
         // the list reserves one text size for its own (hidden) handle
         .padding([0.0, POPUP_BADGE + POPUP_GAP - POPUP_TEXT, 0.0, 0.0])
-        .handle(pick_list::Handle::None)
-        .into()
+        .handle(pick_list::Handle::None);
+        crate::ui::keys::menu(list)
     } else {
         container(
             text(selected_label(ctx.compare))
@@ -556,6 +556,36 @@ fn rich_text_element(span: Span<'_, String>) -> Element<'_, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::drawn::Drawn;
+    use cosmic::iced::{Point, Size};
+
+    #[test]
+    fn escape_closes_the_compare_menu_and_is_then_the_windows() {
+        let versions = [ProjectVersion {
+            number: 1,
+            created_at: time::OffsetDateTime::UNIX_EPOCH,
+            prompt: String::new(),
+            session_id: None,
+        }];
+        let previous = BTreeMap::new();
+        let ctx = OverlayContext {
+            previous: &previous,
+            busy: false,
+            versions: &versions,
+            compare: None,
+        };
+        let mut drawn = Drawn::new(Size::new(260.0, 60.0));
+        let inside = (0..60u8)
+            .map(|y| Point::new(200.0, f32::from(y)))
+            .find(|at| {
+                drawn.press(compare_footer(&ctx), *at);
+                drawn.floats(compare_footer(&ctx))
+            });
+        assert!(inside.is_some(), "no compare menu drawn");
+        assert!(drawn.escape(compare_footer(&ctx)).captured);
+        assert!(!drawn.floats(compare_footer(&ctx)));
+        assert!(!drawn.escape(compare_footer(&ctx)).captured);
+    }
 
     /// The compare pop-up's bezel stands just off the card: about 23
     /// levels up in dark mode (61 on 38), a few toward the text

@@ -152,7 +152,8 @@ pub struct PrinterChoice {
     /// How many filaments it loads at once.
     pub slots: u8,
     open: bool,
-    slots_menu: picker::Menu,
+    /// Whether the filaments menu is up.
+    slots_menu: bool,
     /// The last printers found; `None` before the first answer.
     list: Option<Vec<Printer>>,
     /// Whether that answer met presets it could not read.
@@ -186,11 +187,6 @@ impl PrinterChoice {
         self.open
     }
 
-    /// Whether the card or the filaments menu is there for Escape to close.
-    pub fn takes_escape(&self) -> bool {
-        self.open || self.slots_menu.is_open()
-    }
-
     /// Take `printer` with the filaments `settings` remember for it.
     fn take(&mut self, printer: Printer, settings: &Settings) -> Outcome {
         self.slots = settings.slots_for(&printer);
@@ -207,7 +203,7 @@ impl PrinterChoice {
             Message::Open => {
                 self.open = true;
                 // the card may stand where the filaments are
-                self.slots_menu.keep(false);
+                self.slots_menu = false;
                 self.filter.clear();
                 self.form = None;
                 self.listing += 1;
@@ -218,7 +214,7 @@ impl PrinterChoice {
                 self.form = None;
             }
             Message::Escape => {
-                if !self.slots_menu.close() && self.form.take().is_none() {
+                if self.form.take().is_none() {
                     self.open = false;
                 }
             }
@@ -259,13 +255,13 @@ impl PrinterChoice {
                 self.open = false;
                 if self.printer.take().is_some() {
                     self.slots = 1;
-                    self.slots_menu.keep(false);
+                    self.slots_menu = false;
                     return Outcome::Changed;
                 }
             }
-            Message::SlotsMenu(open) => self.slots_menu.toggled(open),
+            Message::SlotsMenu(open) => self.slots_menu = open,
             Message::Slots(slots) => {
-                self.slots_menu.toggled(false);
+                self.slots_menu = false;
                 if self.printer.is_some() && slots != self.slots && (1..=MAX_SLOTS).contains(&slots)
                 {
                     self.slots = slots;
@@ -280,7 +276,7 @@ impl PrinterChoice {
     pub fn show(&mut self, printer: Option<Printer>, slots: Option<u8>) {
         let stored = PrinterChoice::new(printer, slots);
         (self.printer, self.slots) = (stored.printer, stored.slots);
-        self.slots_menu.keep(self.printer.is_some());
+        self.slots_menu &= self.printer.is_some();
     }
 
     /// The quiet line of the card: the list still being read, presets that
@@ -349,13 +345,13 @@ impl PrinterChoice {
                     .class(Tone::Secondary.text(BACKDROP)),
             );
             let counts: Vec<String> = (1..=MAX_SLOTS).map(|count| count.to_string()).collect();
-            let slots = picker::tracked(
+            let slots = picker::with_help(
                 counts,
                 Some(usize::from(self.slots) - 1),
                 |index| Message::Slots(index as u8 + 1),
                 self.slots_menu,
                 Message::SlotsMenu,
-                Some(fl!("printer-filaments-help")),
+                fl!("printer-filaments-help"),
             );
             let slots = container(slots).width(Length::Fill).align_x(Alignment::End);
             rows = rows.push(labelled(fl!("printer-filaments"), slots.into()));
@@ -571,10 +567,8 @@ fn form_view(form: &Form) -> Element<'_, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cosmic::iced::advanced::renderer::Headless;
-    use cosmic::iced::advanced::widget::Tree;
-    use cosmic::iced::advanced::{Layout, Shell, clipboard, layout, mouse};
-    use cosmic::iced::{Event, Point, Rectangle, Size, Vector};
+    use crate::ui::drawn;
+    use cosmic::iced::{Event, Point, Size, mouse};
     use engine::printers::Unreadable;
 
     fn preset(name: &str, nozzles: &[f64]) -> Printer {
@@ -685,81 +679,44 @@ mod tests {
         assert_eq!(choice.status(), None);
     }
 
-    /// The rows as drawn, driven by a cursor: the messages its events send
-    /// are folded back into the choice, as a host does.
+    /// The rows as drawn: the messages their events send are folded back into
+    /// the choice, as a host does.
     struct Drawn {
         choice: PrinterChoice,
-        tree: Tree,
-        renderer: cosmic::Renderer,
+        view: drawn::Drawn,
     }
 
     impl Drawn {
         fn new(choice: PrinterChoice) -> Drawn {
-            let renderer = tokio::runtime::Runtime::new()
-                .unwrap()
-                .block_on(<cosmic::Renderer as Headless>::new(
-                    cosmic::font::default(),
-                    14.0.into(),
-                    Some("tiny-skia"),
-                ))
-                .expect("the software renderer");
-            Drawn {
-                choice,
-                tree: Tree::empty(),
-                renderer,
-            }
+            let view = drawn::Drawn::new(Size::new(260.0, 200.0));
+            Drawn { choice, view }
         }
 
-        /// Draw, send `event` with the cursor at `at`, and say whether
-        /// anything floats over the rows afterwards.
-        fn event(&mut self, event: mouse::Event, at: Point) -> bool {
-            let size = Size::new(260.0, 200.0);
-            let bounds = Rectangle::with_size(size);
-            let mut messages = Vec::new();
-            {
-                let mut view = self.choice.rows(false);
-                view.as_widget_mut().diff(&mut self.tree);
-                let limits = layout::Limits::new(Size::ZERO, size);
-                let node = view
-                    .as_widget_mut()
-                    .layout(&mut self.tree, &self.renderer, &limits);
-                view.as_widget_mut().update(
-                    &mut self.tree,
-                    &Event::Mouse(event),
-                    Layout::new(&node),
-                    mouse::Cursor::Available(at),
-                    &self.renderer,
-                    &mut clipboard::Null,
-                    &mut Shell::new(&mut messages),
-                    &bounds,
-                );
-            }
-            for message in messages {
+        /// Fold `outcome` in and say whether anything floats over the rows.
+        fn after(&mut self, outcome: drawn::Outcome<Message>) -> bool {
+            for message in outcome.messages {
                 self.choice.update(message, Settings::default);
             }
-            let mut view = self.choice.rows(false);
-            view.as_widget_mut().diff(&mut self.tree);
-            let limits = layout::Limits::new(Size::ZERO, size);
-            let node = view
-                .as_widget_mut()
-                .layout(&mut self.tree, &self.renderer, &limits);
-            view.as_widget_mut()
-                .overlay(
-                    &mut self.tree,
-                    Layout::new(&node),
-                    &self.renderer,
-                    &bounds,
-                    Vector::ZERO,
-                )
-                .is_some()
+            self.view.floats(self.choice.rows(false))
         }
 
         fn hover(&mut self, at: Point) -> bool {
-            self.event(mouse::Event::CursorMoved { position: at }, at)
+            let moved = Event::Mouse(mouse::Event::CursorMoved { position: at });
+            let outcome = self.view.event(self.choice.rows(false), moved, at);
+            self.after(outcome)
         }
 
         fn press(&mut self, at: Point) -> bool {
-            self.event(mouse::Event::ButtonPressed(mouse::Button::Left), at)
+            let outcome = self.view.press(self.choice.rows(false), at);
+            self.after(outcome)
+        }
+
+        /// Whether the rows took Escape.
+        fn escape(&mut self) -> bool {
+            let outcome = self.view.escape(self.choice.rows(false));
+            let captured = outcome.captured;
+            self.after(outcome);
+            captured
         }
 
         /// A point on the filaments picker, the last of the rows.
@@ -767,8 +724,8 @@ mod tests {
             for y in (0..200u8).rev() {
                 let at = Point::new(250.0, f32::from(y));
                 self.press(at);
-                if self.choice.slots_menu.is_open() {
-                    self.choice.update(Message::Escape, Settings::default);
+                if self.choice.slots_menu {
+                    assert!(self.escape());
                     return at;
                 }
             }
@@ -784,9 +741,10 @@ mod tests {
         assert!(!drawn.hover(away));
         assert!(drawn.press(at), "the menu is up");
         assert!(drawn.hover(away), "and stays");
-        drawn.choice.update(Message::Escape, Settings::default);
+        assert!(drawn.escape(), "the menu's");
         assert!(!drawn.hover(away), "closed");
-        assert!(!drawn.choice.takes_escape());
+        assert!(!drawn.choice.slots_menu);
+        assert!(!drawn.escape(), "then the window's");
     }
 
     #[test]
@@ -815,26 +773,26 @@ mod tests {
     }
 
     #[test]
-    fn a_filaments_menu_that_is_gone_leaves_escape_alone() {
+    fn the_filaments_tooltip_is_back_once_the_menu_is_gone() {
         let opened = || {
             let mut choice = PrinterChoice::new(Some(preset("a", &[0.4])), Some(2));
             send(&mut choice, Message::SlotsMenu(true));
-            assert!(choice.takes_escape());
+            assert!(choice.slots_menu);
             choice
         };
         let mut choice = opened();
         send(&mut choice, Message::Slots(2));
-        assert!(!choice.takes_escape(), "chosen, the same number included");
+        assert!(!choice.slots_menu, "chosen, the same number included");
         let mut choice = opened();
         send(&mut choice, Message::UseDefault);
-        assert!(!choice.takes_escape(), "no printer, no filaments");
+        assert!(!choice.slots_menu, "no printer, no filaments");
         let mut choice = opened();
         choice.show(None, None);
-        assert!(!choice.takes_escape());
+        assert!(!choice.slots_menu);
         let mut choice = opened();
         send(&mut choice, Message::Open);
         send(&mut choice, Message::Close);
-        assert!(!choice.takes_escape(), "the card took its place");
+        assert!(!choice.slots_menu, "the card took its place");
     }
 
     #[test]

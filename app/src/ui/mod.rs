@@ -12,7 +12,7 @@
 //! - [`form`]: macOS's grouped Form — sections, rows, footers.
 //! - [`content_unavailable`]: the empty-pane placeholder (glyph, title,
 //!   description).
-//! - [`covered`]: what a sheet covers, out of the keyboard's reach.
+//! - [`keys`]: who gets the keys, under a sheet and with a menu open.
 //! - [`code_block`]: upstream's `CodeBlock`, mono text with a copy button.
 //! - [`slider`]: the small rail-and-knob slider of the overlay cards.
 //!
@@ -22,9 +22,11 @@
 pub mod button;
 pub mod code_block;
 pub mod content_unavailable;
-pub mod covered;
+#[cfg(test)]
+pub mod drawn;
 pub mod form;
 pub mod icon;
+pub mod keys;
 pub mod picker;
 pub mod segmented;
 pub mod slider;

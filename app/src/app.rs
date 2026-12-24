@@ -512,21 +512,18 @@ impl Application for CadStudio {
                     .welcome
                     .view(self.recents.paths())
                     .map(Message::Welcome);
-                if let Some(setup) = &self.setup {
-                    let card: Element<'_, Message> =
-                        sheets::view_setup(setup).map(Message::SetupSheet);
-                    let presented = sheets::present(body, card, Message::Noop);
-                    return self.decorate_borderless(id, focused, presented);
-                }
-                let body = match self.welcome.creating.as_ref() {
-                    Some(sheet) => {
-                        let card: Element<'_, Message> = welcome::new_project::view(sheet)
-                            .map(|m| Message::Welcome(welcome::Message::NewSheet(m)));
-                        sheets::present(body, card, Message::Noop)
+                let new_project = self.welcome.creating.as_ref().map(|sheet| {
+                    welcome::new_project::view(sheet)
+                        .map(|m| Message::Welcome(welcome::Message::NewSheet(m)))
+                });
+                let body = sheets::present(body, new_project, Message::Noop);
+                let with_sheet = match &self.setup {
+                    Some(setup) => {
+                        let card = sheets::view_setup(setup).map(Message::SetupSheet);
+                        sheets::present(body, Some(card), Message::Noop)
                     }
-                    None => body,
+                    None => self.apply_sheets(body),
                 };
-                let with_sheet = self.apply_sheets(body);
                 self.decorate_borderless(id, focused, with_sheet)
             }
             Some(WindowKind::Project(project)) => {
@@ -757,7 +754,6 @@ impl CadStudio {
     ) -> Task<Action<Message>> {
         let printer = self.welcome.creating.as_ref().map(|sheet| &sheet.printer);
         let choosing = printer.is_some_and(|printer| printer.is_open());
-        let escapable = printer.is_some_and(|printer| printer.takes_escape());
         match msg {
             welcome::new_project::Message::Printer(_) => {
                 let Outcome::List(number) = self.welcome.update_sheet(&msg, &self.settings) else {
@@ -777,9 +773,9 @@ impl CadStudio {
                 })
                 .map(Action::App)
             }
-            // Escape leaves the printer card or menu before the sheet, and
+            // Escape leaves the printer card before the sheet, and
             // Return does nothing while the card is up
-            welcome::new_project::Message::Cancel if escapable => self.update_new_project_sheet(
+            welcome::new_project::Message::Cancel if choosing => self.update_new_project_sheet(
                 welcome::new_project::Message::Printer(printer_choice::Message::Escape),
             ),
             welcome::new_project::Message::Advance if choosing => Task::none(),
@@ -1459,8 +1455,8 @@ impl CadStudio {
                 return Task::none();
             }
         }
-        // an open card or menu over the model takes Escape before the
-        // window's bindings do
+        // an open card over the model takes Escape before the window's
+        // bindings do; an open menu takes it as a widget
         if sheet_key_role(&key, &modifiers) == Some(SheetKey::Cancel)
             && let Some(WindowKind::Project(project)) = self.windows.get_mut(&id)
             && project.viewer.take_escape()
@@ -1635,12 +1631,12 @@ impl CadStudio {
     /// other sheet ([`sheets::present`]): the body takes no presses while
     /// one is up, and the window chrome stays live.
     fn apply_sheets<'a>(&'a self, body: Element<'a, Message>) -> Element<'a, Message> {
-        let card: Element<'_, Message> = if self.python.presented {
-            sheets::view_python_setup(&self.python).map(Message::PythonSheet)
-        } else if let Some(sheet) = &self.agent_missing {
-            sheets::view_agent_missing(sheet).map(Message::AgentSheet)
+        let card = if self.python.presented {
+            Some(sheets::view_python_setup(&self.python).map(Message::PythonSheet))
         } else {
-            return body;
+            self.agent_missing
+                .as_ref()
+                .map(|sheet| sheets::view_agent_missing(sheet).map(Message::AgentSheet))
         };
         sheets::present(body, card, Message::Noop)
     }
@@ -2736,52 +2732,6 @@ mod shell_behavior {
         assert_eq!(window(&mut f.app), (false, 0));
         key(&mut f.app, project, Named::Escape);
         assert_eq!(window(&mut f.app), (false, 1), "with nothing open, Stop");
-    }
-
-    /// Escape over an open filaments menu closes it and nothing else, in the
-    /// Parts card above a running agent and in the New Project sheet.
-    #[tokio::test]
-    async fn escape_closes_the_filaments_menu_first() {
-        let mut f = fixture();
-        let printer = engine::printers::Printer {
-            source: engine::printers::PrinterSource::Manual,
-            name: "Mine".into(),
-            bed: [200.0, 200.0],
-            height: None,
-            nozzles: vec![0.4],
-            filaments: Vec::new(),
-        };
-        let open_menu = printer_choice::Message::SlotsMenu(true);
-
-        new_project_sheet(&mut f.app, "Box");
-        if let Some(sheet) = f.app.welcome.creating.as_mut() {
-            sheet.printer.show(Some(printer.clone()), Some(2));
-            sheet.printer.update(open_menu.clone(), Default::default);
-        }
-        key(&mut f.app, f.welcome, Named::Escape);
-        let sheet = f.app.welcome.creating.as_ref().expect("the sheet stays");
-        assert!(!sheet.printer.takes_escape());
-        key(&mut f.app, f.welcome, Named::Escape);
-        assert!(f.app.welcome.creating.is_none());
-
-        let project = open_real_project(&mut f, "Staffa");
-        if let Some(WindowKind::Project(window)) = f.app.windows.get_mut(&project) {
-            window.viewer.printer.show(Some(printer), Some(2));
-            let printer = &mut window.viewer.printer;
-            printer.update(open_menu, Default::default);
-            window.activity = crate::activity::Activity::Working("working".into());
-        }
-        let state = |app: &CadStudio| {
-            let Some(WindowKind::Project(window)) = app.windows.get(&project) else {
-                panic!("the project window is gone");
-            };
-            let open = window.viewer.printer.takes_escape();
-            (open, window.stops_for_test())
-        };
-        key(&mut f.app, project, Named::Escape);
-        assert_eq!(state(&f.app), (false, 0));
-        key(&mut f.app, project, Named::Escape);
-        assert_eq!(state(&f.app), (false, 1));
     }
 
     /// A new project starts with the printer chosen last, Escape leaves the
