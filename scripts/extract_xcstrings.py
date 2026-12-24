@@ -48,6 +48,7 @@ RENAMES = {
 # absent here (and any marker past the listed names) fall back to
 # arg / arg_2 / … positionally.
 PLACEHOLDER_NAMES = {
+    "plate-number": ["number"],
     "motion-value-row": ["name", "value"],
     "version-timestamps": ["relative", "absolute"],
     "activity-accessibility-label": ["text", "detail"],

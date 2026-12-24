@@ -31,6 +31,7 @@ use engine::project::store;
 use engine::python::env::{
     EnvEvent, EnvHandle, EnvState, check, command_probe, reinstall, streaming_spawn, venv_dir,
 };
+use engine::slicer_apps::{self, SlicerApp};
 
 use crate::fl;
 use crate::recents::{self, Recents};
@@ -142,6 +143,8 @@ pub enum Message {
     SettingsLocated(locator::AgentKind, Option<locator::AgentPath>),
     /// The other-agent check finished: the command, or why it cannot start.
     SettingsAcpChecked(Result<locator::AgentPath, String>),
+    /// The settings tab's installed slicers.
+    SettingsSlicersFound(Vec<SlicerApp>),
     /// The folder portal answered the settings tab's Scegli….
     SettingsLocationChosen(Result<Vec<PathBuf>, String>),
     /// A chat row's "Configura l'agente…" action: present the
@@ -355,6 +358,10 @@ impl Application for CadStudio {
             }
             Message::SettingsAcpChecked(result) => {
                 self.fold_settings_state(&settings::Message::AcpChecked(result));
+                Task::none()
+            }
+            Message::SettingsSlicersFound(slicers) => {
+                self.fold_settings_state(&settings::Message::SlicersFound(slicers));
                 Task::none()
             }
             Message::SettingsLocated(kind, found) => {
@@ -1089,8 +1096,10 @@ impl CadStudio {
         // the window title follows the selected tab, as the header does
         let title = self.set_window_title(tab.title(), id);
         let locates = settings::ENGINES.map(|kind| self.locate_for_settings(kind, &settings));
+        let slicers = Task::future(installed_slicers())
+            .map(|slicers| Action::App(Message::SettingsSlicersFound(slicers)));
         Task::batch(
-            [spawn.map(|_id| Action::App(Message::Noop)), title]
+            [spawn.map(|_id| Action::App(Message::Noop)), title, slicers]
                 .into_iter()
                 .chain(locates),
         )
@@ -1279,6 +1288,8 @@ impl CadStudio {
             settings::Message::Tab(_)
             | settings::Message::LocationChosen(_)
             | settings::Message::Language(_)
+            | settings::Message::Slicer(_)
+            | settings::Message::SlicersFound(_)
             | settings::Message::PrintPref(_)
             | settings::Message::Engine(_)
             | settings::Message::Located(_, _)
@@ -2054,6 +2065,34 @@ pub fn open_path(path: &Path) {
     let mut command = std::process::Command::new("xdg-open");
     command.arg(path);
     spawn_reaped(command);
+}
+
+/// The installed slicers, listed off the UI thread.
+async fn installed_slicers() -> Vec<SlicerApp> {
+    tokio::task::spawn_blocking(slicer_apps::installed)
+        .await
+        .unwrap_or_default()
+}
+
+/// "Open in Slicer": `file` with the application the settings name, and with
+/// the system opener when they name none, or one that is gone or does not
+/// start.
+pub async fn open_in_slicer(setting: Option<String>, file: PathBuf) {
+    let _ = tokio::task::spawn_blocking(move || {
+        let started = setting.is_some_and(|id| {
+            let apps = slicer_apps::installed();
+            slicer_apps::stored(Some(&id), &apps).is_some_and(|app| {
+                slicer_apps::launch_command(&app.id, &file)
+                    .into_std()
+                    .status()
+                    .is_ok_and(|status| status.success())
+            })
+        });
+        if !started {
+            open_path(&file);
+        }
+    })
+    .await;
 }
 
 /// Open a URL with the system opener (upstream `NSWorkspace.open` for a

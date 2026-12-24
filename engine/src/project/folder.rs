@@ -5,7 +5,7 @@
 //! ```text
 //! <root>/model.py
 //! <root>/references/<stamp>-<n>-<name>   (turn attachments)
-//! <root>/output/{model.3mf, model.stl, plate.3mf, manifest.json, …}
+//! <root>/output/{model.3mf, model.stl, plate.3mf, plate-2.3mf, manifest.json, …}
 //! <root>/.cadstudio/{project.json, chat.json}
 //! <root>/.cadstudio/logs/<timestamp>.jsonl
 //! <root>/.cadstudio/versions/<n>/{model.py, output/, chat.json, version.json}
@@ -40,6 +40,29 @@ pub const ANIMATION: &str = "animation.json";
 pub const SCHEMATIC_SVG: &str = "schematic.svg";
 pub const SCHEMATIC_PNG: &str = "schematic.png";
 pub const SCHEMATIC_PDF: &str = "schematic.pdf";
+
+/// The number of a plain plate file: `plate.3mf` is 1, `plate-2.3mf` is 2,
+/// and so on. `None` for any other name.
+pub fn plate_number(name: &str) -> Option<u32> {
+    if name == PLATE_3MF {
+        return Some(1);
+    }
+    let digits = name.strip_prefix("plate-")?.strip_suffix(".3mf")?;
+    if digits.starts_with(['0', '+']) {
+        return None;
+    }
+    digits.parse().ok().filter(|number| *number >= 2)
+}
+
+/// Whether a file under `output/` can hold print plates: a plain plate or a
+/// slicer project, so any 3MF but the model.
+pub fn is_plate_file(name: &str) -> bool {
+    !name.starts_with('.')
+        && name != MODEL_3MF
+        && Path::new(name)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("3mf"))
+}
 
 /// `<root>/model.py` (also valid for a version snapshot dir).
 pub fn model_script(root: &Path) -> PathBuf {

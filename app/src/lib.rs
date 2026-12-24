@@ -71,6 +71,7 @@ pub mod parameters;
 pub mod parameters_view;
 pub mod parts_overlay;
 pub mod permission_queue;
+pub mod plate_choice;
 pub mod recents;
 pub mod schematic;
 pub mod settings_store;

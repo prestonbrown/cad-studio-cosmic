@@ -118,7 +118,7 @@ goes. The name cannot start with a period or contain `/` or `:`.
 | In the folder | What it is |
 |---|---|
 | `model.py` | The build123d script that makes the part |
-| `output/` | 3MF, STL, STEP, print plate, drawings |
+| `output/` | 3MF, STL, STEP, print plates, drawings |
 | `references/` | Copies of the files you attached |
 | `.cadstudio/` | Chat, versions and the agent's raw logs |
 
@@ -197,12 +197,24 @@ A model made of several pieces gets a **Parts** card with three views:
 
 - **Assembled**: as the pieces fit together.
 - **Exploded**: pulled apart, with a slider for the distance.
-- **Plate**: as the agent laid them out for printing, from `plate.3mf`.
+- **Plate**: as laid out for printing.
 
 ![The Plate view: the box and its lid lying side by side on the print bed](images/plate.png)
 
 The eye hides a part and the link icon keeps it in its assembled place while the others move apart.
 Double-click a part's name to show it alone.
+
+### Several plates
+
+The Plate view reads these files in `output/`:
+
+- `plate.3mf`, then `plate-2.3mf`, `plate-3.3mf` and so on: one plate each.
+- Any other 3MF saved as a project by Bambu Studio or OrcaSlicer, with all its plates.
+
+When there is more than one plate, the Parts card shows a list of plates under the three views. When there is
+more than one file, a second list chooses the file; the numbered plates count as one. The app starts with the
+first plate of the first slicer project, or with `plate.3mf` when there is none. A slicer project's plates are
+drawn on the bed it was saved for. A large project takes a moment to appear.
 
 ## Animation
 
@@ -245,7 +257,8 @@ The buttons at the right of the header, also in the **Model** menu:
 
 - **Show in Files** opens the project folder.
 - **Export Package** writes a ZIP with `model.py` and everything in `output/`.
-- **Open in Slicer** opens the print plate with the application your desktop uses for 3MF files.
+- **Open in Slicer** opens the file chosen in the Plate view, or the model when there is no plate. It uses the
+  slicer chosen in Settings.
 
 STL and 3MF files are always in millimeters. Look over wall thickness, fit and orientation in your slicer
 before printing.
@@ -267,6 +280,7 @@ Open with Ctrl+comma.
 | New projects location | Documents, or your home folder without one | Where the folder chooser starts |
 | Language | System Language | English, German, French or Italian. Applies at the next start. |
 | Printer type, Model, Units | FDM, empty, millimeters | As in the setup sheet |
+| Slicer | System default | What **Open in Slicer** uses: your desktop's application for 3MF files, or an installed application that opens them. If the chosen one is gone or does not start, the default is used. |
 
 ### Agent
 

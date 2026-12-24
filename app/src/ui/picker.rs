@@ -61,25 +61,45 @@ pub fn picker<'a, M: Clone + 'a>(
     // the list reserves one text size for its own (hidden) handle
     .padding([0.0, GAP + BOX - typography::BODY, 0.0, 0.0])
     .handle(Handle::None);
-    let face = Row::new()
-        .spacing(GAP)
-        .align_y(Alignment::Center)
-        .push(
-            text(value)
-                .size(typography::BODY)
-                .wrapping(Wrapping::None)
-                .class(Tone::Primary.text(Backdrop::Plain)),
-        )
-        .push(chevron_box());
     cosmic::iced::widget::stack![
         list,
-        container(face)
+        container(face(value, Tone::Primary))
             .width(Length::Fill)
             .height(Length::Fill)
             .align_x(Alignment::End)
             .align_y(Alignment::Center),
     ]
     .into()
+}
+
+/// A picker that cannot be opened: its value in the disabled ink.
+pub fn disabled<'a, M: 'a>(value: String) -> Element<'a, M> {
+    container(face(value, Tone::Tertiary))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::End)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+/// The value and the chevron box, at the trailing edge; a value too long for
+/// the room loses its middle.
+fn face<'a, M: 'a>(value: String, tone: Tone) -> Row<'a, M, cosmic::Theme> {
+    Row::new()
+        .spacing(GAP)
+        .align_y(Alignment::Center)
+        .push(
+            text(value)
+                .size(typography::BODY)
+                .width(Length::Fill)
+                .align_x(Alignment::End)
+                .wrapping(Wrapping::None)
+                .ellipsize(cosmic::iced::core::text::Ellipsize::Middle(
+                    cosmic::iced::core::text::EllipsizeHeightLimit::Lines(1),
+                ))
+                .class(tone.text(Backdrop::Plain)),
+        )
+        .push(chevron_box())
 }
 
 /// A borderless pull-down (`.menuStyle(.borderlessButton)`): `label` at

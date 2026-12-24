@@ -10,6 +10,7 @@
 //! centered on x = 0, y = 0, where `plate.3mf` is centered too.
 
 use std::collections::HashMap;
+use std::io::{Read, Seek};
 
 use quick_xml::Reader;
 use quick_xml::events::Event;
@@ -46,6 +47,18 @@ pub fn plate_center(index: usize, count: usize, bed: [f64; 2]) -> [f64; 2] {
         bed[0] * (0.5 + PLATE_PITCH * column),
         bed[1] * (0.5 - PLATE_PITCH * row),
     ]
+}
+
+/// The plates' names of a slicer project, in the slicer's order, read from
+/// the settings entry alone; `None` for a 3MF that lists no plates.
+pub fn slicer_plate_names<R: Read + Seek>(
+    zip: &mut zip::ZipArchive<R>,
+) -> Result<Option<Vec<String>>, ThreemfError> {
+    let Some(xml) = read_entry(zip, MODEL_SETTINGS)? else {
+        return Ok(None);
+    };
+    let plates = model_settings(&xml)?.plates;
+    Ok((!plates.is_empty()).then(|| plates.into_iter().map(|plate| plate.name).collect()))
 }
 
 /// Read a slicer project; `None` for a 3MF that lists no plates.

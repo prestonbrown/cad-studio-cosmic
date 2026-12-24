@@ -78,7 +78,7 @@ license-file = ["../LICENSE", "0"]
 section = "graphics"
 priority = "optional"
 depends = "$auto, libvulkan1, libwayland-client0, libfontconfig1, zip, xdg-utils"
-recommends = "python3-venv, mesa-vulkan-drivers, libegl1, libxkbcommon-x11-0"
+recommends = "libgtk-3-bin, python3-venv, mesa-vulkan-drivers, libegl1, libxkbcommon-x11-0"
 extended-description = """\
 CAD Studio turns a written description into a 3D-printable part. A coding \
 agent installed on your computer (Claude Code, Codex, or another that speaks \

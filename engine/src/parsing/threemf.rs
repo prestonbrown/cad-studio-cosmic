@@ -12,7 +12,7 @@
 //! save every mesh); object ids and color tables are scoped to their file.
 
 use std::collections::{HashMap, HashSet};
-use std::io::Read as _;
+use std::io::{Read, Seek};
 
 use quick_xml::Reader;
 use quick_xml::events::Event;
@@ -100,8 +100,8 @@ fn referenced(file: &Collected) -> Vec<String> {
 }
 
 /// One archive entry as text; `None` when there is no such entry.
-pub(super) fn read_entry(
-    zip: &mut Archive<'_>,
+pub(super) fn read_entry<R: Read + Seek>(
+    zip: &mut zip::ZipArchive<R>,
     name: &str,
 ) -> Result<Option<String>, ThreemfError> {
     let mut text = String::new();

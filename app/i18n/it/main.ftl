@@ -43,7 +43,7 @@ animazione = Animazione
 annulla = Annulla
 apri = Apri
 apri-il-terminale = Apri il Terminale
-apri-il-file-3mf-nello-slicer-predefinito = Apri il file 3MF nello slicer predefinito
+apri-il-file-3mf-nello-slicer-predefinito = Apri il file 3MF nello slicer
 apri-in-anteprima = Apri nel visualizzatore
 apri-in-slicer = Apri in slicer
 apri-progetto-esistente = Apri progetto esistente…
@@ -424,3 +424,9 @@ acp-permission-more =
 python-not-found = Non è stato trovato né uv né un Python 3.10–3.13. Installa uv, oppure Python 3.12 con il modulo venv, e riprova.
 # Port addition (no upstream key).
 memoria-grafica-insufficiente = Memoria grafica insufficiente per mostrare tutto. Può essere utile chiudere altri programmi che usano la scheda grafica.
+# Port addition (no upstream key).
+plate-number = Piatto {$number}
+# Port addition (no upstream key).
+slicer-setting = Slicer:
+# Port addition (no upstream key).
+slicer-system-default = Predefinito di sistema
