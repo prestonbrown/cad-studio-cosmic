@@ -535,3 +535,56 @@ fn a_bed_that_does_not_start_at_zero_is_centered_where_it_lies() {
     assert_eq!(settings["wipe_tower_x"], json!(["-75"]));
     assert_eq!(settings["wipe_tower_y"], json!(["-38"]));
 }
+
+#[test]
+fn an_object_prints_in_its_own_parts_slot_and_is_identified_apart() {
+    let plates = [plate(
+        "",
+        vec![
+            part("first", [0.0; 3], &[RED]),
+            part("second", [0.0, 20.0, 0.0], &[BLUE]),
+        ],
+    )];
+    let bytes = write_project(&plates, &target()).unwrap();
+    let config = entry(&bytes, "Metadata/model_settings.config");
+    let values = |key: &str, of: &str| -> Vec<String> {
+        let marker = format!(r#"key="{key}" value=""#);
+        of.split(&marker)
+            .skip(1)
+            .map(|rest| rest.split('"').next().unwrap().to_string())
+            .collect()
+    };
+    let objects: Vec<String> = config
+        .split("<object ")
+        .skip(1)
+        .map(|object| values("extruder", object.split("<part ").next().unwrap()).concat())
+        .collect();
+    assert_eq!(objects, ["1", "2"]);
+    assert_eq!(values("identify_id", &config), ["101", "102"]);
+}
+
+#[test]
+fn two_nozzles_each_get_their_purge_volumes() {
+    let mut target = target();
+    target
+        .printer
+        .settings
+        .insert("nozzle_diameter".into(), json!(["0.4", "0.4"]));
+    let plates = [plate("", vec![part("a", [0.0; 3], &[RED, BLUE])])];
+    let settings = settings(&write_project(&plates, &target).unwrap());
+    assert_eq!(
+        settings["flush_volumes_matrix"],
+        json!(["0", "140", "140", "0", "0", "140", "140", "0"])
+    );
+    assert_eq!(settings["flush_multiplier"], json!(["1", "1"]));
+}
+
+#[test]
+fn a_part_drawn_twice_stays_two_objects() {
+    let parts = vec![
+        sheet("a", [0.0, 10.0], [0.0, 10.0], [0.0, 1.0], RED),
+        sheet("b", [0.0, 10.0], [0.0, 10.0], [0.0, 1.0], BLUE),
+    ];
+    let bytes = write_project(&[plate("", parts)], &target()).unwrap();
+    assert_eq!(objects(&bytes).len(), 2);
+}

@@ -145,13 +145,20 @@ fn a_component_tree_that_multiplies_without_end_is_refused() {
         r#"<mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices><triangles>{}</triangles></mesh>"#,
         r#"<triangle v1="0" v2="1" v3="2"/>"#.repeat(100)
     );
-    // 800 thousand triangles are read, 16 million are not
+    // 800 thousand triangles are read, 16 million from as few objects are not
     assert_eq!(
         parse_3mf(&tree(&triangles, 3)).unwrap()[0].triangle_count(),
         800_000
     );
+    let denser = triangles.replace(
+        "<triangles>",
+        &format!(
+            "<triangles>{}",
+            r#"<triangle v1="0" v2="1" v3="2"/>"#.repeat(1900)
+        ),
+    );
     assert!(matches!(
-        parse_3mf(&tree(&triangles, 4)),
+        parse_3mf(&tree(&denser, 3)),
         Err(ThreemfError::TooMuchGeometry)
     ));
     // components that hold nothing cost time all the same

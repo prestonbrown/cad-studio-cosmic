@@ -148,3 +148,11 @@ fn an_oversized_settings_entry_is_not_unpacked_whole() {
     )]);
     assert_eq!(list(&dir).unreadable, [dir.join("print.3mf")]);
 }
+
+/// The first plain plate is `plate.3mf`, so no other name counts as it.
+#[test]
+fn a_plate_numbered_one_is_not_a_plain_plate() {
+    let dir = output(&[("plate-1.3mf", plain()), ("plate.3mf", plain())]);
+    let joinable: Vec<_> = plain_plates(&dir).into_iter().map(|(p, _)| p).collect();
+    assert_eq!(joinable, [dir.join("plate.3mf")]);
+}

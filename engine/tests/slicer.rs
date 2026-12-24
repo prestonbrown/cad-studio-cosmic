@@ -183,3 +183,26 @@ fn a_bed_outline_that_does_not_start_at_zero_moves_the_plates() {
         assert_eq!(corner(&plate.parts[0]), [0.0; 3], "{}", plate.name);
     }
 }
+
+/// The settings name the components of the object on the plate; one deeper
+/// down with the same id is another thing.
+#[test]
+fn a_modifiers_id_does_not_hide_a_mesh_deeper_down() {
+    let bytes = archive(&[
+        (
+            "3D/3dmodel.model",
+            format!(
+                r#"<model><resources><object id="4">{TRIANGLE}</object><object id="1"><components><component objectid="4"/></components></object><object id="3"><components><component objectid="1"/></components></object></resources><build>{}</build></model>"#,
+                item(0.0, 0.0)
+            ),
+        ),
+        (
+            "Metadata/model_settings.config",
+            format!(
+                r#"<config><object id="3"><part id="1" subtype="normal_part"></part><part id="4" subtype="modifier_part"></part></object>{}</config>"#,
+                plate(1, "one", &[(3, 0)])
+            ),
+        ),
+    ]);
+    assert_eq!(read(&bytes).plates[0].parts.len(), 1);
+}

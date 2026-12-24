@@ -3168,6 +3168,13 @@ mod tests {
     fn problems_are_those_of_the_plate_in_view_and_go_when_it_is_fixed() {
         let (root, mut pane) = pane("plate-problems", &[], &["golden/model.3mf"]);
         let project = root.join("output/print.3mf");
+        // the project names its own bed, which outranks this one
+        std::fs::write(
+            root.join("output/manifest.json"),
+            manifest_with_bed(1.0, 1.0),
+        )
+        .unwrap();
+        let _ = pane.update(Message::Reload(ReloadKind::Manifest));
         // the fixture leaves the second plate's part off its bed
         std::fs::write(&project, slicer_project(&[20.0, 20.0], true)).unwrap();
         reload_plates(&mut pane);

@@ -359,3 +359,31 @@ fn a_part_drawn_twice_is_an_overlap() {
         []
     );
 }
+
+/// The shared ground lies far from where the larger triangles begin.
+#[test]
+fn overlaps_are_found_anywhere_in_the_shared_window() {
+    let a = blocks("a", &[[0.0, 0.0, 2.0, 2.0], [50.0, 50.0, 100.0, 100.0]]);
+    let b = blocks(
+        "b",
+        &[
+            [60.0, 60.0, 70.0, 70.0],
+            [0.0, 98.0, 2.0, 100.0],
+            [120.0, 60.0, 122.0, 62.0],
+        ],
+    );
+    assert!(check(vec![a, b]).contains(&overlap("a", "b", [100.0, 40.0])));
+}
+
+/// Only the slanted edge keeps the wedge off the square's corner.
+#[test]
+fn either_triangles_edge_can_keep_two_apart() {
+    let square = block("square", [0.0, 0.0, 10.0, 10.0]);
+    let corner = Part {
+        name: "corner".into(),
+        positions: prism([[15.0, 7.0], [15.0, 15.0], [7.0, 15.0]], [0.0, 1.0]),
+        triangle_colors: vec![None; 8],
+    };
+    assert_eq!(check(vec![square.clone(), corner.clone()]), []);
+    assert_eq!(check(vec![corner, square]), []);
+}
