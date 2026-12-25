@@ -58,7 +58,7 @@ pub const WIDTH: f32 = 600.0;
 /// translation or a larger text scale run past it.
 pub fn height(tab: Tab, engine: AgentKind) -> f32 {
     match (tab, engine) {
-        (Tab::General, _) => 582.0,
+        (Tab::General, _) => 604.0,
         (Tab::Agent, AgentKind::Claude) => 667.0,
         (Tab::Agent, AgentKind::Codex) => 613.0,
         (Tab::Agent, AgentKind::Acp) => 400.0,
