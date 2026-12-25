@@ -1,5 +1,9 @@
 # CAD Studio changelog
 
+## 1.4.1 (2026-12-24)
+
+- Open in Slicer keeps every setting of your own filament presets when a project uses two or more filaments. Settings that only one of them had were left out, and the slicer showed that preset as modified.
+
 ## 1.4.0 (2026-12-24)
 
 - Project Settings, in the Model menu, holds the project's printer, a printer for each plate and the filament types.

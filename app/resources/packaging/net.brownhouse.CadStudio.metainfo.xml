@@ -57,6 +57,13 @@
     <release version="@CARGO_PKG_VERSION@" date="2026-12-24">
       <description>
         <ul>
+          <li>Open in Slicer keeps every setting of your own filament presets when a project uses two or more filaments.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.4.0" date="2026-12-24">
+      <description>
+        <ul>
           <li>Project Settings holds the project's printer, a printer for each plate and the filament types.</li>
           <li>Open in Slicer opens one slicer project for each printer the plates use, with the filaments chosen.</li>
           <li>Open in Slicer asks which printer to use when the project has none.</li>
