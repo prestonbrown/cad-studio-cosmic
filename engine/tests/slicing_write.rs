@@ -1039,7 +1039,7 @@ fn each_color_prints_in_its_own_filament() {
         ..preset(
             "PETG",
             json!({"filament_extruder_variant": ["Standard"], "nozzle_temperature": ["250"],
-                   "filament_type": ["PETG"], "chamber_temperature": ["50"]}),
+                   "filament_type": ["PETG"], "made_up_setting": ["50"]}),
         )
     };
     target.filaments.insert([0, 0, 255], petg);
@@ -1057,5 +1057,36 @@ fn each_color_prints_in_its_own_filament() {
     assert_eq!(settings["nozzle_temperature"], json!(["220", "230", "250"]));
     assert_eq!(settings["filament_self_index"], json!(["1", "1", "2"]));
     // a value for one alone would be read as the other's
-    assert_eq!(settings.get("chamber_temperature"), None);
+    assert_eq!(settings.get("made_up_setting"), None);
+}
+
+/// A user's own filament beside one that does not mention what it changes.
+#[test]
+fn a_setting_only_one_filament_has_is_filled_up_with_the_slicers_default() {
+    let plates = [plate(
+        "",
+        vec![
+            part("a", [0.0; 3], &[RED]),
+            part("b", [20.0, 0.0, 0.0], &[Some([0, 0, 255])]),
+        ],
+    )];
+    for (slicer, outer_walls) in [
+        (Slicer::OrcaSlicer, "dont_slow_down_outer_wall"),
+        (Slicer::BambuStudio, "no_slow_down_for_cooling_on_outwalls"),
+    ] {
+        let mut target = target();
+        target.slicer = slicer;
+        target.filament.settings.remove("filament_wipe_distance");
+        let asa = preset(
+            "ASA",
+            json!({"filament_extruder_variant": ["Standard"], "filament_type": ["ASA"],
+                   outer_walls: ["1"], "filament_wipe_distance": ["2"]}),
+        );
+        target.filaments.insert([0, 0, 255], asa);
+        let settings = settings(&write_project(&plates, &target).unwrap());
+        assert_eq!(settings[outer_walls], json!(["0", "1"]));
+        // the first has two extruder variants, with a value for each
+        let distances = json!(["nil", "nil", "2"]);
+        assert_eq!(settings["filament_wipe_distance"], distances, "{slicer:?}");
+    }
 }

@@ -4,9 +4,10 @@
 
 use engine::parsing::slicer::Plate;
 use engine::parsing::{Part, TriangleColor};
+use engine::project::materials::Materials;
 use engine::slicing::presets::{PresetLibrary, profile_dirs};
 use engine::slicing::write::write_project;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
 use std::sync::{Mutex, PoisonError};
@@ -80,12 +81,17 @@ static SLICING: Mutex<()> = Mutex::new(());
 
 /// Slice `plates` for `printer` and give each plate's G-code.
 fn sliced(printer: &str, plates: &[Plate]) -> Vec<String> {
+    sliced_in(&Materials::default(), printer, plates)
+}
+
+/// The same with filaments of the types `materials` asks for.
+fn sliced_in(materials: &Materials, printer: &str, plates: &[Plate]) -> Vec<String> {
     let home = std::env::var_os("HOME").expect("HOME");
     let profiles = profile_dirs(Path::new(&home), Path::new("/"));
     let profiles = profiles.first().expect("Bambu Studio is not installed");
     let library = PresetLibrary::open(profiles).unwrap();
     let printer = library.find_printer(printer).expect("a preset");
-    let target = library.target(printer).unwrap();
+    let target = library.target_in(printer, materials).unwrap();
 
     let work = tempfile::tempdir().unwrap();
     let project = work.path().join("project.3mf");
@@ -177,4 +183,18 @@ fn three_colors_slice_for_two_nozzles() {
         .to_vec();
     let gcode = sliced("H2D", &[alone("three", parts)]);
     assert_eq!(printing_slots(&gcode[0]), BTreeSet::from([1, 2, 3]));
+}
+
+/// `heat::clash` stays silent for this slicer because it takes any mix.
+#[test]
+#[ignore = "needs an installed Bambu Studio"]
+fn a_hot_and_a_cool_filament_slice_on_one_plate() {
+    let color = |color: TriangleColor| color.expect("a color");
+    let materials = Materials {
+        default: None,
+        colors: BTreeMap::from([(color(DARK), "ABS".into()), (color(RED), "PLA".into())]),
+    };
+    let part = faces(0.0, [DARK, DARK, RED, DARK, DARK, DARK]);
+    let gcode = sliced_in(&materials, "P1S", &[alone("mix", vec![part])]);
+    assert!(gcode[0].contains("; filament_type = ABS;PLA"));
 }

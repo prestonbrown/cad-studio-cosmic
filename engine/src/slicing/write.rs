@@ -8,6 +8,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::io::Write as _;
+use std::sync::LazyLock;
 
 use quick_xml::escape::escape;
 use serde_json::{Map, Value};
@@ -548,18 +549,28 @@ fn project_settings(target: &Target, slots: &[[u8; 3]], towers: &[[f64; 2]]) -> 
         variants.len().max(1)
     };
     for key in filaments.iter().flat_map(|one| one.settings.keys()) {
-        // values are found by their place, so a setting not every filament
-        // has would give one of them another's; the slicer's own then holds
+        // values are found by their place, so a filament without this setting
+        // takes the slicer's default; with none known the setting is left out
+        let default = filament_default(target.slicer, key);
+        let per_variant = ORCA_VARIANT_KEYS.contains(&key.as_str())
+            || (filaments.iter()).any(|one| one.strings(key).len() > 1);
+        let filled = |filament: &Preset| {
+            let times = if per_variant { variants(filament) } else { 1 };
+            Some(Value::from(vec![default?; times]))
+        };
         let Some(values) = (filaments.iter())
-            .map(|filament| Some((*filament, filament.settings.get(key)?)))
+            .map(|filament| {
+                let own = filament.settings.get(key).cloned();
+                Some((*filament, own.or_else(|| filled(filament))?))
+            })
             .collect::<Option<Vec<_>>>()
         else {
             continue;
         };
         let items = values.into_iter().flat_map(|(filament, value)| {
             let mut items = match value {
-                Value::Array(items) => items.clone(),
-                one => vec![one.clone()],
+                Value::Array(items) => items,
+                one => vec![one],
             };
             if target.slicer == Slicer::OrcaSlicer {
                 fit_to_slot(key, &mut items, variants(filament));
@@ -689,6 +700,16 @@ fn project_settings(target: &Target, slots: &[[u8; 3]], towers: &[[f64; 2]]) -> 
             .or_insert_with(|| Value::from(vec!["0x0"]));
     }
     Value::Object(settings)
+}
+
+/// What `slicer` takes for a filament setting that a preset leaves out.
+/// `None` for the settings that say which filament it is, or which printers
+/// it is for, and for those the slicer does not know.
+fn filament_default(slicer: Slicer, key: &str) -> Option<&'static str> {
+    static DEFAULTS: LazyLock<HashMap<Slicer, HashMap<String, String>>> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("filament_defaults.json")).expect("a table per slicer")
+    });
+    DEFAULTS.get(&slicer)?.get(key).map(String::as_str)
 }
 
 /// Gives a filament setting as many values as OrcaSlicer takes for one slot,
