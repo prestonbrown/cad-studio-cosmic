@@ -1,6 +1,6 @@
 # CAD Studio changelog
 
-## 1.4.0 (not released)
+## 1.4.0 (2026-12-24)
 
 - Project Settings, in the Model menu, holds the project's printer, a printer for each plate and the filament types.
 - Give a plate its own printer. Open in Slicer then opens one slicer project for each printer, in that printer's slicer. Printers that fit the plate are listed first.
